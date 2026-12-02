@@ -1,0 +1,535 @@
+{
+  "asOf": "2026-12-02",
+  "description": "Certificates tied to the eMudhra CA key compromise of October 2026. Test-TcpkCertBundle hashes every certificate it finds in a shipped file and compares the SHA-256 of the DER certificate, and where matchOn lists it the SHA-256 of the DER SubjectPublicKeyInfo, with the values below. Hashes are lowercase hex. verified=true means TCPK recomputed the value from the certificate itself; verified=false means the value is as stated by the named source and was not recomputed.",
+  "comment": "AAA Certificate Services (the Comodo/Sectigo root) is deliberately not a match entry. Microsoft removed it from its trust lists on 2026-10-26 and Mozilla names it as one of three chains to the compromised intermediates, but it anchors many unrelated Sectigo chains, so finding it in a bundle says nothing about this incident. The Sectigo cross-signs it issued are matched by their own cert hashes and by the intermediates' SPKI hashes. The ten emSign roots Microsoft removed on 2026-11-16 are left out: its 2026-11-10 table prints 40-hex values under a SHA-256 header, so they are not usable SHA-256 hashes.",
+  "incident": {
+    "id": "emudhra-2026-10",
+    "name": "eMudhra intermediate CA key compromise",
+    "shortName": "eMudhra CA key compromise, Oct 2026",
+    "keysKnown": "2026-10-17",
+    "revokedByEmudhra": "2026-10-18",
+    "crossSignsRevokedBySectigo": "2026-10-19",
+    "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+    "date": "2026-10-20"
+  },
+  "sources": [
+    {
+      "url": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "what": "Mozilla notice to trust store operators: the 8 intermediates (cert SHA-256, SPKI SHA-256, serial, issuer, CCADB id), the 8 Sectigo cross-sign cert SHA-256 values and serials, and the three root chains"
+    },
+    {
+      "url": "https://blog.mozilla.org/security/2026/10/20/protecting-firefox-users-following-the-compromise-of-emudhra-intermediate-certificates/",
+      "date": "2026-10-20",
+      "what": "Mozilla blog post for the same incident"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md",
+      "date": "2026-10-26",
+      "what": "Microsoft Trusted Root Program announcement: intermediate and cross-sign SHA-256 table, and the six emSign G3 roots removed from Windows (2026-10-26) and Edge (2026-10-27)"
+    },
+    {
+      "url": "https://www.microsoft.com/en-us/msrc/blog/2026/10/microsoft-response-to-compromised-emudhra-certificate-authority-keys",
+      "date": "2026-10-26",
+      "what": "MSRC blog post for the same incident"
+    },
+    {
+      "url": "https://go-review.googlesource.com/changes/851047",
+      "date": "2026-10-20",
+      "what": "Go crypto/x509 SPKI SHA-256 denylist (commit 7f86f957633ee31a1c17a1eb8452ca7a3d9bc141; Gerrit created and submitted 2026-10-20 UTC)"
+    },
+    {
+      "url": "https://api.github.com/repos/electron/electron/pulls/55127",
+      "date": "2026-10-20",
+      "what": "Electron SPKI blocklist patch; each SPKI entry is commented with its cert SHA-256"
+    },
+    {
+      "url": "https://blog.google/security/protecting-chrome-and-android-users-from-compromised-emudhra-intermediate-ca-certificates/",
+      "date": "2026-10-27",
+      "what": "Google: emSign ECC Root CA - G3 removed from the Chrome Root Store, reaching devices on 2026-10-27"
+    },
+    {
+      "url": "https://crt.sh/",
+      "date": "2026-12-02",
+      "what": "Certificate search. Each PEM was fetched by its cert SHA-256 (the crt.sh link in every entry alsoIn list) and the cert and SPKI hashes were recomputed locally with OpenSSL 3.0.13"
+    }
+  ],
+  "compromisedKeys": [
+    {
+      "name": "EM DV TLS CA - G3B",
+      "kind": "intermediate",
+      "use": "TLS",
+      "subject": "CN=EM DV TLS CA - G3B,O=eMudhra BV,C=NL",
+      "issuer": "emSign Root TLS CA - G3",
+      "serial": "A4AEE678F23362B4C0E460B772F214",
+      "ccadb": "A012302",
+      "certSha256": "42c4accd12c4f59597925e1a08a7a90102608543809308d50ec427e118ba1493",
+      "spkiSha256": "ebed6475c2c2d80fcb199f3fe8dd6e6b3ce60b77eb15d4e42c3dec0c6f5b5105",
+      "matchOn": [
+        "certSha256",
+        "spkiSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash is in the Go crypto/x509 denylist and the Electron blocklist, and the cert hash is in the Mozilla notice and the Microsoft TRP table",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://crt.sh/?d=42c4accd12c4f59597925e1a08a7a90102608543809308d50ec427e118ba1493",
+        "https://go-review.googlesource.com/changes/851047",
+        "https://api.github.com/repos/electron/electron/pulls/55127",
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM DV TLS CA - G3C",
+      "kind": "intermediate",
+      "use": "TLS",
+      "subject": "CN=EM DV TLS CA - G3C,O=eMudhra Inc,C=US",
+      "issuer": "emSign Root TLS CA - G3",
+      "serial": "588B2E3C2BB8CDA13E1A1209254321",
+      "ccadb": "A012294",
+      "certSha256": "0164d7ceae5bb909c272af151ff44b1177ae9b47d9424b94f1d9558c30934d19",
+      "spkiSha256": "49dd353dc2b919a3770645117d0e60c16115e7d1bc259eefe734b00ea434fe5f",
+      "matchOn": [
+        "certSha256",
+        "spkiSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash is in the Go crypto/x509 denylist and the Electron blocklist, and the cert hash is in the Mozilla notice and the Microsoft TRP table",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://crt.sh/?d=0164d7ceae5bb909c272af151ff44b1177ae9b47d9424b94f1d9558c30934d19",
+        "https://go-review.googlesource.com/changes/851047",
+        "https://api.github.com/repos/electron/electron/pulls/55127",
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM EV TLS CA - G3B",
+      "kind": "intermediate",
+      "use": "TLS",
+      "subject": "CN=EM EV TLS CA - G3B,O=eMudhra BV,C=NL",
+      "issuer": "emSign Root TLS CA - G3",
+      "serial": "C7C41EFE92D825F05EAE841A4A82C1",
+      "ccadb": "A012304",
+      "certSha256": "e7568fe6e12331f4fd7de61da4c7559d0f8eb192a218d4741a3ba75184333838",
+      "spkiSha256": "e0254c7fcdc265e2f0f8a428dabb75ab4ae039b4872d62f5ee57f0877d5a8a41",
+      "matchOn": [
+        "certSha256",
+        "spkiSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash is in the Go crypto/x509 denylist and the Electron blocklist, and the cert hash is in the Mozilla notice and the Microsoft TRP table",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://crt.sh/?d=e7568fe6e12331f4fd7de61da4c7559d0f8eb192a218d4741a3ba75184333838",
+        "https://go-review.googlesource.com/changes/851047",
+        "https://api.github.com/repos/electron/electron/pulls/55127",
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM EV TLS CA - G3C",
+      "kind": "intermediate",
+      "use": "TLS",
+      "subject": "CN=EM EV TLS CA - G3C,O=eMudhra Inc,C=US",
+      "issuer": "emSign Root TLS CA - G3",
+      "serial": "8009928A64107601AF05FA2F19F109",
+      "ccadb": "A012296",
+      "certSha256": "432ec25f0d28de9006d97bf752f17bbb2cd41f669933fcb072d9a1148d0261f3",
+      "spkiSha256": "5c0660a2b164910d8ff589c18e14552e9e0ec237dcefe2cb736d41a4811f81a0",
+      "matchOn": [
+        "certSha256",
+        "spkiSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash is in the Go crypto/x509 denylist and the Electron blocklist, and the cert hash is in the Mozilla notice and the Microsoft TRP table",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://crt.sh/?d=432ec25f0d28de9006d97bf752f17bbb2cd41f669933fcb072d9a1148d0261f3",
+        "https://go-review.googlesource.com/changes/851047",
+        "https://api.github.com/repos/electron/electron/pulls/55127",
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM OV CS CA - G3B",
+      "kind": "intermediate",
+      "use": "code signing",
+      "subject": "CN=EM OV CS CA - G3B,O=eMudhra BV,C=NL",
+      "issuer": "emSign Root CS CA - G3",
+      "serial": "7818933F8F85B4619A2B35FBA83D0A",
+      "ccadb": "A012306",
+      "certSha256": "9e39de2881273acc225a149c72ba3e0f51424963669ab633ee1dc7df5db067b4",
+      "spkiSha256": "ec4ffa1ad0ac88081314b7aaffef6a91f97cd57291bb5ba686c5415f5eb4f6b6",
+      "matchOn": [
+        "certSha256",
+        "spkiSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash is in the Go crypto/x509 denylist and the Electron blocklist, and the cert hash is in the Mozilla notice and the Microsoft TRP table",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://crt.sh/?d=9e39de2881273acc225a149c72ba3e0f51424963669ab633ee1dc7df5db067b4",
+        "https://go-review.googlesource.com/changes/851047",
+        "https://api.github.com/repos/electron/electron/pulls/55127",
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM OV CS CA - G3C",
+      "kind": "intermediate",
+      "use": "code signing",
+      "subject": "CN=EM OV CS CA - G3C,O=eMudhra Inc,C=US",
+      "issuer": "emSign Root CS CA - G3",
+      "serial": "544B7F922C31AE220A4A922916F6E6",
+      "ccadb": "A012298",
+      "certSha256": "4b2460a466f95fd40113bcdcca2ceb29b3b093921de45474da7df48874c630b1",
+      "spkiSha256": "92c063d67e8f14db71d288e11266ffdaf69cbf115f7bab14f3bc2f68d25e0e30",
+      "matchOn": [
+        "certSha256",
+        "spkiSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash is in the Go crypto/x509 denylist and the Electron blocklist, and the cert hash is in the Mozilla notice and the Microsoft TRP table",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://crt.sh/?d=4b2460a466f95fd40113bcdcca2ceb29b3b093921de45474da7df48874c630b1",
+        "https://go-review.googlesource.com/changes/851047",
+        "https://api.github.com/repos/electron/electron/pulls/55127",
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM OV TLS CA - G3B",
+      "kind": "intermediate",
+      "use": "TLS",
+      "subject": "CN=EM OV TLS CA - G3B,O=eMudhra BV,C=NL",
+      "issuer": "emSign Root TLS CA - G3",
+      "serial": "6CADA367FB1C100088120EA202D568",
+      "ccadb": "A012308",
+      "certSha256": "98b896625c0c230adeec3eb2cf6aad5001ecf9156a68644e82374ce5833bc25b",
+      "spkiSha256": "43bffa19d6ef651451f6841e019931e96f6f2eaeff28ab4b6f1ce4576de2717b",
+      "matchOn": [
+        "certSha256",
+        "spkiSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash is in the Go crypto/x509 denylist and the Electron blocklist, and the cert hash is in the Mozilla notice and the Microsoft TRP table",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://crt.sh/?d=98b896625c0c230adeec3eb2cf6aad5001ecf9156a68644e82374ce5833bc25b",
+        "https://go-review.googlesource.com/changes/851047",
+        "https://api.github.com/repos/electron/electron/pulls/55127",
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM OV TLS CA - G3C",
+      "kind": "intermediate",
+      "use": "TLS",
+      "subject": "CN=EM OV TLS CA - G3C,O=eMudhra Inc,C=US",
+      "issuer": "emSign Root TLS CA - G3",
+      "serial": "296926C227A3A1526392B19482A504",
+      "ccadb": "A012300",
+      "certSha256": "cb6e15165ac802e9b3f993f16c25d41f4e81c21ebde71ae1b012ac00bf9c7c3f",
+      "spkiSha256": "63ecefee431d49523bc1136c4e72d0206a477086caf606cd5cf025686c109cf8",
+      "matchOn": [
+        "certSha256",
+        "spkiSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash is in the Go crypto/x509 denylist and the Electron blocklist, and the cert hash is in the Mozilla notice and the Microsoft TRP table",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://crt.sh/?d=cb6e15165ac802e9b3f993f16c25d41f4e81c21ebde71ae1b012ac00bf9c7c3f",
+        "https://go-review.googlesource.com/changes/851047",
+        "https://api.github.com/repos/electron/electron/pulls/55127",
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM EV TLS CA - G3B (Sectigo cross-sign)",
+      "kind": "cross-sign",
+      "use": "TLS",
+      "subjectCn": "EM EV TLS CA - G3B",
+      "issuer": "AAA Certificate Services",
+      "serial": "D8F8685E4F2BD9D82402A85A1C1EB731",
+      "ccadb": "A012333",
+      "certSha256": "579480aea166290bd3c643589e795fc0d0e54e86505d180f1dff99efd3199512",
+      "sameKeyAs": "EM EV TLS CA - G3B",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Mozilla notice and the Microsoft TRP table (both agree); not recomputed, no PEM was fetched. Mozilla states the SPKI equals the original intermediate, so the spkiSha256 match on that entry also catches this certificate.",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM OV TLS CA - G3B (Sectigo cross-sign)",
+      "kind": "cross-sign",
+      "use": "TLS",
+      "subjectCn": "EM OV TLS CA - G3B",
+      "issuer": "AAA Certificate Services",
+      "serial": "E94223BDE92F914E5AB9ACABFDAC3710",
+      "ccadb": "A012354",
+      "certSha256": "5f1ded4dd590af74631290cf073b122a2aac6a1fa479778a0bd43579bd832699",
+      "sameKeyAs": "EM OV TLS CA - G3B",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Mozilla notice and the Microsoft TRP table (both agree); not recomputed, no PEM was fetched. Mozilla states the SPKI equals the original intermediate, so the spkiSha256 match on that entry also catches this certificate.",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM DV TLS CA - G3B (Sectigo cross-sign)",
+      "kind": "cross-sign",
+      "use": "TLS",
+      "subjectCn": "EM DV TLS CA - G3B",
+      "issuer": "AAA Certificate Services",
+      "serial": "A024FDF4BA665C785CE4A020483858B7",
+      "ccadb": "A012347",
+      "certSha256": "45a883f349aedfd5f3a649b5498ffb121712ba8b448f3f2a91dbc5a766fcddbe",
+      "sameKeyAs": "EM DV TLS CA - G3B",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Mozilla notice and the Microsoft TRP table (both agree); not recomputed, no PEM was fetched. Mozilla states the SPKI equals the original intermediate, so the spkiSha256 match on that entry also catches this certificate.",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM EV TLS CA - G3C (Sectigo cross-sign)",
+      "kind": "cross-sign",
+      "use": "TLS",
+      "subjectCn": "EM EV TLS CA - G3C",
+      "issuer": "AAA Certificate Services",
+      "serial": "05F078752DECE7A1BB8595D303167171",
+      "ccadb": "A012334",
+      "certSha256": "fd9d5c2dbbd4995ab69b8d50c439d9527b00529199c2fd01b2174eb58f07021f",
+      "sameKeyAs": "EM EV TLS CA - G3C",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Mozilla notice and the Microsoft TRP table (both agree); not recomputed, no PEM was fetched. Mozilla states the SPKI equals the original intermediate, so the spkiSha256 match on that entry also catches this certificate.",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM OV TLS CA - G3C (Sectigo cross-sign)",
+      "kind": "cross-sign",
+      "use": "TLS",
+      "subjectCn": "EM OV TLS CA - G3C",
+      "issuer": "AAA Certificate Services",
+      "serial": "8D5A4811939EF447D77111CDD9849AE9",
+      "ccadb": "A012343",
+      "certSha256": "7485b51c0ed192878fa1d2f948fb529ae1842cc5086c4b67f7be5b2039de9489",
+      "sameKeyAs": "EM OV TLS CA - G3C",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Mozilla notice and the Microsoft TRP table (both agree); not recomputed, no PEM was fetched. Mozilla states the SPKI equals the original intermediate, so the spkiSha256 match on that entry also catches this certificate.",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM DV TLS CA - G3C (Sectigo cross-sign)",
+      "kind": "cross-sign",
+      "use": "TLS",
+      "subjectCn": "EM DV TLS CA - G3C",
+      "issuer": "AAA Certificate Services",
+      "serial": "91F347F1A5B7D39962B95E0EE4E299D1",
+      "ccadb": "A012342",
+      "certSha256": "62b7f9868263f72f6911fc78ceaf72c1979158b7368bf648683bb2aa39b02e72",
+      "sameKeyAs": "EM DV TLS CA - G3C",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Mozilla notice and the Microsoft TRP table (both agree); not recomputed, no PEM was fetched. Mozilla states the SPKI equals the original intermediate, so the spkiSha256 match on that entry also catches this certificate.",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM OV CS CA - G3B (Sectigo cross-sign)",
+      "kind": "cross-sign",
+      "use": "code signing",
+      "subjectCn": "EM OV CS CA - G3B",
+      "issuer": "AAA Certificate Services",
+      "serial": "41E32B73AC185D6CE0D7480BACF84E69",
+      "ccadb": "A012352",
+      "certSha256": "a496e23ac0cab8155fc9b117b97eae368efcbb9041aec8804d5a308d2d01c2d8",
+      "sameKeyAs": "EM OV CS CA - G3B",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Mozilla notice and the Microsoft TRP table (both agree); not recomputed, no PEM was fetched. Mozilla states the SPKI equals the original intermediate, so the spkiSha256 match on that entry also catches this certificate.",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    },
+    {
+      "name": "EM OV CS CA - G3C (Sectigo cross-sign)",
+      "kind": "cross-sign",
+      "use": "code signing",
+      "subjectCn": "EM OV CS CA - G3C",
+      "issuer": "AAA Certificate Services",
+      "serial": "D6A5EF613B390F32EF9CDF349F772841",
+      "ccadb": "A012350",
+      "certSha256": "84112972b8e59d14560ae7e7119654474aad119990cf3722bfc1e3b91615e1fd",
+      "sameKeyAs": "EM OV CS CA - G3C",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Mozilla notice and the Microsoft TRP table (both agree); not recomputed, no PEM was fetched. Mozilla states the SPKI equals the original intermediate, so the spkiSha256 match on that entry also catches this certificate.",
+      "source": "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+      "date": "2026-10-20",
+      "alsoIn": [
+        "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md"
+      ]
+    }
+  ],
+  "removedRoots": [
+    {
+      "name": "emSign Root TLS CA - G3",
+      "kind": "root",
+      "subject": "CN=emSign Root TLS CA - G3,O=eMudhra Technologies Limited,C=IN",
+      "certSha256": "7dd78d5f4f13459a83dff9abbba62edbaf6f2d102bf257fd712f4d9f2746ed8d",
+      "spkiSha256": "c619e4780ed8e0abeda24ad732567de4383a7ea941338f6d1a7d1b49ac792fe9",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash equals the Mozilla notice",
+      "removedFromWindows": "2026-10-26",
+      "removedFromEdge": "2026-10-27",
+      "source": "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md",
+      "date": "2026-10-26",
+      "alsoIn": [
+        "https://crt.sh/?d=7dd78d5f4f13459a83dff9abbba62edbaf6f2d102bf257fd712f4d9f2746ed8d",
+        "https://www.openwall.com/lists/oss-security/2026/10/20/1"
+      ]
+    },
+    {
+      "name": "emSign ECC Root CA - G3",
+      "kind": "root",
+      "subject": "CN=emSign ECC Root CA - G3,O=eMudhra Technologies Limited,OU=emSign PKI,C=IN",
+      "certSha256": "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b",
+      "spkiSha256": "8d417db2dd8bf5e3084d1e3f196d583849d81bdd4c00c70b9d39369e96b8c782",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM; the SPKI hash equals the Mozilla notice",
+      "removedFromWindows": "2026-10-26",
+      "removedFromEdge": "2026-10-27",
+      "removedFromChromeRootStore": "2026-10-27",
+      "source": "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md",
+      "date": "2026-10-26",
+      "alsoIn": [
+        "https://crt.sh/?d=86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b",
+        "https://www.openwall.com/lists/oss-security/2026/10/20/1",
+        "https://blog.google/security/protecting-chrome-and-android-users-from-compromised-emudhra-intermediate-ca-certificates/"
+      ]
+    },
+    {
+      "name": "emSign Root CS CA - G3",
+      "kind": "root",
+      "subject": "CN=emSign Root CS CA - G3,O=eMudhra Technologies Limited,C=IN",
+      "certSha256": "f2edaaff3d9b701fb4d14c9f285f8c0bad90fc3bcc1fa07d47f4718edaba34a5",
+      "spkiSha256": "0a6c2b2ca5b364207954171987ac9d2178561569d8205457e77ca90c32ede282",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": true,
+      "verification": "cert and SPKI SHA-256 recomputed from the crt.sh PEM",
+      "removedFromWindows": "2026-10-26",
+      "removedFromEdge": "2026-10-27",
+      "source": "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md",
+      "date": "2026-10-26",
+      "alsoIn": [
+        "https://crt.sh/?d=f2edaaff3d9b701fb4d14c9f285f8c0bad90fc3bcc1fa07d47f4718edaba34a5"
+      ]
+    },
+    {
+      "name": "emSign Root Client Auth CA - G3",
+      "kind": "root",
+      "certSha256": "bbd8b3d745efb79198d93b9c482b9d934537325729ea2f02c129261f91be2e3d",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Microsoft TRP table; not recomputed, no PEM was fetched",
+      "removedFromWindows": "2026-10-26",
+      "removedFromEdge": "2026-10-27",
+      "source": "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md",
+      "date": "2026-10-26",
+      "alsoIn": []
+    },
+    {
+      "name": "emSign Root SMIME CA - G3",
+      "kind": "root",
+      "certSha256": "f76a0d440c418dc5b362be8e11e0a5d06023f4396093e4f455827bf55153d8a4",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Microsoft TRP table; not recomputed, no PEM was fetched",
+      "removedFromWindows": "2026-10-26",
+      "removedFromEdge": "2026-10-27",
+      "source": "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md",
+      "date": "2026-10-26",
+      "alsoIn": []
+    },
+    {
+      "name": "emSign Root TSA CA - G3",
+      "kind": "root",
+      "certSha256": "75d2ce75979cf2a43b172c9f89f733dda2136031db4bbf3698b053714c077155",
+      "matchOn": [
+        "certSha256"
+      ],
+      "verified": false,
+      "verification": "SHA-256 as stated in the Microsoft TRP table; not recomputed, no PEM was fetched",
+      "removedFromWindows": "2026-10-26",
+      "removedFromEdge": "2026-10-27",
+      "source": "https://raw.githubusercontent.com/TrustedRootProgram/Program-Requirements/main/Announcements.md",
+      "date": "2026-10-26",
+      "alsoIn": []
+    }
+  ]
+}

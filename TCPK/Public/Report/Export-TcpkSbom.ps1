@@ -22,6 +22,12 @@ function Export-TcpkSbom {
 .PARAMETER Profile
     Optional Get-TcpkTargetProfile object (drives metadata.component = the app).
 
+.PARAMETER CveLookup
+    Optional Get-TcpkCveLookupSummary output, the same object the HTML report gets. Its State
+    is written as tcpk:cve-lookup (not-run / no-components / incomplete / complete), so the
+    SBOM and the report agree. Without it, the state comes from the CVE session when it shows
+    a lookup, else 'not-attempted'.
+
 .OUTPUTS
     [string] the OutFile path.
 #>
@@ -31,7 +37,8 @@ function Export-TcpkSbom {
         [Parameter(Mandatory, ParameterSetName = 'FromComponents')][object[]]$Components,
         [Parameter(Mandatory)][string]$OutFile,
         [object]$Profile = $null,
-        [object[]]$CveMatches = @()
+        [object[]]$CveMatches = @(),
+        [object]$CveLookup = $null
     )
 
     $inventory = if ($PSCmdlet.ParameterSetName -eq 'FromComponents') { @($Components) } else { @(Get-TcpkSbomComponents -Path $Path) }
@@ -91,23 +98,45 @@ function Export-TcpkSbom {
     # none". It must therefore never be produced by a lookup that did not complete. Record
     # what actually happened as metadata.properties, which is the spec's own extension point,
     # so a consumer can tell "verified clean" from "never asked" without reading the HTML.
+    # With -CveLookup (the audit passes it) the state is the one the HTML report shows. A direct
+    # caller gets the combined session summary when the session shows a lookup happened, and
+    # 'not-attempted' when the session is empty (it cannot tell "not asked" from "found nothing").
     $cveState = 'not-attempted'
-    try {
-        if (Test-TcpkOsvRunComplete) { $cveState = 'complete' }
-        elseif ((Get-TcpkOsvSession).Attempted) { $cveState = 'incomplete' }
-    } catch { $cveState = 'unknown' }
+    $lk = $null
+    if ($CveLookup -and "$($CveLookup.State)") { $lk = $CveLookup }
+    else {
+        try {
+            $sess = Get-TcpkOsvSession
+            if ($sess.Attempted -or $sess.Inventory -gt 0 -or $sess.EngineFailed -or $sess.KevFailed -or
+                $sess.RuntimeReadFailed -or $sess.Failures -gt 0 -or $sess.Incomplete -gt 0) {
+                $lk = Get-TcpkCveLookupSummary -Requested $true
+            }
+        } catch { $cveState = 'unknown' }
+    }
+    if ($lk) { $cveState = "$($lk.State)" }
     $props = New-Object System.Collections.Generic.List[object]
     $props.Add([ordered]@{ name = 'tcpk:cve-lookup'; value = $cveState })
     if ($cveState -eq 'incomplete') {
-        $sess = $null; try { $sess = Get-TcpkOsvSession } catch { }
-        if ($sess) {
-            $props.Add([ordered]@{ name = 'tcpk:cve-lookup-failures';   value = "$($sess.Failures)" })
-            $props.Add([ordered]@{ name = 'tcpk:cve-lookup-unanswered'; value = "$($sess.Incomplete)" })
-            $props.Add([ordered]@{ name = 'tcpk:cve-lookup-truncated';  value = "$([bool]$sess.Truncated)" })
-        }
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-failures';      value = "$($lk.OsvFailures)" })
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-unanswered';    value = "$($lk.OsvIncomplete)" })
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-truncated';     value = "$([bool]$lk.OsvTruncated)" })
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-nvd-queried';   value = "$($lk.NvdQueried)" })
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-nvd-failures';  value = "$($lk.NvdFailures)" })
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-engine-failed'; value = "$([bool]$lk.EngineFailed)" })
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-runtime-read-failed'; value = "$([bool]$lk.RuntimeReadFailed)" })
         $props.Add([ordered]@{ name = 'tcpk:cve-lookup-note'
                                value = 'An online CVE lookup was requested but did not complete for every component. An empty or short vulnerabilities[] in this document is UNKNOWN, not verified clean.' })
     }
+    elseif ($cveState -eq 'no-components') {
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-note'
+                               value = 'An online CVE lookup was requested, but no component with a usable name and version was identified, so nothing was sent to OSV or NVD. An empty vulnerabilities[] in this document is NOT verified clean.' })
+    }
+    elseif ($cveState -in @('not-run', 'not-attempted')) {
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-note'
+                               value = 'No CVE lookup was run (TCPK ships no offline CVE data). An empty vulnerabilities[] in this document is NOT verified clean. Re-run the audit with -OnlineCve (needs network) to match the components.' })
+    }
+    # Matching can finish while the KEV list fails: a KEV flag absent from a match is then unknown.
+    if ($lk -and $lk.KevFailed) { $props.Add([ordered]@{ name = 'tcpk:kev-lookup'; value = 'failed' }) }
     if (-not $bom.metadata.Contains('properties')) { $bom.metadata['properties'] = @() }
     $bom.metadata['properties'] = @($props.ToArray())
 
@@ -131,7 +160,10 @@ function Export-TcpkSbom {
             $sev = if ($sevMap.ContainsKey("$($first.Severity)")) { $sevMap["$($first.Severity)"] } else { 'unknown' }
             $cwes = @(); foreach ($c in @($first.Cwe)) { if ("$c" -match '(\d+)') { $cwes += [int]$matches[1] } }
             $desc = "$($first.Title)"; if ($first.Summary) { $desc = "$desc -- $($first.Summary)" }
-            $confirmed = @($ms | Where-Object { $_.Status -eq 'Vulnerable' }).Count -gt 0
+            # A Vulnerable match with Confidence Inferred is a version-based lead (e.g. the Node.js
+            # string inside an Electron exe), not a confirmed affected component.
+            $vulnMs = @($ms | Where-Object { $_.Status -eq 'Vulnerable' })
+            $confirmed = @($vulnMs | Where-Object { "$($_.Confidence)" -notlike 'Inferred*' }).Count -gt 0
             $v = [ordered]@{
                 id      = "$($first.Cve)"
                 source  = [ordered]@{ name = 'NVD'; url = "https://nvd.nist.gov/vuln/detail/$($first.Cve)" }
@@ -139,7 +171,13 @@ function Export-TcpkSbom {
             }
             if ($cwes.Count) { $v.cwes = @($cwes) }
             $v.description = $desc
-            if (-not $confirmed) { $v.analysis = [ordered]@{ state = 'in_triage'; detail = 'Version unconfirmed (native / statically-linked); verify the embedding or native build.' } }
+            if (-not $confirmed -and $vulnMs.Count) {
+                $lead = $vulnMs[0]
+                $what = "$($lead.Package) $($lead.ShippedVersion)"
+                if ("$($lead.Package)" -match '^(?i)node(\.js)?$') { $what = "the Node.js version string $($lead.ShippedVersion)" }
+                $v.analysis = [ordered]@{ state = 'in_triage'; detail = "Version-based lead: $what was read from $($lead.File), not measured on the component itself. An embedding runtime (Electron or another Chromium-based runtime for Node.js) can carry backported fixes that the version string does not show; confirm in its release notes before treating it as affected." }
+            }
+            elseif (-not $confirmed) { $v.analysis = [ordered]@{ state = 'in_triage'; detail = 'Version unconfirmed (native / statically-linked); verify the embedding or native build.' } }
             $v.affects = @($refList.ToArray())
             $vulns.Add([pscustomobject]$v)
         }

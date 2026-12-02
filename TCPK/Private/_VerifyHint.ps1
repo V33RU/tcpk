@@ -355,6 +355,18 @@ function Get-TcpkVerifyHint {
                 -Tool "PowerShell"
         }
         '^cve\.' {
+            if ($Evidence -match 'Node\.js version string read from the runtime executable') {
+                # Node.js inside an Electron/Chromium exe: the exe's FileVersion is the app's or the
+                # runtime's, never Node's, so comparing it with the Node.js fix gives a wrong verdict.
+                Format-TcpkVerifyHint `
+                    -What "Prints the Electron and Node.js version strings inside the runtime executable. The Node.js version came from such a string, not from a Node binary, so the finding is a lead." `
+                    -Run "Select-String -LiteralPath '$f' -Pattern 'Electron/[0-9]+\.[0-9]+\.[0-9]+','node\.js/v?[0-9]+\.[0-9]+\.[0-9]+' -AllMatches | ForEach-Object { `$_.Matches.Value } | Sort-Object -Unique" `
+                    -Vulnerable "the Node.js version is below the fixed version in the advisory AND the release notes of the printed Electron (or runtime) version do not list the CVE as fixed or backported." `
+                    -Ok "the Node.js version is at or above the fixed version, or the runtime's release notes list the CVE as fixed or backported." `
+                    -Note "the runtime can backport Node.js fixes without changing the version string, so its release notes decide it. Fix by upgrading the runtime, not Node.js." `
+                    -Tool "PowerShell"
+                break
+            }
             Format-TcpkVerifyHint `
                 -What "Reads the shipped file's version so you can compare it against the CVE's fixed version." `
                 -Run "(Get-Item '$f').VersionInfo.FileVersion" `

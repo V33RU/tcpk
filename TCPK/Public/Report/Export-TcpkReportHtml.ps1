@@ -57,12 +57,17 @@ function Export-TcpkReportHtml {
         [object[]]$Sbom = @(),
         # whether the online CVE lookup actually ran (so the empty state can say "checked, 0 found"
         # vs "not checked"). CVE matching is online-only, so a 0-result run must be distinguishable.
-        [bool]$CveChecked = $true,
+        # Default $false: a caller that says nothing about the lookup gets "not run", never a
+        # claim that the components were matched live.
+        [bool]$CveChecked = $false,
         # Whether an online CVE lookup was REQUESTED. With CveChecked this gives three
         # distinct states instead of two: completed, attempted-but-failed, not attempted.
         # Collapsing the middle one into "not checked" understates it -- the user asked for
         # the lookup and got no answer, which is an UNKNOWN, not a skipped step.
-        [bool]$CveAttempted = $true
+        [bool]$CveAttempted = $false,
+        # Get-TcpkCveLookupSummary output. When given, its State wins over the two bools and
+        # adds a fourth state: lookup asked for, but no component TCPK can look up was found.
+        [object]$CveLookup = $null
     )
 
     begin { $all = New-Object 'System.Collections.Generic.List[object]' }
@@ -403,6 +408,22 @@ $($apItems -join "`n")
 
         # ---------------- CVE matches (parity with Excel CVEs sheet) ----------------
         $cveHtml = ''
+        # complete / incomplete / no-components / not-run. Without -CveLookup, the two bools.
+        $cveState = 'not-run'
+        if ($CveLookup -and "$($CveLookup.State)") { $cveState = "$($CveLookup.State)" }
+        elseif ($CveChecked)   { $cveState = 'complete' }
+        elseif ($CveAttempted) { $cveState = 'incomplete' }
+        $cveGaps = ''
+        if ($CveLookup) { $cveGaps = Format-TcpkCveLookupGaps -Summary $CveLookup }
+        if (-not $cveGaps) { $cveGaps = 'network failure, or the per-run advisory-detail cap was reached' }
+        $cveGapsHtml = ConvertTo-TcpkHtmlSafe $cveGaps
+        $kevNote = ''
+        if ($CveLookup -and $CveLookup.KevFailed) {
+            $kevNote = "<div class='cvenote'><b>CISA KEV list could not be read.</b> No match was checked against it, so a missing KEV badge means unknown, not 'not exploited'.</div>"
+        }
+        # Name the sources only when a lookup ran.
+        $cveSrcHead = ''
+        if ($cveState -in @('complete', 'incomplete')) { $cveSrcHead = ' (live: OSV + NVD)' }
         if ($CveMatches -and @($CveMatches).Count) {
             $statusColor = @{
                 'Vulnerable'='#9b0000'; 'Present'='#d68910'; 'PossiblyEmbedded'='#b9770e'
@@ -428,9 +449,15 @@ $($apItems -join "`n")
                 }
                 $title = ConvertTo-TcpkHtmlSafe ([string]$c.Title)
                 $summary = if ($c.Summary) { "<div class='cvesum'>" + (ConvertTo-TcpkHtmlSafe ([string]$c.Summary)) + "</div>" } else { '' }
+                # Vulnerable + Inferred is a version-based lead (e.g. Node.js read from an Electron
+                # exe): it stays in the table, labelled as a lead, not as an affirmed vulnerability.
+                $stText = [string]$c.Status
+                if ("$($c.Status)" -eq 'Vulnerable' -and "$($c.Confidence)" -like 'Inferred*') {
+                    $stText = 'Vulnerable (lead)'; $stc = '#b9770e'
+                }
                 @"
 <tr>
-  <td><span class='badge' style='background:$stc'>$(ConvertTo-TcpkHtmlSafe ([string]$c.Status))</span></td>
+  <td><span class='badge' style='background:$stc'>$(ConvertTo-TcpkHtmlSafe $stText)</span></td>
   <td><span class='badge' style='background:$sc'>$(ConvertTo-TcpkHtmlSafe ([string]$c.Severity))</span></td>
   <td>$cveCell$kevBadge</td>
   <td>$(ConvertTo-TcpkHtmlSafe ([string]$c.Package))</td>
@@ -443,11 +470,20 @@ $($apItems -join "`n")
 </tr>
 "@
             }
-            $vulnCount = @($CveMatches | Where-Object { "$($_.Status)" -eq 'Vulnerable' }).Count
+            $leadCount = @($CveMatches | Where-Object { "$($_.Status)" -eq 'Vulnerable' -and "$($_.Confidence)" -like 'Inferred*' }).Count
+            $vulnCount = @($CveMatches | Where-Object { "$($_.Status)" -eq 'Vulnerable' }).Count - $leadCount
+            $leadHead = ''
+            if ($leadCount -gt 0) { $leadHead = ", $leadCount version-based lead$(if ($leadCount -ne 1) { 's' })" }
+            # Matches from a partial lookup are real, but the list can be short.
+            $partialNote = ''
+            if ($cveState -eq 'incomplete') {
+                $partialNote = "<div class='cvenote'><b>Lookup incomplete: $cveGapsHtml.</b> The matches below are what was answered. The components whose lookup failed were not checked, so this list can be missing matches.</div>"
+            }
             $cveHtml = @"
 <section class='card cve'>
-  <h3 class='cvehead'><span class='caret'>&#9662;</span>Known-vulnerability matches (live: OSV + NVD) <span class='seccount'>($(@($CveMatches).Count) match$(if (@($CveMatches).Count -ne 1){'es'}), $vulnCount vulnerable)</span></h3>
+  <h3 class='cvehead'><span class='caret'>&#9662;</span>Known-vulnerability matches$cveSrcHead <span class='seccount'>($(@($CveMatches).Count) match$(if (@($CveMatches).Count -ne 1){'es'}), $vulnCount vulnerable$leadHead)</span></h3>
   <div class='cvebody'>
+    $partialNote$kevNote
     <table class='recontab cvetab'>
       <thead><tr><th>Status</th><th>Severity</th><th>CVE</th><th>Package</th><th>Shipped</th><th>Fixed in</th><th>Area</th><th>Title</th><th>Source file</th><th>Refs</th></tr></thead>
       <tbody>
@@ -461,18 +497,36 @@ $($cveRows -join "`n")
         else {
             # ALWAYS render a CVE section, even at zero matches -- silence reads as "not checked".
             $cveN = @($Sbom).Count
-            $emptyNote = if ($CveChecked) {
-                "<b>No known vulnerabilities.</b> The shipped components ($cveN inventoried in the SBOM below) were matched <b>live</b> against OSV (NuGet / npm / Maven / PyPI / Go / crates.io) and NVD (native C libraries, by CPE). None are affected by a known CVE for their shipped version. Note: a vendor's own proprietary binaries have no CVE identity anywhere (they are covered by the findings above), and an up-to-date component can still be on an end-of-life branch -- check any <b>library-currency</b> findings."
-            } elseif ($CveAttempted) {
-                "<b>CVE status UNKNOWN -- the lookup did not complete.</b> An online CVE lookup was requested but did not finish for every component (network failure, or the per-run advisory-detail cap was reached). Treat this as unknown, NOT as clean: the components below were inventoried, but some were never matched against OSV or NVD. Nothing was written to the CVE cache for the unanswered components, so re-running with working network access will retry them."
-            } else {
-                "<b>CVE not checked this run.</b> Online CVE lookup was not enabled and there is no offline catalog. Re-run with online CVE (needs network) to match shipped components against OSV + NVD."
+            $matchedWhat = "The shipped components ($cveN inventoried in the SBOM below) were matched <b>live</b> against OSV (NuGet / npm / Maven / PyPI / Go / crates.io) and NVD (native C libraries and runtimes, by CPE)."
+            if ($CveLookup) {
+                $matchedWhat = "$($CveLookup.Inventory) component(s) were identified for CVE lookup and every query was answered: $($CveLookup.OsvComponents) against OSV (NuGet / npm / Maven / PyPI / Go / crates.io) and $($CveLookup.NvdQueried) against NVD (native C libraries and runtimes, by CPE). The SBOM below inventories $cveN file(s)."
+            }
+            $emptyNote = ''
+            $headCount = ''
+            switch ($cveState) {
+                'complete' {
+                    $headCount = '0 vulnerable'
+                    $emptyNote = "<b>No known vulnerabilities.</b> $matchedWhat None are affected by a known CVE for their shipped version. Note: a vendor's own proprietary binaries have no CVE identity anywhere (they are covered by the findings above), and an up-to-date component can still be on an end-of-life branch -- check any <b>library-currency</b> findings."
+                }
+                'incomplete' {
+                    $headCount = 'UNKNOWN -- lookup incomplete'
+                    $emptyNote = "<b>CVE status UNKNOWN -- the lookup did not complete.</b> An online CVE lookup was requested but did not finish for every component ($cveGapsHtml). Treat this as unknown, NOT as clean: the components below were inventoried, but some were never matched against OSV or NVD. $(if ($CveLookup -and ($CveLookup.OsvFailures -gt 0 -or $CveLookup.OsvIncomplete -gt 0 -or $CveLookup.OsvTruncated -or $CveLookup.NvdFailures -gt 0)) { 'Nothing was written to the CVE cache for the unanswered components, so re-running with working network access will retry them.' } else { 'The gap is a local error, not a network one: see the log for the cause before re-running.' })"
+                }
+                'no-components' {
+                    $headCount = 'no components identified'
+                    $emptyNote = "<b>No components TCPK can look up were identified.</b> Online CVE lookup was enabled, but no component with a usable name and version was identified: no package entry with a concrete version (a manifest entry without one, such as a centrally managed PackageReference or an npm range like 'latest', cannot be looked up), no mapped native library or runtime with a readable version, and no bundled runtime version. Nothing was sent to OSV or NVD. This is not a clean result and not a network failure: the $cveN file(s) in the SBOM below were not matched against any CVE source. Check the shipped third-party components by hand."
+                }
+                default {
+                    $headCount = 'not run'
+                    $emptyNote = "<b>CVE matching was not run.</b> -OnlineCve was not set, so no shipped component was matched against OSV or NVD, and TCPK ships no offline CVE data. Zero CVE findings in this report is not a clean result. Re-run with -OnlineCve (needs network; only public package and CPE identifiers are sent)."
+                }
             }
             $cveHtml = @"
 <section class='card cve'>
-  <h3 class='cvehead'><span class='caret'>&#9662;</span>Known-vulnerability matches (live: OSV + NVD) <span class='seccount'>($(if ($CveChecked) { '0 vulnerable' } elseif ($CveAttempted) { 'UNKNOWN -- lookup incomplete' } else { 'not checked' }))</span></h3>
+  <h3 class='cvehead'><span class='caret'>&#9662;</span>Known-vulnerability matches$cveSrcHead <span class='seccount'>($headCount)</span></h3>
   <div class='cvebody'>
     <div class='cvenote'>$emptyNote</div>
+    $kevNote
   </div>
 </section>
 "@
