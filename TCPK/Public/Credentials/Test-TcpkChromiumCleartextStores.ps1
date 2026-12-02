@@ -26,7 +26,7 @@ function Test-TcpkChromiumCleartextStores {
     Infostealers that bypass the encrypted cookie store target these locations first.
 
     The cmdlet scans each store for recognizable credential patterns:
-      - JWT tokens   (three-part base64url, header must parse as {"alg":...})
+      - JWT tokens   (three-part base64url starting eyJ; regex only, the header is not decoded)
       - Bearer / Token headers in HTTP cache
       - Named token fields in JSON (access_token, refresh_token, id_token, etc.)
       - API key / secret patterns in JSON or URL-encoded form data
@@ -169,7 +169,7 @@ function Test-TcpkChromiumCleartextStores {
                                 -Candidate $pat.Severity
 
                             New-TcpkFinding -Module 'creds' -RuleId 'chromium.cleartext-cred' `
-                                -Severity $sev -Confidence 'Confirmed' `
+                                -Severity $sev -Confidence 'Inferred' `
                                 -Title "Cleartext credential in $($sp.Title): $($pat.Name)" `
                                 -File $file.FullName `
                                 -Evidence "matches=$matchCount; first_match=$firstExtract" `

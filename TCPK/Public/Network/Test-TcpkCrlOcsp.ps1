@@ -29,7 +29,7 @@ function Test-TcpkCrlOcsp {
         foreach ($b in $bad) {
             if ($text.Contains($b.Marker)) {
                 New-TcpkFinding -Module 'network' -RuleId 'tls.revocation-disabled' `
-                    -Severity $b.Sev -Confidence 'Confirmed' `
+                    -Severity $b.Sev -Confidence 'Inferred' `
                     -Title "$($b.Title) in $($pe.Name)" `
                     -File $pe.FullName -Evidence $b.Marker `
                     -Cwe @('CWE-299') `

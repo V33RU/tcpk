@@ -66,6 +66,7 @@ Describe 'ConvertTo-TcpkDllSearchFinding' {
             $f.Count | Should -Be 1
             $f[0].RuleId | Should -Be 'dll-search.name-not-found'
             $f[0].Severity | Should -Be 'HIGH'
+            $f[0].Confidence | Should -Be 'Inferred'   # probe measured, writability not
             $f[0].File | Should -Be 'C:\app\missing.dll'
         }
     }
@@ -95,14 +96,14 @@ Describe 'ConvertTo-TcpkDllSearchFinding' {
 }
 
 Describe 'ConvertTo-TcpkFileActivityFinding' {
-    It 'grades a credential-named write HIGH and Confirmed' {
+    It 'grades a credential-named write HIGH and Inferred (name match only)' {
         InModuleScope TCPK {
             $ev = @([pscustomobject]@{ EventId=12; Kind='file'; ProcessId=100; Path='C:\Users\bob\AppData\Roaming\app\token.dat'; Status='0x0'; ValueName=$null })
             $f = @(ConvertTo-TcpkFileActivityFinding -Events $ev -ProcName 'app')
             $f.Count | Should -Be 1
             $f[0].RuleId | Should -Be 'file.write-credential-name'
             $f[0].Severity | Should -Be 'HIGH'
-            $f[0].Confidence | Should -Be 'Confirmed'
+            $f[0].Confidence | Should -Be 'Inferred'
         }
     }
 
@@ -169,6 +170,7 @@ Describe 'ConvertTo-TcpkRegistryFinding' {
             $f = @(ConvertTo-TcpkRegistryFinding -Events $ev -ProcName 'app')
             $f[0].RuleId | Should -Be 'reg.write.credential'
             $f[0].Severity | Should -Be 'HIGH'
+            $f[0].Confidence | Should -Be 'Inferred'
         }
     }
 

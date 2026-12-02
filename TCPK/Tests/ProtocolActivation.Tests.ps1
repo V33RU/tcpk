@@ -32,6 +32,7 @@ Describe 'Test-TcpkProtocolHandlers -TargetPath attribution' {
         $ph.Count | Should -Be 1
         $ph[0].Title | Should -Match 'myapp://'
         $ph[0].Severity | Should -Be 'HIGH'   # unquoted %1 -> argv injection
+        $ph[0].Confidence | Should -Be 'Inferred'   # command-string shape only
     }
 
     It 'frames the handler as a remote-trigger URI-activation entry point' {

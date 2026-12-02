@@ -22,20 +22,20 @@ function Test-TcpkProvisioningPoP {
 
     Rules (rule id / severity / confidence):
       prov.esp.wifi-prov-anchor             INFO      Confirmed  ESP-IDF wifi_provisioning stack anchor
-      prov.esp.security0                    HIGH      Confirmed  WIFI_PROV_SECURITY_0 (no PoP)
-      prov.esp.pop-hardcoded                HIGH      Confirmed  Shipped PoP literal near ESP anchor
-      prov.esp.default-pop-sentinel         HIGH      Confirmed  Sample PoP 'abcd1234' near ESP anchor
-      prov.esp.security2-creds-hardcoded    HIGH      Confirmed  WIFI_PROV_SECURITY_2 username+password literals
-      prov.aws.claim-cert-shipped           HIGH      Confirmed  claim cert + key files in install tree
-      prov.aws.fleet-topic                  MEDIUM    Confirmed  AWS IoT Fleet Provisioning topic literal
+      prov.esp.security0                    HIGH      Inferred   WIFI_PROV_SECURITY_0 (no PoP)
+      prov.esp.pop-hardcoded                HIGH      Inferred   Shipped PoP literal near ESP anchor
+      prov.esp.default-pop-sentinel         HIGH      Inferred   Sample PoP 'abcd1234' near ESP anchor
+      prov.esp.security2-creds-hardcoded    HIGH      Inferred   WIFI_PROV_SECURITY_2 username+password literals
+      prov.aws.claim-cert-shipped           HIGH      Inferred   claim cert + key files in install tree
+      prov.aws.fleet-topic                  MEDIUM    Inferred   AWS IoT Fleet Provisioning topic literal
       prov.azure.dps-endpoint               INFO      Confirmed  Azure DPS endpoint literal
-      prov.azure.dps-symkey-hardcoded       HIGH      Confirmed  SecurityProviderSymmetricKey + base64 literal
-      prov.matter.passcode-hardcoded        HIGH      Confirmed  11-digit setup PIN near Matter anchor
-      prov.matter.sample-pin                HIGH      Confirmed  CHIP SDK sample passcode 20202021 / 12345678
-      prov.matter.qr-shipped                MEDIUM    Confirmed  Matter setup QR payload MT:... or QR image file
-      prov.zigbee.default-tclk              CRITICAL  Confirmed  Well-known Zigbee TCLK 'ZigBeeAlliance09'
-      prov.zigbee.install-code-hardcoded    HIGH      Confirmed  16/18-byte install code hex near Zigbee anchor
-      prov.ble.just-works-fallback          MEDIUM    Confirmed  BLE NoInputNoOutput / allow_just_works=true near SMP anchor
+      prov.azure.dps-symkey-hardcoded       HIGH      Inferred   SecurityProviderSymmetricKey + base64 literal
+      prov.matter.passcode-hardcoded        HIGH      Inferred   11-digit setup PIN near Matter anchor
+      prov.matter.sample-pin                HIGH      Inferred   CHIP SDK sample passcode 20202021 / 12345678
+      prov.matter.qr-shipped                MEDIUM    Inferred   Matter setup QR payload text MT:...
+      prov.zigbee.default-tclk              CRITICAL  Inferred   Well-known Zigbee TCLK 'ZigBeeAlliance09'
+      prov.zigbee.install-code-hardcoded    HIGH      Inferred   16/18-byte hex literal near an install_code token
+      prov.ble.just-works-fallback          MEDIUM    Inferred   NoInputNoOutput / allow_just_works=true / allow_unsecured_rejoin=true string in file
 
 .PARAMETER Path
     Install directory or a single file.
@@ -119,7 +119,7 @@ function Test-TcpkProvisioningPoP {
             if ($sawAwsTopic) {
                 $cert = $claimCerts[0]; $key = $claimKeys[0]
                 New-TcpkFinding -Module 'discovery' -RuleId 'prov.aws.claim-cert-shipped' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title "AWS IoT fleet provisioning claim cert + key ship in the install tree" `
                     -File $cert.FullName -Evidence "cert=$($cert.Name); key=$($key.Name); AWS fleet-topic anchor present" `
                     -Cwe @('CWE-798','CWE-321') `
@@ -168,7 +168,7 @@ function Test-TcpkProvisioningPoP {
         # ---- prov.esp.security0 ----------------------------------------------------
         if ($espHit -and [regex]::IsMatch($text, '(?<![A-Za-z0-9_])WIFI_PROV_SECURITY_0(?![A-Za-z0-9_])')) {
             New-TcpkFinding -Module 'discovery' -RuleId 'prov.esp.security0' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "$($f.Name) configures ESP-IDF provisioning with WIFI_PROV_SECURITY_0 (no PoP)" `
                 -File $f.FullName -Evidence 'WIFI_PROV_SECURITY_0 present near ESP anchor' `
                 -Cwe @('CWE-306') `
@@ -208,7 +208,7 @@ function Test-TcpkProvisioningPoP {
             if ($popLit -and $popLit -notin @('YOUR_POP','TODO','changeme','xxxx','')) {
                 $sample = $popLit.Substring(0, [Math]::Min(6, $popLit.Length)) + '***'
                 New-TcpkFinding -Module 'discovery' -RuleId 'prov.esp.pop-hardcoded' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title "$($f.Name) ships a hardcoded ESP-IDF Wi-Fi provisioning PoP" `
                     -File $f.FullName -Evidence "pop literal (masked)=$sample (len=$($popLit.Length))" `
                     -Cwe @('CWE-798') `
@@ -221,7 +221,7 @@ function Test-TcpkProvisioningPoP {
             $sentRx = '(?is)abcd1234.{0,512}?(?:WIFI_PROV_SECURITY_|wifi_prov_mgr|esp_prov)|(?:WIFI_PROV_SECURITY_|wifi_prov_mgr|esp_prov).{0,512}?abcd1234'
             if ([regex]::IsMatch($text, $sentRx)) {
                 New-TcpkFinding -Module 'discovery' -RuleId 'prov.esp.default-pop-sentinel' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title "$($f.Name) ships the ESP-IDF sample PoP 'abcd1234'" `
                     -File $f.FullName -Evidence "literal 'abcd1234' within 512 bytes of an ESP provisioning anchor" `
                     -Cwe @('CWE-1394') `
@@ -240,7 +240,7 @@ function Test-TcpkProvisioningPoP {
                 $userLit = $u.Groups[1].Value
                 if ($userLit -notin @('user','test','demo','example','placeholder')) {
                     New-TcpkFinding -Module 'discovery' -RuleId 'prov.esp.security2-creds-hardcoded' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
                         -Title "$($f.Name) ships hardcoded ESP-IDF WIFI_PROV_SECURITY_2 credentials" `
                         -File $f.FullName -Evidence "--sec2_username + --sec2_pwd literals present" `
                         -Cwe @('CWE-798') `
@@ -253,13 +253,12 @@ function Test-TcpkProvisioningPoP {
 
         # ---- prov.aws.fleet-topic --------------------------------------------------
         if ($awsHit) {
-            # Escalate to HIGH when a claim cert also shipped (checked earlier by prov.aws.claim-cert-shipped)
             New-TcpkFinding -Module 'discovery' -RuleId 'prov.aws.fleet-topic' `
-                -Severity 'MEDIUM' -Confidence 'Confirmed' `
-                -Title "$($f.Name) invokes AWS IoT Fleet Provisioning API ($awsHit)" `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
+                -Title "$($f.Name) references the AWS IoT Fleet Provisioning API ($awsHit)" `
                 -File $f.FullName -Evidence "topic=$awsHit" `
                 -Cwe @('CWE-284') `
-                -Description ("The file publishes to the AWS IoT Fleet Provisioning API. Whether this is safe " +
+                -Description ("The file references an AWS IoT Fleet Provisioning API topic. Whether this is safe " +
                     "depends on which principal is authenticated at the MQTT connection: a per-user Cognito " +
                     "identity is safe, a shared claim certificate shipped with the app is not (see " +
                     "prov.aws.claim-cert-shipped).") `
@@ -296,7 +295,7 @@ function Test-TcpkProvisioningPoP {
                 }
                 if ($key) {
                     New-TcpkFinding -Module 'discovery' -RuleId 'prov.azure.dps-symkey-hardcoded' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
                         -Title "$($f.Name) ships an Azure DPS symmetric-key attestation secret" `
                         -File $f.FullName -Evidence "SecurityProviderSymmetricKey + base64 literal (len=$($key.Length))" `
                         -Cwe @('CWE-321','CWE-798') `
@@ -318,7 +317,7 @@ function Test-TcpkProvisioningPoP {
                 foreach ($g in $mp.Groups) { if ($g.Value -match '^\d{11}$') { $pin = $g.Value; break } }
                 if ($pin -and $pin -notmatch '^(19|20)\d{9}$') {  # skip 19xxxxxxxxx / 20xxxxxxxxx (epoch-shaped)
                     New-TcpkFinding -Module 'discovery' -RuleId 'prov.matter.passcode-hardcoded' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
                         -Title "$($f.Name) ships a Matter commissioning passcode literal" `
                         -File $f.FullName -Evidence "11-digit passcode near Matter anchor $matterHit (masked=$($pin.Substring(0,3))********)" `
                         -Cwe @('CWE-798') `
@@ -333,7 +332,7 @@ function Test-TcpkProvisioningPoP {
                 $rx = '(?is)' + [regex]::Escape($sent) + '.{0,256}?(ManualPairingCode|SetupPayload|kSetupPINCode|setup_pin_code|MT:)|(ManualPairingCode|SetupPayload|kSetupPINCode|setup_pin_code|MT:).{0,256}?' + [regex]::Escape($sent)
                 if ([regex]::IsMatch($text, $rx)) {
                     New-TcpkFinding -Module 'discovery' -RuleId 'prov.matter.sample-pin' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
                         -Title "$($f.Name) ships the CHIP SDK sample Matter passcode $sent" `
                         -File $f.FullName -Evidence "literal '$sent' within 256 bytes of a Matter anchor" `
                         -Cwe @('CWE-1188','CWE-1394') `
@@ -348,12 +347,13 @@ function Test-TcpkProvisioningPoP {
             $qrM = [regex]::Match($text, 'MT:[A-Z0-9\.\-]{19,}')
             if ($qrM.Success) {
                 New-TcpkFinding -Module 'discovery' -RuleId 'prov.matter.qr-shipped' `
-                    -Severity 'MEDIUM' -Confidence 'Confirmed' `
-                    -Title "$($f.Name) contains a Matter setup QR payload literal" `
+                    -Severity 'MEDIUM' -Confidence 'Inferred' `
+                    -Title "$($f.Name) contains a Matter setup QR payload-shaped literal" `
                     -File $f.FullName -Evidence "QR payload=$($qrM.Value.Substring(0, [Math]::Min(30,$qrM.Value.Length)))..." `
                     -Cwe @('CWE-798') `
-                    -Description ("A Matter setup QR payload (MT: base38) is baked into the shipped file. The " +
-                        "payload embeds the setup passcode; the same threat model as prov.matter.passcode-hardcoded.") `
+                    -Description ("An MT: base38 string shaped like a Matter setup QR payload is baked into the " +
+                        "shipped file. A real payload embeds the setup passcode; the same threat model as " +
+                        "prov.matter.passcode-hardcoded. The string is matched by shape and not decoded.") `
                     -Fix 'Generate the QR at commissioning time from the per-device passcode; do not ship a fixed QR.'
             }
         }
@@ -362,7 +362,7 @@ function Test-TcpkProvisioningPoP {
         if ([regex]::IsMatch($text, '(?<![A-Za-z0-9_])ZigBeeAlliance09(?![A-Za-z0-9_])') -or
             [regex]::IsMatch($text, '(?i)5A6967426565416C6C69616E63653039')) {
             New-TcpkFinding -Module 'discovery' -RuleId 'prov.zigbee.default-tclk' `
-                -Severity 'CRITICAL' -Confidence 'Confirmed' `
+                -Severity 'CRITICAL' -Confidence 'Inferred' `
                 -Title "$($f.Name) ships the well-known Zigbee Trust Center Link Key" `
                 -File $f.FullName -Evidence "'ZigBeeAlliance09' or hex 5A6967426565416C6C69616E63653039 present" `
                 -Cwe @('CWE-1394','CWE-321') `
@@ -383,14 +383,14 @@ function Test-TcpkProvisioningPoP {
                 # Skip md5/sha1 shape in a manifest/hash context. The install-code neighbourhood filters most, but tighten:
                 if ($code -and -not [regex]::IsMatch($text, '(?is)(md5|sha1)\s*[:=]\s*["'']?' + [regex]::Escape($code))) {
                     New-TcpkFinding -Module 'discovery' -RuleId 'prov.zigbee.install-code-hardcoded' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
-                        -Title "$($f.Name) ships a Zigbee install-code literal" `
-                        -File $f.FullName -Evidence "install code hex length=$($code.Length) near Zigbee anchor $zigbeeHit" `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
+                        -Title "$($f.Name) ships a hex literal near a Zigbee install-code token" `
+                        -File $f.FullName -Evidence "hex literal length=$($code.Length) within 256 chars of an install_code token (file anchor $zigbeeHit)" `
                         -Cwe @('CWE-798') `
                         -Description ("A 16- or 18-byte hex literal sits within 256 chars of a Zigbee install-code " +
                             "token. Zigbee install codes are per-device credentials that a coordinator uses to " +
-                            "derive the Trust Center Link Key. Shipped in the companion, every installer holds " +
-                            "the same commissioning primitive for every device.") `
+                            "derive the Trust Center Link Key. If this literal is an install code shipped in the " +
+                            "companion, every installer holds the same commissioning primitive for every device.") `
                         -Fix 'Print the install code on a factory sticker/QR and read it via the camera at commissioning time.'
                 }
             }
@@ -402,13 +402,14 @@ function Test-TcpkProvisioningPoP {
              [regex]::IsMatch($text, '(?i)allow_just_works\s*[:=]\s*true') -or
              [regex]::IsMatch($text, '(?i)allow_unsecured_rejoin\s*[:=]\s*true'))) {
             New-TcpkFinding -Module 'discovery' -RuleId 'prov.ble.just-works-fallback' `
-                -Severity 'MEDIUM' -Confidence 'Confirmed' `
-                -Title "$($f.Name) permits BLE Just-Works commissioning fallback" `
-                -File $f.FullName -Evidence "SMP IO capability NoInputNoOutput or allow_just_works=true near $bleHit" `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
+                -Title "$($f.Name) references a Just-Works or unsecured-join setting (NoInputNoOutput / allow_just_works / allow_unsecured_rejoin)" `
+                -File $f.FullName -Evidence "NoInputNoOutput, allow_just_works=true or allow_unsecured_rejoin=true string in file (anchor=$bleHit)" `
                 -Cwe @('CWE-306','CWE-1391') `
-                -Description ("The file declares the peripheral (or the central) as NoInputNoOutput, or " +
-                    "explicitly permits Just-Works commissioning as a fallback. Under SMP this negotiates a " +
-                    "Just-Works ceremony: no MITM protection, any attacker in radio range pairs.") `
+                -Description ("The file references the NoInputNoOutput SMP IO capability, or an allow_just_works / " +
+                    "allow_unsecured_rejoin flag set true. If the device pairs with that capability, SMP " +
+                    "negotiates a Just-Works ceremony: no MITM protection, any attacker in radio range pairs. " +
+                    "The IO capability exchanged at pairing is not observed.") `
                 -Fix 'Set the IO capability to DisplayOnly / KeyboardOnly / DisplayYesNo so the peripheral advertises a stronger ceremony. Remove allow_just_works fallbacks.'
         }
     }

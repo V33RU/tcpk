@@ -29,11 +29,16 @@ function Test-TcpkComInterop {
 
     LITERAL ARGUMENT GATE. A hardcoded ProgID is normal application code and is reported at
     INFO. A ProgID or moniker built at runtime is the one worth reading, because that is the
-    shape where a value from config or input selects what gets instantiated. The gate walks
-    back from the call instruction to see whether the argument is an ldstr constant.
+    shape where a value from config or input selects what gets instantiated. The gate looks
+    only at the instruction just before the call: if it is not an ldstr constant, the argument
+    is counted as non-literal. That also counts literals passed through a Guid constructor or
+    an extra overload argument, so a MEDIUM here is a lead to trace, not a proven dynamic value.
 
-    Presence of a call is not proof the argument is attacker-controlled. These are
-    Confirmed (IL) observations of the shipping bytecode; completing the chain means
+    Presence of a call is not proof the argument is attacker-controlled. The [ComImport]
+    inventory is a Confirmed (IL) observation of the shipping bytecode. The call-site
+    rules (com.late-bound-activation, com.bind-to-moniker, com.get-active-object) are
+    Inferred: they see the call, and the literal gate only checks the one instruction
+    before it, so the argument's source is not traced. Completing the chain means
     tracing the argument to an external source.
 
 .PARAMETER Path
@@ -129,7 +134,7 @@ function Test-TcpkComInterop {
                         }
                     }
                     $site = "$($t.FullName)::$($m.Name)"
-                    $argTxt = 'runtime-built argument'
+                    $argTxt = 'argument not a direct ldstr'
                     if ($isLiteral) { $argTxt = "literal '$literal'" }
 
                     switch ($kind) {
@@ -170,13 +175,13 @@ function Test-TcpkComInterop {
             if ($lateDynamic -gt 0) { $sev = 'MEDIUM' }
             $dynNote = ''
             if ($lateDynamic -gt 0) {
-                $dynNote = " $lateDynamic of these resolve the class from a value built at runtime rather " +
-                    'than a literal. That is the shape where a ProgID or CLSID from configuration, a file, or ' +
-                    'a message decides which COM object gets instantiated in this process, so the argument ' +
-                    'should be traced to its source.'
+                $dynNote = " $lateDynamic of these call sites are not preceded directly by a string literal, " +
+                    'so the class may come from a value built at runtime. That is the shape where a ProgID or ' +
+                    'CLSID from configuration, a file, or a message decides which COM object gets instantiated ' +
+                    'in this process, so the argument should be traced to its source.'
             }
             New-TcpkFinding -Module 'static' -RuleId 'com.late-bound-activation' `
-                -Severity $sev -Confidence 'Confirmed (IL)' `
+                -Severity $sev -Confidence 'Inferred' `
                 -Title "$($pe.Name) activates COM classes by name at runtime" `
                 -File $pe.FullName -Evidence ($lateBound -join '; ') `
                 -Cwe @('CWE-470') `
@@ -192,7 +197,7 @@ function Test-TcpkComInterop {
             $sev = 'MEDIUM'
             if ($monikerDynamic -gt 0) { $sev = 'HIGH' }
             New-TcpkFinding -Module 'static' -RuleId 'com.bind-to-moniker' `
-                -Severity $sev -Confidence 'Confirmed (IL)' `
+                -Severity $sev -Confidence 'Inferred' `
                 -Title "$($pe.Name) activates objects through Marshal.BindToMoniker" `
                 -File $pe.FullName -Evidence ($monikerHits -join '; ') `
                 -Cwe @('CWE-470', 'CWE-20') `
@@ -208,13 +213,14 @@ function Test-TcpkComInterop {
 
         if ($rotHits.Count -gt 0) {
             New-TcpkFinding -Module 'static' -RuleId 'com.get-active-object' `
-                -Severity 'MEDIUM' -Confidence 'Confirmed (IL)' `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
                 -Title "$($pe.Name) attaches to a running COM object from the ROT" `
                 -File $pe.FullName -Evidence ($rotHits -join '; ') `
                 -Cwe @('CWE-349', 'CWE-829') `
                 -Description ('Marshal.GetActiveObject retrieves an object another process has published in ' +
                     'the Running Object Table, instead of creating a fresh one. The application therefore ' +
-                    'binds to an instance it did not create and whose provider it has not authenticated. Any ' +
+                    'binds to an instance it did not create, and GetActiveObject itself does not authenticate ' +
+                    'its provider (TCPK saw the call only, not any check the code makes after it). Any ' +
                     'process running in the same session that registers under that ProgID first is handed ' +
                     'the connection, so a local attacker can present a substitute object and receive ' +
                     'whatever the application sends it, including credentials or document content, while ' +

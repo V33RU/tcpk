@@ -27,7 +27,7 @@ function Test-TcpkVendorDriverAcl {
       driver.inf-missing-catalog          MEDIUM  Confirmed  INF Version section names no CatalogFile
       driver.installer-disables-dse       HIGH    Inferred   Shipped script calls 'bcdedit /set testsigning on'
       driver.vendor-known-package         INFO    Confirmed  Basename matches a curated vendor dictionary
-      driver.jungo-windriver-shipped      HIGH    Confirmed  windrvr6.sys shipped (Jungo WinDriver, BYOVD staple)
+      driver.jungo-windriver-shipped      HIGH    Inferred   windrvr6.sys shipped (Jungo WinDriver, BYOVD staple)
 
     dangerRights mask (files):
       WriteData (0x2), DeleteSubdirectoriesAndFiles (0x40), Delete (0x10000),
@@ -223,8 +223,9 @@ function Test-TcpkVendorDriverAcl {
         if ($s.Name.ToLowerInvariant() -eq 'windrvr6.sys') {
             $version = $null
             try { $version = (Get-Item -LiteralPath $s.FullName).VersionInfo.CompanyName } catch { }
+            # Basename match only, no version or hash check.
             New-TcpkFinding -Module 'os' -RuleId 'driver.jungo-windriver-shipped' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "Jungo WinDriver (windrvr6.sys) shipped in the install tree" `
                 -File $s.FullName -Evidence "windrvr6.sys; CompanyName=$version" `
                 -Cwe @('CWE-1188','CWE-782') `

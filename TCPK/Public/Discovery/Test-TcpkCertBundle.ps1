@@ -12,7 +12,7 @@ function Test-TcpkCertBundle {
     and MQTT / mTLS material.
 
     Rules:
-      cert.embedded-private-key       HIGH     Confirmed  A file (any extension)
+      cert.embedded-private-key       HIGH     Inferred   A file (any extension)
                                                             starts with a PEM
                                                             'BEGIN PRIVATE KEY' /
                                                             'BEGIN RSA PRIVATE KEY'
@@ -98,7 +98,7 @@ function Test-TcpkCertBundle {
             $encrypted = $head -match '-----BEGIN ENCRYPTED PRIVATE KEY-----'
             $sev = if ($encrypted) { 'MEDIUM' } else { 'HIGH' }
             New-TcpkFinding -Module 'discovery' -RuleId 'cert.embedded-private-key' `
-                -Severity $sev -Confidence 'Confirmed' `
+                -Severity $sev -Confidence 'Inferred' `
                 -Title "Private key embedded in shipped file: $($f.Name)" `
                 -File $f.FullName -Evidence ("PEM header present$(if ($encrypted) { ' (password-encrypted, MEDIUM)' } else { ' (unencrypted, HIGH)' })") `
                 -Cwe @('CWE-321','CWE-798','CWE-522') `

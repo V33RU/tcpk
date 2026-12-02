@@ -172,9 +172,13 @@ function ConvertFrom-TcpkBasicAuth {
     } catch { return $null }
 }
 
-# The analysis: run the finding queries and emit [TcpkFinding]s. Observed-on-the-wire evidence,
-# so Confidence is 'Confirmed (dynamic)'. Every query is independently guarded, so one failing
-# dissector never sinks the rest.
+# The analysis: run the finding queries and emit [TcpkFinding]s. 'Confirmed (dynamic)' is used
+# where a dissected field is taken as the exposure (credential or auth header, plaintext HTTP
+# request, negotiated TLS version or cipher, Set-Cookie flags, SNMP community), or for an INFO
+# inventory. Known gaps: with -KeylogFile / -RsaKeyFile, decrypted HTTPS dissects as http, and
+# SMTP AUTH is read without the server's reply. 'Inferred' when the rule sees only a port, a
+# label length, a regex hit on a name, URI or raw frame, or an ARP address pattern. Every query
+# is independently guarded, so one failing dissector never sinks the rest.
 function Get-TcpkPcapFindings {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Tshark, [Parameter(Mandatory)][string]$Pcap, [string]$KeylogFile, [string]$RsaKeyFile)
@@ -296,6 +300,7 @@ function Get-TcpkPcapFindings {
     }
 
     # 8. Credential or secret in HTTP URL query parameters
+    # Parameter name regex only (auth=1 matches); the value is not tested as a secret: a lead.
     $secretRx = '(?i)[?&](token|api[_-]?key|apikey|access[_-]?token|password|passwd|pwd|secret|auth|client[_-]?secret|refresh[_-]?token)=[^&\s]{1,}'
     $secretSeen = @{}
     foreach ($r in (Invoke-TcpkTsharkQuery @q -Filter 'http.request' `
@@ -309,10 +314,10 @@ function Get-TcpkPcapFindings {
         $secretSeen[$key] = $true
         $truncated = $Matches[0] -replace '(=[^&]{4})[^&]*', '$1...'
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.secret-in-url' -Severity 'HIGH' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-598', 'CWE-319') `
-            -Title "Credential or token in HTTP URL params sent to $host_" `
+            -Confidence 'Inferred' -Cwe @('CWE-598', 'CWE-319') `
+            -Title "Credential-style parameter name in HTTP URL sent to $host_" `
             -Evidence "param $truncated in request to $host_" `
-            -Description "A sensitive parameter ($paramKey) was observed in the HTTP URL query string. URL params are logged by servers, proxies, load balancers, and browser history -- they are not a safe location for secrets." `
+            -Description "A parameter named $paramKey was observed in the HTTP URL query string. Only the name is matched; check that the value is a real secret. URL params are logged by servers, proxies, load balancers, and browser history -- they are not a safe location for secrets." `
             -Fix 'Move tokens and credentials to Authorization or custom request headers, or a POST body. Never embed them in the URL.'))
     }
 
@@ -359,6 +364,7 @@ function Get-TcpkPcapFindings {
     }
 
     # 11. Telnet cleartext session (TCP 23) -- all keystrokes and credentials visible
+    # Port only (a SYN or a refused connect matches); no session or login is dissected: a lead.
     $telnetSeen = @{}
     foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'tcp.dstport == 23' `
                         -Fields @('ip.dst','ip.src') -Max 5)) {
@@ -366,7 +372,7 @@ function Get-TcpkPcapFindings {
         if (-not $h -or $telnetSeen.ContainsKey($h)) { continue }
         $telnetSeen[$h] = $true
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.telnet-cleartext' -Severity 'CRITICAL' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-319','CWE-522') `
+            -Confidence 'Inferred' -Cwe @('CWE-319','CWE-522') `
             -Title "Telnet session to $h -- all keystrokes and credentials in cleartext" `
             -Evidence "TCP port 23 connection from $($r.'ip.src') to $h" `
             -Description 'Telnet is fully plaintext. Every keystroke, command, and response including credentials is visible to any on-path observer.' `
@@ -374,6 +380,7 @@ function Get-TcpkPcapFindings {
     }
 
     # 12. MQTT cleartext broker traffic (TCP 1883 -- no TLS)
+    # Port only; CONNECT credentials and topics are not dissected: a lead.
     $mqttSeen = @{}
     foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'tcp.dstport == 1883' `
                         -Fields @('ip.dst','ip.src') -Max 5)) {
@@ -381,7 +388,7 @@ function Get-TcpkPcapFindings {
         if (-not $h -or $mqttSeen.ContainsKey($h)) { continue }
         $mqttSeen[$h] = $true
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.mqtt-cleartext' -Severity 'HIGH' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-319') `
+            -Confidence 'Inferred' -Cwe @('CWE-319') `
             -Title "MQTT cleartext broker traffic to $h (TCP 1883 -- no TLS)" `
             -Evidence "TCP port 1883 from $($r.'ip.src') to $h" `
             -Description 'MQTT over TCP 1883 (no TLS) exposes all publish/subscribe messages, topic names, and CONNECT credentials (username/password) to passive observers.' `
@@ -389,6 +396,7 @@ function Get-TcpkPcapFindings {
     }
 
     # 13. HTTP POST with credentials in form body (password= / passwd= / pwd= in POST frame)
+    # Raw-frame regex only (bypass= matches); the field and its value are not parsed: a lead.
     $fCredSeen = @{}
     foreach ($r in @(Invoke-TcpkTsharkQuery @q `
                         -Filter '(http.request.method == "POST") and (frame matches "(?i)(password=|passwd=|pwd=|pass=)")' `
@@ -399,14 +407,15 @@ function Get-TcpkPcapFindings {
         if ($fCredSeen.ContainsKey($key)) { continue }
         $fCredSeen[$key] = $true
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.form-cred-cleartext' -Severity 'CRITICAL' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-319','CWE-522') `
-            -Title "Form credential POST in cleartext to $host_" `
-            -Evidence "POST $u to $host_ -- body contains password or credential field" `
-            -Description 'A login form POST containing a password field was observed over plaintext HTTP. The credentials are recoverable by any on-path observer.' `
+            -Confidence 'Inferred' -Cwe @('CWE-319','CWE-522') `
+            -Title "POST frame matching a password-field pattern in cleartext to $host_" `
+            -Evidence "POST $u to $host_ -- frame matches password= / passwd= / pwd= / pass=" `
+            -Description 'A plaintext HTTP POST frame matched password= / passwd= / pwd= / pass= (pass= also matches bypass=). The field and its value are not parsed; check the frame for a real credential, which would be recoverable by any on-path observer.' `
             -Fix 'Serve the login endpoint over HTTPS exclusively. Redirect all HTTP traffic to HTTPS at the load balancer.'))
     }
 
     # 14. LDAP cleartext bind (TCP 389 -- credentials exposed without TLS)
+    # Port only; no simple-bind request is dissected (SASL, StartTLS and anonymous use 389 too): a lead.
     $ldapSeen = @{}
     foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'tcp.dstport == 389' `
                         -Fields @('ip.dst','ip.src') -Max 5)) {
@@ -414,7 +423,7 @@ function Get-TcpkPcapFindings {
         if (-not $h -or $ldapSeen.ContainsKey($h)) { continue }
         $ldapSeen[$h] = $true
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.ldap-cleartext' -Severity 'HIGH' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-319','CWE-522') `
+            -Confidence 'Inferred' -Cwe @('CWE-319','CWE-522') `
             -Title "LDAP cleartext connection to $h (TCP 389 -- no TLS)" `
             -Evidence "LDAP port 389 from $($r.'ip.src') to $h -- Distinguished Name and password transmitted in cleartext" `
             -Description 'LDAP Simple Bind over TCP 389 transmits the DN and password in cleartext. Any observer between the client and LDAP server can recover Active Directory or LDAP credentials.' `
@@ -441,6 +450,7 @@ function Get-TcpkPcapFindings {
     }
 
     # 16. DNS exfiltration pattern -- abnormally long subdomain labels (>40 chars)
+    # Label length only; CDN and reputation lookups also use long labels: a lead.
     $dnsExfil = @{}
     foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'dns.flags.response == 0' `
                         -Fields @('ip.dst','dns.qry.name') -Max 2000)) {
@@ -454,7 +464,7 @@ function Get-TcpkPcapFindings {
         $dnsExfil[$tld] = $true
         $sample = $longLabel[0]
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.dns-exfil' -Severity 'HIGH' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-201') `
+            -Confidence 'Inferred' -Cwe @('CWE-201') `
             -Title "DNS exfiltration pattern -- abnormally long subdomain label to $tld ($($sample.Length) chars)" `
             -Evidence "label: ${sample}....$tld" `
             -Description 'DNS queries with subdomain labels exceeding 40 chars are a signature of DNS-based data exfiltration. Data is base32/base64/hex-encoded into labels to bypass firewall restrictions using the DNS channel.' `
@@ -481,6 +491,7 @@ function Get-TcpkPcapFindings {
     }
 
     # 18. Sensitive HTTP path access (.env, .git, /admin, /config, credentials, etc.)
+    # URI regex only; the response is not read, so exposure is not measured: a lead.
     $sensPathSeen = @{}
     $sensRx = '(?i)/(\.env|\.git|admin|manager|phpmyadmin|config\.php|backup|api[_\-]?key|passwd|credentials|secret|private)'
     foreach ($r in @(Invoke-TcpkTsharkQuery @q `
@@ -493,10 +504,10 @@ function Get-TcpkPcapFindings {
         if ($sensPathSeen.ContainsKey($key)) { continue }
         $sensPathSeen[$key] = $true
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.sensitive-path' -Severity 'HIGH' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-538','CWE-200') `
+            -Confidence 'Inferred' -Cwe @('CWE-538','CWE-200') `
             -Title "Sensitive path request: $uri on $host_" `
             -Evidence "Request to $host_$uri" `
-            -Description 'A request to a sensitive or potentially exposed path was observed. These paths often expose configuration data, credentials, admin interfaces, or source control repositories.' `
+            -Description 'A request to a path matching a sensitive-path pattern was observed. The response is not checked, so whether the path is exposed is not measured. These paths often expose configuration data, credentials, admin interfaces, or source control repositories.' `
             -Fix 'Block access to admin and configuration paths at the web server or WAF layer. Apply deny-by-default for /admin, /.*  and configuration paths from the internet.'))
     }
 
@@ -521,6 +532,8 @@ function Get-TcpkPcapFindings {
     }
 
     # 20. ARP spoofing indicator -- same IP claimed by multiple MAC addresses
+    # Two or more MACs per IP is measured; spoofing is not (VRRP/HSRP failover, NIC teaming,
+    # VM migration and proxy ARP look the same): a lead.
     $arpIpMacs = @{}
     foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'arp.opcode == 2' `
                         -Fields @('arp.src.proto_ipv4','arp.src.hw_mac') -Max 2000)) {
@@ -535,14 +548,15 @@ function Get-TcpkPcapFindings {
         if ($arpIpMacs[$ip].Count -lt 2) { continue }
         $macs = (@($arpIpMacs[$ip]) | Select-Object -First 4) -join ', '
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.arp-spoof' -Severity 'CRITICAL' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-290','CWE-345') `
-            -Title "ARP spoofing detected -- IP $ip claimed by $($arpIpMacs[$ip].Count) different MACs" `
+            -Confidence 'Inferred' -Cwe @('CWE-290','CWE-345') `
+            -Title "ARP spoofing indicator -- IP $ip claimed by $($arpIpMacs[$ip].Count) different MACs" `
             -Evidence "IP $ip -> MACs: $macs" `
-            -Description 'ARP replies from multiple distinct MAC addresses for the same IP were detected. This is the hallmark of ARP cache poisoning, used for MITM attacks, session hijacking, and DoS on LAN segments.' `
+            -Description 'ARP replies from multiple distinct MAC addresses for the same IP were seen. This matches ARP cache poisoning (MITM, session hijacking, DoS on the LAN), but an IP conflict, a DHCP lease reassigned during the capture, failover without a shared virtual MAC, NIC teaming or proxy ARP can produce the same pattern.' `
             -Fix 'Enable Dynamic ARP Inspection (DAI) on managed switches. Use static ARP entries for critical hosts. Deploy 802.1X port authentication. Investigate the duplicate MAC source immediately.'))
     }
 
     # 21. VNC cleartext remote desktop (TCP 5900-5910 -- no TLS tunnel)
+    # Port only; the RFB security type (VeNCrypt / TLS) is not dissected: a lead.
     $vncSeen = @{}
     foreach ($r in @(Invoke-TcpkTsharkQuery @q `
                         -Filter 'tcp.dstport >= 5900 and tcp.dstport <= 5910' `
@@ -551,7 +565,7 @@ function Get-TcpkPcapFindings {
         if (-not $h -or $vncSeen.ContainsKey($h)) { continue }
         $vncSeen[$h] = $true
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.vnc-cleartext' -Severity 'HIGH' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-319') `
+            -Confidence 'Inferred' -Cwe @('CWE-319') `
             -Title "VNC cleartext session to $h (TCP $($r.'tcp.dstport'))" `
             -Evidence "TCP $($r.'tcp.dstport') from $($r.'ip.src') to $h -- VNC without TLS tunnel" `
             -Description 'VNC over TCP 5900-5910 without a TLS or SSH tunnel transmits screen content, keystrokes, and authentication in cleartext. An on-path observer has full graphical session visibility.' `
@@ -1076,30 +1090,34 @@ function Get-TcpkBtPcapFindings {
         }
     }
 
-    # Unencrypted GATT writes visible in cleartext
+    # GATT writes present in the capture
+    # ATT write frames present only. On an HCI capture ATT is always plaintext (HCI sits above
+    # link-layer encryption), so over-the-air cleartext is not measured: a lead.
     $attWrites = @(Invoke-TcpkTsharkQuery @q `
                       -Filter 'btatt.opcode == 0x52 or btatt.opcode == 0x12' `
                       -Fields @('btatt.opcode','btatt.handle','btatt.value') -Max 5)
     if ($attWrites.Count) {
         $sample = "handle=0x$($attWrites[0].'btatt.handle') value=$($attWrites[0].'btatt.value')"
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.bt-gatt-cleartext' -Severity 'HIGH' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-319') `
-            -Title "GATT Write operations visible in cleartext ($($attWrites.Count) frame(s))" `
+            -Confidence 'Inferred' -Cwe @('CWE-319') `
+            -Title "GATT Write operations in the capture, link encryption not checked ($($attWrites.Count) frame(s))" `
             -Evidence "sample: $sample" `
-            -Description 'ATT/GATT Write frames are present in the capture without LE link-layer encryption. All GATT traffic (commands, responses, notifications) is exposed to any passive BLE observer.' `
+            -Description 'ATT/GATT Write frames are present in the capture. LE link encryption is not checked (an HCI capture is always plaintext), so exposure to passive over-the-air observers is not measured. Check an over-the-air capture or the attribute permissions.' `
             -Fix 'Require LE link encryption before allowing GATT attribute access. Set Encrypt Read / Encrypt Write attribute permissions on all sensitive characteristics.'))
     }
 
-    # Unencrypted ATT reads (handle value reads visible)
+    # ATT Read Responses present in the capture
+    # ATT Read Response frames present only; link-layer encryption is not checked (always
+    # plaintext on an HCI capture): a lead.
     $attReads = @(Invoke-TcpkTsharkQuery @q `
                      -Filter 'btatt.opcode == 0x0b' `
                      -Fields @('btatt.handle','btatt.value') -Max 5)
     if ($attReads.Count -and -not $attWrites.Count) {
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.bt-gatt-read-cleartext' -Severity 'MEDIUM' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-319') `
-            -Title "GATT Read responses visible in cleartext ($($attReads.Count) frame(s))" `
+            -Confidence 'Inferred' -Cwe @('CWE-319') `
+            -Title "GATT Read responses in the capture, link encryption not checked ($($attReads.Count) frame(s))" `
             -Evidence "handle=0x$($attReads[0].'btatt.handle') value=$($attReads[0].'btatt.value')" `
-            -Description 'ATT Read Response frames are visible without LE encryption. Characteristic values are exposed to passive observers.' `
+            -Description 'ATT Read Response frames are readable in the capture. LE link encryption is not checked (an HCI capture is always plaintext), so exposure to passive over-the-air observers is not measured.' `
             -Fix 'Require LE link encryption. Set Encrypt Read permission on sensitive characteristics.'))
     }
 
@@ -1163,15 +1181,17 @@ function Get-TcpkZigbeePcapFindings {
             -Fix 'Enable Zigbee network-layer security (AES-128 CCM*). All NWK frames must carry zbee_nwk.fcf.security=1.'))
     }
 
-    # APS Transport Key in the air (network key broadcast -- CRITICAL)
+    # APS Transport Key command in the air
+    # Only the command id is read. APS security and the key used to decrypt it (default TC link
+    # key or an operator-configured key) are not checked, so passive key exposure is a lead.
     $tkeys = @(Invoke-TcpkTsharkQuery @q -Filter 'zbee_aps.cmd.id == 0x05' `
                   -Fields @('frame.number','zbee_nwk.src','zbee_nwk.dst') -Max 5)
     if ($tkeys.Count) {
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.zigbee-transport-key' -Severity 'CRITICAL' `
-            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-321', 'CWE-319') `
-            -Title 'Zigbee network key (Transport Key) broadcast captured -- entire network decryptable' `
+            -Confidence 'Inferred' -Cwe @('CWE-321', 'CWE-319') `
+            -Title 'Zigbee APS Transport Key command captured' `
             -Evidence "frame $($tkeys[0].'frame.number'): APS Transport Key from $($tkeys[0].'zbee_nwk.src') to $($tkeys[0].'zbee_nwk.dst')" `
-            -Description "The Zigbee network key was distributed over the air via an APS Transport Key command. Any passive observer who captured this frame holds the network key and can decrypt all past and future Zigbee traffic in this network." `
+            -Description "An APS Transport Key command was sent over the air. It can carry the network key or a link key; the key type and the APS security on the frame are not checked here. If the frame is unsecured or secured with the well-known default TC link key, a passive observer who captured it holds that key and can decrypt the network's traffic. Open the frame in Wireshark with the default TC link key to confirm." `
             -Fix 'Pre-provision the network key out-of-band (not over the air). If OTA key distribution is required, use CBKE (Certificate-Based Key Establishment) per Zigbee PRO spec. Rotate the network key after any suspected capture.'))
     }
 

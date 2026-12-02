@@ -30,7 +30,7 @@ function Test-TcpkAppConfigSecrets {
         if ($t -match '(?is)<connectionStrings>[\s\S]*?(password|pwd)\s*=\s*[^;""\s<>]+') {
             New-TcpkFinding -Module 'creds' -RuleId 'app-config.connstring-password' `
                 -Description 'A database connection string in the application .config carries the password in plaintext. Anyone who can read the config file, which is any local user and anyone who obtains the shipped artifact, gets working database credentials with no further effort.' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title 'Connection string with embedded password in .config' `
                 -File $f.FullName -Evidence 'connectionStrings with Password=' `
                 -Cwe @('CWE-798','CWE-312') `
@@ -38,7 +38,7 @@ function Test-TcpkAppConfigSecrets {
         }
         if ($t -match '<machineKey[^>]*validationKey="[A-F0-9]{40,}"') {
             New-TcpkFinding -Module 'creds' -RuleId 'app-config.machine-key' `
-                -Severity 'CRITICAL' -Confidence 'Confirmed' `
+                -Severity 'CRITICAL' -Confidence 'Inferred' `
                 -Title '<machineKey> with literal validationKey in .config' `
                 -File $f.FullName -Evidence 'validationKey=...' `
                 -Cwe @('CWE-321','CWE-798') `

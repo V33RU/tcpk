@@ -13,24 +13,24 @@ function Test-TcpkPythonCallsites {
     docstrings are ignored via a simple state machine.
 
     Rules:
-      py.callsite.eval                   HIGH    Confirmed  eval( on any argument
-      py.callsite.exec                   HIGH    Confirmed  exec(
-      py.callsite.pickle-load            HIGH    Confirmed  pickle.load / .loads /
+      py.callsite.eval                   HIGH    Inferred   eval( on any argument
+      py.callsite.exec                   HIGH    Inferred   exec(
+      py.callsite.pickle-load            HIGH    Inferred   pickle.load / .loads /
                                                              cPickle equivalents
-      py.callsite.subprocess-shell       HIGH    Confirmed  subprocess.{run,call,
+      py.callsite.subprocess-shell       HIGH    Inferred   subprocess.{run,call,
                                                              Popen,check_call,
                                                              check_output}(...,
                                                              shell=True)
-      py.callsite.os-system              HIGH    Confirmed  os.system(
-      py.callsite.yaml-unsafe            HIGH    Confirmed  yaml.load(x) without
+      py.callsite.os-system              HIGH    Inferred   os.system(
+      py.callsite.yaml-unsafe            HIGH    Inferred   yaml.load(x) without
                                                              Loader=SafeLoader, or
                                                              with Loader=Loader /
                                                              FullLoader / UnsafeLoader
-      py.callsite.marshal-loads          MEDIUM  Confirmed  marshal.loads(
-      py.callsite.compile-exec           MEDIUM  Confirmed  compile(...) fed to
+      py.callsite.marshal-loads          MEDIUM  Inferred   marshal.loads(
+      py.callsite.compile-exec           MEDIUM  Inferred   compile(...) fed to
                                                              exec / eval on the
                                                              same line
-      py.callsite.shell-true-var         HIGH    Confirmed  shell=True paired with
+      py.callsite.shell-true-var         HIGH    Inferred   shell=True paired with
                                                              an interpolated var
                                                              (f-string or +) in the
                                                              command arg. Same line.
@@ -40,11 +40,9 @@ function Test-TcpkPythonCallsites {
                                                              keyword and a variable
                                                              substitution
 
-    Confidence is Confirmed for the presence of the dangerous shape. Whether the
-    argument is actually attacker-controlled is a taint question the static
-    scanner cannot answer; that stays Inferred for the SQL rule (where the pattern
-    itself is more ambiguous) and Confirmed for the rest (the dangerous API is
-    dangerous even with a hard-coded arg, because next commit that arg may vary).
+    Every rule is Inferred. A match shows the dangerous call shape is present on
+    that line; whether the argument is attacker-controlled is a taint question this
+    per-line regex does not answer, so no rule here is a proven bug.
 
     Skips:
       * Third-party frameworks under site-packages / dist-packages / vendor /
@@ -98,39 +96,39 @@ function Test-TcpkPythonCallsites {
     # Per-rule pattern table. Each entry names the shape, severity, confidence, CWE
     # and one-line rationale used in the finding's Description.
     $rules = @(
-        @{ Id='py.callsite.eval';           Sev='HIGH';   Conf='Confirmed';
+        @{ Id='py.callsite.eval';           Sev='HIGH';   Conf='Inferred';
            Rx='(?m)(?<![A-Za-z0-9_.])eval\s*\(';
            Cwe=@('CWE-95','CWE-94');
            Why='eval() executes any Python expression its string argument names. When the argument is derived from a file, socket, user input, or config, this is RCE-by-design.' }
-        @{ Id='py.callsite.exec';           Sev='HIGH';   Conf='Confirmed';
+        @{ Id='py.callsite.exec';           Sev='HIGH';   Conf='Inferred';
            Rx='(?m)(?<![A-Za-z0-9_.])exec\s*\(';
            Cwe=@('CWE-95','CWE-94');
            Why='exec() runs any Python statements its string argument names. Same failure mode as eval, wider grammar.' }
-        @{ Id='py.callsite.pickle-load';    Sev='HIGH';   Conf='Confirmed';
+        @{ Id='py.callsite.pickle-load';    Sev='HIGH';   Conf='Inferred';
            Rx='(?m)(?<![A-Za-z0-9_])(cPickle|pickle|_pickle|dill)\.loads?\s*\(';
            Cwe=@('CWE-502');
            Why='pickle.load / .loads deserializes arbitrary Python objects, and the pickle format is Turing-complete during load. A pickle from any untrusted source is arbitrary code.' }
-        @{ Id='py.callsite.os-system';      Sev='HIGH';   Conf='Confirmed';
+        @{ Id='py.callsite.os-system';      Sev='HIGH';   Conf='Inferred';
            Rx='(?m)(?<![A-Za-z0-9_.])os\.system\s*\(';
            Cwe=@('CWE-78');
            Why='os.system spawns a shell that interprets metacharacters in its argument. Every interpolation into that argument is a command-injection surface.' }
-        @{ Id='py.callsite.marshal-loads';  Sev='MEDIUM'; Conf='Confirmed';
+        @{ Id='py.callsite.marshal-loads';  Sev='MEDIUM'; Conf='Inferred';
            Rx='(?m)(?<![A-Za-z0-9_])marshal\.loads?\s*\(';
            Cwe=@('CWE-502');
            Why='marshal.load deserializes CPython code objects. Attacker-controlled marshal input can produce a code object that runs at load time.' }
-        @{ Id='py.callsite.subprocess-shell'; Sev='HIGH'; Conf='Confirmed';
+        @{ Id='py.callsite.subprocess-shell'; Sev='HIGH'; Conf='Inferred';
            Rx='(?m)(?<![A-Za-z0-9_])subprocess\.(?:run|call|Popen|check_call|check_output|getoutput|getstatusoutput)\s*\([^)]{0,400}shell\s*=\s*True';
            Cwe=@('CWE-78');
            Why='subprocess.* with shell=True routes the command line through a shell. Any variable-interpolated segment is a command-injection surface.' }
-        @{ Id='py.callsite.yaml-unsafe';    Sev='HIGH';   Conf='Confirmed';
+        @{ Id='py.callsite.yaml-unsafe';    Sev='HIGH';   Conf='Inferred';
            Rx='(?m)(?<![A-Za-z0-9_])yaml\.load\s*\((?:(?![Ss]afe[Ll]oader).)*(?:\)|,\s*Loader\s*=\s*(?:yaml\.)?(?:Loader|FullLoader|UnsafeLoader)\b)';
            Cwe=@('CWE-502');
            Why='yaml.load without Loader=SafeLoader (or with Loader / FullLoader / UnsafeLoader) instantiates arbitrary Python types listed by ! tags. RCE via crafted YAML.' }
-        @{ Id='py.callsite.compile-exec';   Sev='MEDIUM'; Conf='Confirmed';
+        @{ Id='py.callsite.compile-exec';   Sev='MEDIUM'; Conf='Inferred';
            Rx='(?m)compile\s*\([^)]{0,200}\)\s*[)\]}]?\s*(?://|#|$)?[^\r\n]{0,80}?(?:exec|eval)\s*\(';
            Cwe=@('CWE-95');
            Why='compile() followed by exec / eval on the same statement is the classic "run a dynamic string" pattern; same failure mode as eval / exec.' }
-        @{ Id='py.callsite.shell-true-var'; Sev='HIGH';   Conf='Confirmed';
+        @{ Id='py.callsite.shell-true-var'; Sev='HIGH';   Conf='Inferred';
            Rx='(?m)subprocess\.[A-Za-z_]+\s*\(\s*(?:f["'']|["''][^"''\r\n]*"\s*\+|[^,\r\n]*[+%]\s*[a-zA-Z_])[^)]{0,200}shell\s*=\s*True';
            Cwe=@('CWE-78');
            Why='subprocess.*(shell=True) with an interpolated / concatenated command string is command injection when any interpolated segment comes from outside the process.' }

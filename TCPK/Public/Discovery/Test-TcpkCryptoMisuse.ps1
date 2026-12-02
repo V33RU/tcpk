@@ -185,7 +185,7 @@ function Test-TcpkCryptoMisuse {
             # fire). Reject 'new' explicitly.
             if ($a -in 'new','null','default') { continue }
             New-TcpkFinding -Module 'static' -RuleId 'crypto.iv-equals-key' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "IV = Key: same identifier '$a' assigned to both Key and IV in $($pe.Name)" `
                 -File $pe.FullName -Evidence "Key = $a ... IV = $a (within 512 chars)" `
                 -Cwe @('CWE-323','CWE-329','CWE-1204') `
@@ -194,8 +194,8 @@ function Test-TcpkCryptoMisuse {
                     'reuse and the CATASTROPHIC failure mode: the authentication key is recoverable ' +
                     "from two ciphertexts encrypted under the same (Key, IV) pair. Under CBC it collapses " +
                     "to a deterministic-encryption oracle - identical plaintext blocks always encrypt to " +
-                    "identical ciphertext blocks. Confirmed for what the source text literally says; the " +
-                    "IL prover in Get-TcpkCryptoVerdicts is authoritative for compiled binaries.") `
+                    "identical ciphertext blocks. Inferred from a source-text match; TCPK has no IL " +
+                    "check for IV = Key, so confirm in a decompiler that both setters take the same value.") `
                 -Fix 'Generate a fresh random IV per encryption via RandomNumberGenerator.GetBytes and store it prepended to the ciphertext. Never derive IV = Key.'
             break   # one finding per PE is enough scope info; a real .NET codebase does not repeat this
         }
@@ -212,7 +212,7 @@ function Test-TcpkCryptoMisuse {
             $yn = ($y -replace '\s+','')
             if ($xn -ne $yn) { continue }
             New-TcpkFinding -Module 'static' -RuleId 'crypto.iv-equals-key' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "IV = Key (literal): the same byte-array is assigned to both in $($pe.Name)" `
                 -File $pe.FullName -Evidence ("bytes[0..40]=" + $xn.Substring(0, [Math]::Min(40, $xn.Length)) + '...') `
                 -Cwe @('CWE-323','CWE-329','CWE-1204') `

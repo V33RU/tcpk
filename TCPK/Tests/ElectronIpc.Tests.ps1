@@ -36,19 +36,19 @@ Describe 'Electron IPC handler-to-sink correlation' {
         ($script:findings | Where-Object { $_.File -match 'main\.bundle\.js' }) | Should -Not -BeNullOrEmpty
     }
 
-    It 'flags a command-execution handler fed by a renderer arg as CRITICAL / Confirmed' {
+    It 'flags a command-execution handler fed by a renderer arg as CRITICAL / Inferred' {
         $f = $script:sinks | Where-Object { $_.Title -match "'run-cmd'" }
         $f | Should -Not -BeNullOrEmpty
         $f.Severity   | Should -Be 'CRITICAL'
-        $f.Confidence | Should -Be 'Confirmed'
+        $f.Confidence | Should -Be 'Inferred'   # param-name proximity, not traced flow
         $f.Evidence   | Should -Match 'execSync'
     }
 
-    It 'flags a shell.openPath handler fed by a renderer arg as HIGH / Confirmed' {
+    It 'flags a shell.openPath handler fed by a renderer arg as HIGH / Inferred' {
         $f = $script:sinks | Where-Object { $_.Title -match "'open-path'" }
         $f | Should -Not -BeNullOrEmpty
         $f.Severity   | Should -Be 'HIGH'
-        $f.Confidence | Should -Be 'Confirmed'
+        $f.Confidence | Should -Be 'Inferred'
     }
 
     It 'flags a sink reachable from a handler with no renderer arg as Inferred (not Confirmed)' {

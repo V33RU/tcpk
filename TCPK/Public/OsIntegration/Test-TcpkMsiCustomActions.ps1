@@ -128,7 +128,8 @@ function Test-TcpkMsiCustomActions {
                 $hasPropExpansion = ($source -match $propRx) -or ($target -match $propRx)
 
                 $severity = if ($hasPropExpansion) { 'HIGH' } else { 'MEDIUM' }
-                $conf     = if ($hasPropExpansion) { 'Confirmed' } else { 'Inferred' }
+                # A bracket regex only; property reachability is not measured.
+                $conf     = 'Inferred'
                 $phase    = switch ($type -band 0x3000) {
                     0x1000 { 'rollback' }
                     0x2000 { 'commit' }
@@ -151,7 +152,7 @@ function Test-TcpkMsiCustomActions {
                             "The Target/Source field contains [PROPERTY] expansion. PUBLIC properties " +
                             "can be set by any user via the msiexec command line (msiexec /i app.msi " +
                             "PROP=value), which means an attacker can supply the action's arguments. " +
-                            "This is a confirmed LPE primitive if the action uses the property value " +
+                            "This is an LPE primitive if the action uses the property value " +
                             "to run code (EXE type) or write to a system location."
                         } else {
                             "Verify the Target/Source values do not reference user-controllable " +

@@ -24,7 +24,9 @@ Describe 'Response-body mining (ConvertFrom-TcpkInterceptCapture)' {
     }
 
     It 'flags a secret returned in the response body' {
-        ($script:f | Where-Object { $_.RuleId -eq 'intercept.secret-in-response' }) | Should -Not -BeNullOrEmpty
+        $s = @($script:f | Where-Object { $_.RuleId -eq 'intercept.secret-in-response' })
+        $s | Should -Not -BeNullOrEmpty
+        $s[0].Confidence | Should -Be 'Inferred'   # field-name regex hit, a lead
     }
     It 'flags a JWT returned in the response body' {
         ($script:f | Where-Object { $_.RuleId -eq 'intercept.token-in-response' }) | Should -Not -BeNullOrEmpty
@@ -51,6 +53,7 @@ Describe 'Tamper-differential verdict (ConvertFrom-TcpkTamperLog)' {
         $acc = $r | Where-Object { $_.RuleId -eq 'intercept.tamper-accepted' }
         $acc | Should -Not -BeNullOrEmpty
         $acc.Severity | Should -Be 'HIGH'
+        $acc.Confidence | Should -Be 'Inferred'   # status code only, a lead
     }
     It 'reports a REJECTED tampered request (4xx) as INFO, not accepted' {
         $log = Join-Path $script:work 'tamper-reject.log'

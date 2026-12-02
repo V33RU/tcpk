@@ -74,7 +74,7 @@ function Test-TcpkKeyMaterial {
                         -Description 'An encrypted private key is shipped. Verify the passphrase is not hardcoded in the app.'
                 } elseif ($txt -match '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----') {
                     New-TcpkFinding -Module 'creds' -RuleId 'keymaterial.pem-cleartext-key' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
                         -Title "Cleartext private key shipped: $($f.Name)" `
                         -File $f.FullName -Evidence 'PEM PRIVATE KEY block, not encrypted' `
                         -Cwe @('CWE-256','CWE-522') `
@@ -122,7 +122,7 @@ function Test-TcpkKeyMaterial {
         if (-not $text) { continue }
         if ($rxPem.IsMatch($text)) {
             New-TcpkFinding -Module 'creds' -RuleId 'keymaterial.embedded-private-key' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "Embedded PEM private key in $($pe.Name)" `
                 -File $pe.FullName -Evidence '-----BEGIN ... PRIVATE KEY----- block found in binary' `
                 -Cwe @('CWE-321','CWE-798') `

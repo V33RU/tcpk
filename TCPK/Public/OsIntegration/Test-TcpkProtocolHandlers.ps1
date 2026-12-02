@@ -64,7 +64,7 @@ function Test-TcpkProtocolHandlers {
             'The command quotes %1, but the whole URI is still attacker-controlled input.'
         }
         New-TcpkFinding -Module 'os' -RuleId 'protocol-handler' `
-            -Severity $sev -Confidence 'Confirmed' `
+            -Severity $sev -Confidence 'Inferred' `
             -Title "URI-activation handler: ${scheme}:// -> $cmd" `
             -File "HKCR:\$scheme" -Evidence $cmd `
             -Cwe @('CWE-77','CWE-88','CWE-939') `

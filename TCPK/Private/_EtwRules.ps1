@@ -19,15 +19,16 @@ function ConvertTo-TcpkDllSearchFinding {
         if ($ev.Kind -ne 'file') { continue }
         $file = $ev.Path
         if (-not $file -or -not $ev.Status) { continue }
-        # STATUS_OBJECT_NAME_NOT_FOUND against a .dll is the whole signal: the loader asked a
-        # directory for a library that is not there, so a writable directory earlier in the
-        # search order wins the next time it asks.
+        # STATUS_OBJECT_NAME_NOT_FOUND against a .dll: the loader asked a directory for a
+        # library that is not there. It is a hijack only if a directory earlier in the search
+        # order is writable by a lower-privileged user, which is not checked here.
         if ($file -notmatch '\.dll$' -or $ev.Status -ne '0xC0000034') { continue }
         if (-not (Test-TcpkEtwPathFilter -Path $file -Include $Include -Exclude $Exclude)) { continue }
         if (-not $seen.Add("$($ev.ProcessId)|$file")) { continue }
 
+        # Lead: the probe is measured, directory writability is not.
         New-TcpkFinding -Module 'runtime' -RuleId 'dll-search.name-not-found' `
-            -Severity 'HIGH' -Confidence 'Confirmed' `
+            -Severity 'HIGH' -Confidence 'Inferred' `
             -Title "$ProcName probed $file and got NAME NOT FOUND" `
             -File $file -Evidence "PID=$($ev.ProcessId) status=$($ev.Status)" `
             -Cwe @('CWE-427') `
@@ -71,8 +72,9 @@ function ConvertTo-TcpkFileActivityFinding {
         if (-not $seen.Add($file)) { continue }
 
         if ($isCredName) {
+            # Lead: a filename match only, the file content is not read.
             New-TcpkFinding -Module 'runtime' -RuleId 'file.write-credential-name' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "$ProcName wrote credential-named file: $file" `
                 -File $file `
                 -Evidence "PID=$($ev.ProcessId) -- filename contains credential-related term" `
@@ -160,14 +162,14 @@ function ConvertTo-TcpkRegistryFinding {
 
         if ($isCredential) {
             # Writing a credential-named value is suspicious regardless of key path.
-            # Phase 2: ETW attributed the SetValue to the target PID with a credential term.
+            # Lead: the credential classification is a name match only; the value data is not read.
             $title2 = if ($valName) {
                 "$ProcName wrote credential-named registry value: $keyName -> $valName"
             } else {
                 "$ProcName $op credential-named registry key: $keyName"
             }
             New-TcpkFinding -Module 'runtime' -RuleId 'reg.write.credential' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title $title2 `
                 -File $keyName `
                 -Evidence "PID=$($ev.ProcessId) op=$op" `

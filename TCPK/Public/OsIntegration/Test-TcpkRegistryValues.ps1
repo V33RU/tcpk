@@ -66,18 +66,20 @@ function Test-TcpkRegistryValues {
                     } catch { }
 
                     if ($worldRead) {
+                        # Lead: the read ACE is measured, the 'secret' is only a regex hit.
                         New-TcpkFinding -Module 'os' -RuleId 'registry.secret-world-readable' `
-                            -Severity 'CRITICAL' -Confidence 'Confirmed' `
+                            -Severity 'CRITICAL' -Confidence 'Inferred' `
                             -Title "Secret in all-users-readable registry value: $($p.Name)" `
                             -File "$keyPath\$($p.Name)" -Evidence "$why; value=$redacted; read-ACL: $grant" -Cwe @('CWE-312','CWE-732') `
                             -Description 'A secret is stored in a registry key that any local/standard user can READ. Every account on the machine can recover this credential.' `
                             -Fix 'Move the secret out of the registry (DPAPI CurrentUser / Credential Manager) and restrict the key DACL so only the owning user + SYSTEM can read it.'
                     } else {
+                        # Lead: the 'secret' is only a regex hit on the value data or name.
                         New-TcpkFinding -Module 'os' -RuleId 'registry.secret-value' `
-                            -Severity 'HIGH' -Confidence 'Confirmed' `
+                            -Severity 'HIGH' -Confidence 'Inferred' `
                             -Title "Secret in registry value: $($p.Name)" `
                             -File "$keyPath\$($p.Name)" -Evidence "$why; value=$redacted" -Cwe @('CWE-312','CWE-256') `
-                            -Description 'Sensitive data is stored in the registry. HKCU values are readable by the user (and by malware running as them); HKLM values may be readable by all users. They also persist after uninstall.' `
+                            -Description 'This registry value matches a secret pattern. Confirm it is a live credential. HKCU values are readable by the user (and by malware running as them); HKLM values may be readable by all users. They also persist after uninstall.' `
                             -Fix 'Do not store secrets in the registry. Use DPAPI (CurrentUser scope) or the Windows Credential Manager; clear on logout.'
                     }
                 }

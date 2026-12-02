@@ -15,7 +15,7 @@ function Test-TcpkDotenvSecrets {
       * a shared secret: 'JWT_SECRET=mycompany-jwt'
       * a Stripe test key: 'STRIPE_SECRET_KEY=sk_test_ABCDEFGH'  (short + all-alphabet)
 
-    All of those are Confirmed credentials shipped with the app; entropy misses them.
+    All of those are credentials shipped with the app; entropy misses them.
 
     This cmdlet parses shipped .env / .env.local / .env.production files as KEY=VALUE and
     fires on any KEY whose name matches a curated sensitive-name pattern. The value
@@ -23,10 +23,10 @@ function Test-TcpkDotenvSecrets {
     found without pasting the secret into the finding text.
 
     Rules:
-      cfg.dotenv-secret-name           HIGH      Confirmed  A shipped .env line has a
+      cfg.dotenv-secret-name           HIGH      Inferred   A shipped .env line has a
                                                               sensitive-keyed KEY and a
                                                               non-placeholder value.
-      cfg.dotenv-secret-url-embedded   CRITICAL  Confirmed  A shipped .env value is a URL
+      cfg.dotenv-secret-url-embedded   CRITICAL  Inferred   A shipped .env value is a URL
                                                               containing 'user:pass@' - the
                                                               password is in cleartext
                                                               alongside the endpoint.
@@ -35,7 +35,9 @@ function Test-TcpkDotenvSecrets {
                                                               (baseline: any .env under
                                                               Path is inventoried).
 
-    Confidence is Confirmed for what the file literally says. A placeholder value
+    cfg.dotenv-shipped-in-release is Confirmed: the file is present. The two value rules are
+    Inferred: a key name or a user:pass@ URL shape marks the value as a credential, and nothing
+    tests that it is live. A placeholder value
     ('changeme', 'YOUR_KEY', empty, '${VAR}', all X's / 0's) is skipped rather than
     reported as a live secret.
 
@@ -140,13 +142,13 @@ function Test-TcpkDotenvSecrets {
                 # locate the endpoint.
                 $masked = ($v -replace '(://[^/:\s]+):[^@\s]+(@)', '$1:***$2')
                 New-TcpkFinding -Module 'discovery' -RuleId 'cfg.dotenv-secret-url-embedded' `
-                    -Severity 'CRITICAL' -Confidence 'Confirmed' `
+                    -Severity 'CRITICAL' -Confidence 'Inferred' `
                     -Title "$($f.Name) line $($li + 1): $k contains a URL with embedded credentials" `
                     -File $f.FullName -Evidence "$k=$masked" `
                     -Cwe @('CWE-798','CWE-319') `
                     -Description ('The shipped .env value is a URL whose authority contains a userinfo:password ' +
                         'segment. The credential is present in cleartext alongside the endpoint - every installer ' +
-                        'holder has the live authentication material for this backend.') `
+                        'holder has the authentication material for this backend.') `
                     -Fix 'Split the URL into DATABASE_URL / DATABASE_USER / DATABASE_PASSWORD, and load the password from a per-user credential store at runtime. Do not ship the credential.'
                 continue
             }
@@ -163,7 +165,7 @@ function Test-TcpkDotenvSecrets {
             $masked = if ($v.Length -le 2) { '***' }
                       else { $v.Substring(0,1) + '***' + $v.Substring($v.Length-1,1) }
             New-TcpkFinding -Module 'discovery' -RuleId 'cfg.dotenv-secret-name' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "$($f.Name) line $($li + 1): sensitive-keyed .env value ($k)" `
                 -File $f.FullName -Evidence "$k=$masked (len=$($v.Length))" `
                 -Cwe @('CWE-798','CWE-540') `

@@ -31,6 +31,17 @@ Describe 'Invoke-TcpkIntercept -FlowFile' {
     It 'flags a credential parameter in the request body' {
         $p = @(Invoke-TcpkIntercept -FlowFile $script:fx | Where-Object { $_.RuleId -eq 'intercept.cleartext-credential' -and $_.Evidence -match 'password' })
         $p.Count | Should -BeGreaterThan 0
+        $p[0].Confidence | Should -Be 'Inferred'   # parameter-name regex hit, a lead
+    }
+    It 'a Basic credential over https (TLS-intercepted) is a lead, not proven' {
+        $b = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes('carol:Pw0rd!'))
+        $fl = [ordered]@{ method = 'GET'; scheme = 'https'; host = 'api.tls.test'; port = 443; path = '/x'; url = 'https://api.tls.test/x'; req_headers = @{ Authorization = "Basic $b" }; req_body = '' }
+        $ff = Join-Path ([System.IO.Path]::GetTempPath()) ('tcpk-flows-' + [guid]::NewGuid().ToString('N') + '.jsonl')
+        ($fl | ConvertTo-Json -Depth 6 -Compress) | Set-Content -LiteralPath $ff
+        $c = @(Invoke-TcpkIntercept -FlowFile $ff | Where-Object { $_.RuleId -eq 'intercept.cleartext-credential' -and $_.Evidence -match 'carol' })
+        Remove-Item $ff -Force -ErrorAction SilentlyContinue
+        $c.Count         | Should -Be 1
+        $c[0].Confidence | Should -Be 'Inferred'
     }
     It 'flags a bearer/session token' {
         @(Invoke-TcpkIntercept -FlowFile $script:fx | Where-Object { $_.RuleId -eq 'intercept.session-token' }).Count | Should -BeGreaterThan 0
@@ -87,12 +98,12 @@ Describe 'Tamper rule handling (Mode Tamper support)' {
         $p[0].where      | Should -Be 'req'
         $p[1].where      | Should -Be 'both'
     }
-    It 'reports a Confirmed (dynamic) finding when the tamper log has entries' {
+    It 'reports an Inferred lead when the tamper log has entries (own rewrite, not a server flaw)' {
         $log = Join-Path ([System.IO.Path]::GetTempPath()) ('tcpk-tl-' + [guid]::NewGuid().ToString('N') + '.log')
         Set-Content -LiteralPath $log -Value "TCPKTAMPER req: 'x' -> 'y'"
         $f = & (Get-Module TCPK) { param($l) ConvertFrom-TcpkTamperLog -LogFile $l -Rules @('x=>y') -Target 't' } $log
         $f.RuleId     | Should -Be 'intercept.tamper-applied'
-        $f.Confidence | Should -Be 'Confirmed (dynamic)'
+        $f.Confidence | Should -Be 'Inferred'
         Remove-Item $log -Force -ErrorAction SilentlyContinue
     }
     It 'reports an INFO note when nothing was tampered' {

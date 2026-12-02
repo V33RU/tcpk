@@ -567,11 +567,11 @@ Describe 'BrowserTokenStore fixture matrix' {
             }
             $f[0].Evidence | Should -Match 'matches='
         }
-        It 'JWT finding confidence is Confirmed' {
+        It 'JWT finding confidence is Inferred (regex hit, not proven)' {
             $f = $script:findings_g | Where-Object {
                 $_.RuleId -eq 'chromium.cleartext-cred' -and $_.Title -match 'JWT'
             }
-            $f[0].Confidence | Should -Be 'Confirmed'
+            $f[0].Confidence | Should -Be 'Inferred'
         }
     }
 

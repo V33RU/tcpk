@@ -205,7 +205,7 @@ function Test-TcpkQtSurface {
                 }
                 $credHigh++
                 $out.Add((New-TcpkFinding -Module 'static' -RuleId 'qt.qsettings-credential' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title "Credential stored in cleartext in a Qt settings file ($where, key '$key')" `
                     -File $ini.FullName `
                     -Evidence "$where -> $key = $masked  ($shape)  [value masked by TCPK]" `
@@ -219,14 +219,14 @@ function Test-TcpkQtSurface {
                 if ($val.Trim().Length -gt 0) { $shown = Format-TcpkMaskedSecret -Secret $val }
                 $credMedium++
                 $out.Add((New-TcpkFinding -Module 'static' -RuleId 'qt.qsettings-credential-key' `
-                    -Severity 'MEDIUM' -Confidence 'Confirmed' `
+                    -Severity 'MEDIUM' -Confidence 'Inferred' `
                     -Title "Qt settings file defines a credential key with no usable value ($where, key '$key')" `
                     -File $ini.FullName `
                     -Evidence "$where -> $key = $shown  (empty or placeholder)  [value masked by TCPK]" `
                     -Cwe @('CWE-522', 'CWE-312') `
                     -AttributionBasis 'established-footprint' `
-                    -Description 'The shipped settings file declares a credential-named key but the value is empty or a placeholder. That names the exact key the application writes the real credential to at runtime, in a plaintext QSettings store. Run the application, log in, and re-read this file (and HKCU\Software\<Organization>\<Application>, which QSettings NativeFormat uses instead and which static analysis cannot see) to confirm what actually lands on disk.' `
-                    -Impact 'Identifies where a credential will be persisted in cleartext once the user authenticates.' `
+                    -Description 'The shipped settings file declares a credential-named key but the value is empty or a placeholder. By its name it is likely the key the application writes the real credential to at runtime, in a plaintext QSettings store. Run the application, log in, and re-read this file (and HKCU\Software\<Organization>\<Application>, which QSettings NativeFormat uses instead and which static analysis cannot see) to confirm what actually lands on disk.' `
+                    -Impact 'Identifies where a credential is likely persisted in cleartext once the user authenticates.' `
                     -Fix 'Move credential persistence off QSettings and onto the platform secret store; keep only non-secret preferences in the INI/registry settings.'))
             }
         }
@@ -292,7 +292,7 @@ function Test-TcpkQtSurface {
         if ($stringOverload.Count) {
             $ev = ($stringOverload | Select-Object -First 3) -join ' | '
             $out.Add((New-TcpkFinding -Module 'static' -RuleId 'qt.qprocess-string-command' `
-                -Severity 'MEDIUM' -Confidence 'Confirmed' `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
                 -Title "$($pe.Name) uses the QProcess single-string command API (injection-prone overload family; injection NOT proven)" `
                 -File $pe.FullName -Evidence "recovered symbol(s): $ev" `
                 -Cwe @('CWE-78', 'CWE-88') `
@@ -420,7 +420,7 @@ function Test-TcpkQtSurface {
                     -Fix 'Prefer a static component plus a Loader, or Qt.createComponent with a fixed local URL. Keep the argument a literal.'))
             } else {
                 $out.Add((New-TcpkFinding -Module 'static' -RuleId 'qt.qml-dynamic-eval' `
-                    -Severity 'MEDIUM' -Confidence 'Confirmed' `
+                    -Severity 'MEDIUM' -Confidence 'Inferred' `
                     -Title "$($q.Name) compiles a non-literal string into QML with $fn" `
                     -File $q.FullName -Evidence $snip `
                     -Cwe @('CWE-95', 'CWE-94') `
@@ -442,7 +442,7 @@ function Test-TcpkQtSurface {
             $why = 'over TLS'
             if ($isHttp) { $why = 'over cleartext http' }
             $out.Add((New-TcpkFinding -Module 'static' -RuleId 'qt.qml-remote-source' `
-                -Severity $sev -Confidence 'Confirmed' `
+                -Severity $sev -Confidence 'Inferred' `
                 -Title "$($q.Name) loads QML from a network URL $why" `
                 -File $q.FullName -Evidence "$url" `
                 -Cwe @('CWE-829', 'CWE-494', 'CWE-95') `
