@@ -216,3 +216,154 @@ Describe 'Test-TcpkLlm carries the reason' {
     }
 }
 
+
+Describe 'OpenCode presets' {
+    # Wire facts these pin (opencode.ai Console docs, and probed 2026-12-02 without a key):
+    # chat at {base}/openai/v1/chat/completions with Bearer auth, the model list at
+    # {base}/openai/v1/models, pay-as-you-go base /inference and Go base /inference/go.
+    # Go answers HTTP 400 MissingSessionID to a request with no x-opencode-session,
+    # before it checks the key, so the header is what makes Go reachable at all.
+    AfterEach {
+        InModuleScope TCPK {
+            Set-TcpkLlmConfig -Provider 'ollama' -Model 'qwen2.5-coder:7b' -BaseUrl '' -ApiKey '' -Enabled $true | Out-Null
+            $script:TcpkLlmCloudEnabled = $false
+        }
+    }
+
+    It 'has both plans as cloud, key-required, openai-dialect presets that send a session header' {
+        InModuleScope TCPK {
+            foreach ($n in 'opencode', 'opencode-go') {
+                $p = $script:TcpkLlmProviders[$n]
+                $p | Should -Not -BeNullOrEmpty -Because "$n should be a preset"
+                $p.dialect       | Should -Be 'openai'
+                $p.cloud         | Should -BeTrue -Because 'the gateway is hosted; the IL leaves the machine'
+                $p.needsKey      | Should -BeTrue
+                $p.sessionHeader | Should -BeTrue
+            }
+        }
+    }
+
+    It 'resolves pay-as-you-go and Go to their own base URLs with Bearer auth, a session id and a TCPK User-Agent' {
+        InModuleScope TCPK {
+            $script:TcpkLlmCloudEnabled = $true
+            Set-TcpkLlmConfig -Provider 'opencode' -Model '' -BaseUrl '' -ApiKey 'oc-test' -Enabled $true | Out-Null
+            $a = Resolve-TcpkLlmBackend
+            Set-TcpkLlmConfig -Provider 'opencode-go' -Model '' -BaseUrl '' -ApiKey 'oc-test' -Enabled $true | Out-Null
+            $g = Resolve-TcpkLlmBackend
+
+            "$($a.BaseUrl)/chat/completions" | Should -Be 'https://opencode.ai/inference/openai/v1/chat/completions'
+            "$($g.BaseUrl)/chat/completions" | Should -Be 'https://opencode.ai/inference/go/openai/v1/chat/completions'
+            "$($a.BaseUrl)/models"           | Should -Be 'https://opencode.ai/inference/openai/v1/models'
+            $a.Headers['Authorization'] | Should -Be 'Bearer oc-test'
+            $a.Model | Should -Be 'kimi-k3'
+            $a.Headers['x-opencode-session'] | Should -Match '^ses_[0-9a-f]{32}$'
+            # stable for the process, so the gateway can route and cache consistently
+            $g.Headers['x-opencode-session'] | Should -Be $a.Headers['x-opencode-session']
+            $a.UserAgent | Should -Match '^TCPK/'
+            # PS 5.1 throws if User-Agent is in -Headers; it must travel via -UserAgent
+            $a.Headers.ContainsKey('User-Agent') | Should -BeFalse
+        }
+    }
+
+    It 'sends no OpenCode header or User-Agent override to other providers' {
+        InModuleScope TCPK {
+            $script:TcpkLlmCloudEnabled = $true
+            Set-TcpkLlmConfig -Provider 'openai' -Model 'gpt-4o' -BaseUrl '' -ApiKey 'sk-test' -Enabled $true | Out-Null
+            $b = Resolve-TcpkLlmBackend
+            $b.Headers.ContainsKey('x-opencode-session') | Should -BeFalse
+            $b.UserAgent | Should -BeNullOrEmpty
+            (Get-TcpkLlmRestArgs -Backend $b).Count | Should -Be 0
+        }
+    }
+
+    It 'passes the session header and User-Agent on the chat call and the model-list call' {
+        InModuleScope TCPK {
+            $script:TcpkLlmCloudEnabled = $true
+            Set-TcpkLlmConfig -Provider 'opencode-go' -Model 'kimi-k3' -BaseUrl '' -ApiKey 'oc-test' -Enabled $true | Out-Null
+            Mock Invoke-RestMethod {
+                if ($Uri -like '*/models') { return [pscustomobject]@{ data = @([pscustomobject]@{ id = 'kimi-k3' }, [pscustomobject]@{ id = 'glm-5.3' }) } }
+                [pscustomobject]@{ choices = @([pscustomobject]@{ message = [pscustomobject]@{ content = 'ok' } }) }
+            }
+            Invoke-TcpkLlm -System 's' -User 'u' -MaxRetries 0 | Should -Be 'ok'
+            @(Get-TcpkLlmModels) | Should -Be @('glm-5.3', 'kimi-k3')
+            Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter {
+                $Uri -eq 'https://opencode.ai/inference/go/openai/v1/chat/completions' -and
+                $UserAgent -like 'TCPK/*' -and $Headers['x-opencode-session'] -match '^ses_'
+            }
+            Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter {
+                $Uri -eq 'https://opencode.ai/inference/go/openai/v1/models' -and
+                $UserAgent -like 'TCPK/*' -and $Headers['x-opencode-session'] -match '^ses_'
+            }
+        }
+    }
+
+    It 'leaves temperature out for GPT-5-and-later and Claude models behind the gateway, keeps it for others' {
+        InModuleScope TCPK {
+            $script:TcpkLlmCloudEnabled = $true
+            $script:bodies = @{}
+            Mock Invoke-RestMethod {
+                $m = ($Body | ConvertFrom-Json)
+                $script:bodies[$m.model] = [bool]$m.PSObject.Properties['temperature']
+                [pscustomobject]@{ choices = @([pscustomobject]@{ message = [pscustomobject]@{ content = 'ok' } }) }
+            }
+            foreach ($model in 'gpt-6-sol', 'gpt-5.5', 'gpt-10-test', 'claude-sonnet-5-5', 'kimi-k3', 'gpt-4o') {
+                Set-TcpkLlmConfig -Provider 'opencode' -Model $model -BaseUrl '' -ApiKey 'oc-test' -Enabled $true | Out-Null
+                $null = Invoke-TcpkLlm -System 's' -User 'u' -MaxRetries 0
+            }
+            $script:bodies['gpt-6-sol']         | Should -BeFalse
+            $script:bodies['gpt-5.5']           | Should -BeFalse
+            $script:bodies['gpt-10-test']       | Should -BeFalse
+            $script:bodies['claude-sonnet-5-5'] | Should -BeFalse
+            $script:bodies['kimi-k3']           | Should -BeTrue
+            $script:bodies['gpt-4o']            | Should -BeTrue
+        }
+    }
+}
+
+Describe 'Switching provider does not carry the old endpoint or key across' {
+    AfterEach {
+        InModuleScope TCPK {
+            Set-TcpkLlmConfig -Provider 'ollama' -Model 'qwen2.5-coder:7b' -BaseUrl '' -ApiKey '' -Enabled $true | Out-Null
+            $script:TcpkLlmCloudEnabled = $false
+        }
+    }
+
+    It 'drops a saved custom baseUrl when the GUI switches to opencode, so the OpenCode key goes to OpenCode' {
+        InModuleScope TCPK {
+            $script:TcpkLlmCloudEnabled = $true
+            Set-TcpkLlmConfig -Provider 'custom' -Model 'm' -BaseUrl 'http://10.0.0.5:8000/v1' -ApiKey 'k-old' -Enabled $true | Out-Null
+            # exactly what Set-AiConfigFromGui sends: no -BaseUrl
+            Set-TcpkLlmConfig -Provider 'opencode' -Model 'kimi-k3' -ApiKey 'oc-test' -Enabled $true | Out-Null
+            $b = Resolve-TcpkLlmBackend
+            $b.BaseUrl | Should -Be 'https://opencode.ai/inference/openai/v1'
+            $b.Headers['Authorization'] | Should -Be 'Bearer oc-test'
+        }
+    }
+
+    It 'drops the previous key when the web UI switches provider with a blank key box' {
+        InModuleScope TCPK {
+            $script:TcpkLlmCloudEnabled = $true
+            Set-TcpkLlmConfig -Provider 'openai' -Model 'gpt-4o' -ApiKey 'sk-old' -Enabled $true | Out-Null
+            # what Set-TcpkWebLlmConfig sends when model, key and baseUrl are blank
+            Set-TcpkLlmConfig -Provider 'opencode' -Enabled $true | Out-Null
+            { Resolve-TcpkLlmBackend } | Should -Throw '*needs an API key*'
+            (Get-TcpkLlmConfig).model | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'keeps a baseUrl override when the same provider is saved again' {
+        InModuleScope TCPK {
+            Set-TcpkLlmConfig -Provider 'glm' -Model 'glm-4-plus' -BaseUrl 'https://open.bigmodel.cn/api/paas/v4' -ApiKey 'k' -Enabled $true | Out-Null
+            Set-TcpkLlmConfig -Provider 'glm' -Model 'glm-4-plus' -ApiKey 'k' -Enabled $true | Out-Null
+            (Get-TcpkLlmConfig).baseUrl | Should -Be 'https://open.bigmodel.cn/api/paas/v4'
+        }
+    }
+
+    It 'keeps baseUrl when switching to custom, which has no preset URL of its own' {
+        InModuleScope TCPK {
+            Set-TcpkLlmConfig -Provider 'ollama' -BaseUrl 'http://10.0.0.5:8000/v1' -Enabled $true | Out-Null
+            Set-TcpkLlmConfig -Provider 'custom' -Model 'm' -ApiKey 'k' -Enabled $true | Out-Null
+            (Get-TcpkLlmConfig).baseUrl | Should -Be 'http://10.0.0.5:8000/v1'
+        }
+    }
+}

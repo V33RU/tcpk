@@ -38,7 +38,27 @@ $script:TcpkLlmProviders = @{
     # needsKey = $false: the proxy authenticates to GitHub itself and ignores the
     # client's Authorization header. Start it with: npx copilot-api@latest start
     'copilot'   = @{ dialect='openai';    baseUrl='http://localhost:4141/v1';   needsKey=$false; cloud=$true;  defaultModel='gpt-4o' }
+    # OpenCode Console gateway (opencode.ai), one API key for many model families.
+    # Every paid text model is served on the Chat Completions path (the gateway
+    # translates for models whose native API is Responses or Messages), and
+    # {baseUrl}/models returns the live list, so the openai dialect covers it.
+    # Two plans, two base URLs: pay-as-you-go at /inference, the Go subscription at
+    # /inference/go. Go refuses a request with no x-opencode-session header (HTTP 400
+    # MissingSessionID) before it even checks the key, which is why these presets set
+    # sessionHeader and why 'custom' cannot reach Go. Free-tier models answer 403 to
+    # any client other than OpenCode itself, even with a valid key.
+    'opencode'    = @{ dialect='openai'; baseUrl='https://opencode.ai/inference/openai/v1';    needsKey=$true; cloud=$true; defaultModel='kimi-k3'; sessionHeader=$true }
+    'opencode-go' = @{ dialect='openai'; baseUrl='https://opencode.ai/inference/go/openai/v1'; needsKey=$true; cloud=$true; defaultModel='kimi-k3'; sessionHeader=$true }
     'custom'    = @{ dialect='openai';    baseUrl='';                           needsKey=$true;  cloud=$true;  defaultModel='' }
+}
+
+# One session id per process, sent as x-opencode-session to the OpenCode presets. The
+# gateway uses it to route and prompt-cache a conversation; Go requires it. Created
+# lazily so a module load that never talks to OpenCode does not mint one.
+$script:TcpkLlmSessionId = $null
+function Get-TcpkLlmSessionId {
+    if (-not $script:TcpkLlmSessionId) { $script:TcpkLlmSessionId = 'ses_' + [guid]::NewGuid().ToString('N') }
+    return $script:TcpkLlmSessionId
 }
 
 function Get-TcpkLlmConfigPath { Join-Path $script:TcpkRoot 'Data\llm-config.json' }
@@ -67,6 +87,19 @@ function Set-TcpkLlmConfig {
         [bool]$Enabled, [double]$Temperature
     )
     $cfg = Get-TcpkLlmConfig
+    # Switching provider drops the previous provider's baseUrl, key and model unless the
+    # caller passes new ones. Both front ends save a provider without a baseUrl, and the
+    # web UI leaves the key out when its box is blank, so without this the next request
+    # went to the OLD endpoint (a saved 'custom' URL) carrying the NEW provider's key, or
+    # to the new provider carrying the old one's key. Re-saving the SAME provider keeps
+    # its baseUrl, so a regional override (GLM mainland endpoint) survives. Switching TO
+    # 'custom' keeps it too: custom has no preset URL, and the GUI's documented way to
+    # give it one is to write baseUrl into llm-config.json before picking custom.
+    if ($PSBoundParameters.ContainsKey('Provider') -and "$($cfg.provider)" -ne $Provider) {
+        if (-not $PSBoundParameters.ContainsKey('BaseUrl') -and $Provider -ne 'custom') { $cfg | Add-Member baseUrl '' -Force }
+        if (-not $PSBoundParameters.ContainsKey('ApiKey'))  { $cfg | Add-Member apiKey  '' -Force }
+        if (-not $PSBoundParameters.ContainsKey('Model'))   { $cfg | Add-Member model   '' -Force }
+    }
     if ($PSBoundParameters.ContainsKey('Provider'))    { $cfg | Add-Member provider $Provider -Force }
     if ($PSBoundParameters.ContainsKey('Model'))       { $cfg | Add-Member model $Model -Force }
     if ($PSBoundParameters.ContainsKey('BaseUrl'))     { $cfg | Add-Member baseUrl $BaseUrl -Force }
@@ -109,13 +142,32 @@ function Resolve-TcpkLlmBackend {
         $headers['Authorization'] = "Bearer $key"
     }
 
-    return @{
-        Provider = $providerName
-        Dialect  = $preset.dialect
-        BaseUrl  = $baseUrl.TrimEnd('/')
-        Model    = $model
-        Headers  = $headers
+    # OpenCode asks clients to send a stable session id and to name themselves in the
+    # User-Agent instead of a generic HTTP-library string. The User-Agent cannot go in
+    # $headers: Windows PowerShell 5.1 throws when -Headers carries it, so callers pass
+    # it through -UserAgent (see Get-TcpkLlmRestArgs).
+    $userAgent = $null
+    if ($preset.sessionHeader) {
+        $headers['x-opencode-session'] = Get-TcpkLlmSessionId
+        $userAgent = "TCPK/$(Get-TcpkModuleVersion)"
     }
+
+    return @{
+        Provider  = $providerName
+        Dialect   = $preset.dialect
+        BaseUrl   = $baseUrl.TrimEnd('/')
+        Model     = $model
+        Headers   = $headers
+        UserAgent = $userAgent
+    }
+}
+
+# Extra Invoke-RestMethod arguments for a resolved backend. Splat it next to -Headers.
+function Get-TcpkLlmRestArgs {
+    param([Parameter(Mandatory)][hashtable]$Backend)
+    $a = @{}
+    if ($Backend.UserAgent) { $a['UserAgent'] = $Backend.UserAgent }
+    return $a
 }
 
 # Is the CONFIGURED provider a cloud backend? Used to keep -EnableLlm local-only by
@@ -138,7 +190,8 @@ function Test-TcpkLlmAvailable {
             $null = Invoke-TcpkLlm -System 'ping' -User 'reply ok' -MaxRetries 0
             return $true
         } else {
-            $r = Invoke-RestMethod -Uri "$($b.BaseUrl)/models" -Headers $b.Headers -TimeoutSec 8 -ErrorAction Stop
+            $ra = Get-TcpkLlmRestArgs -Backend $b
+            $r = Invoke-RestMethod -Uri "$($b.BaseUrl)/models" -Headers $b.Headers -TimeoutSec 8 -ErrorAction Stop @ra
             return $true
         }
     } catch {
@@ -183,10 +236,14 @@ function Invoke-TcpkLlm {
         }
         # Reasoning / GPT-5 models reject sampling params with HTTP 400
         # ("temperature is not supported / only the default (1) is supported"):
-        # OpenAI o-series (o1/o3/o4/...), GPT-5.x, and DeepSeek-reasoner.
+        # OpenAI o-series (o1/o3/o4/...), GPT-5 and later, and DeepSeek-reasoner.
+        # Claude is skipped too: a gateway on this dialect (OpenCode, copilot-api,
+        # custom) passes the value through, and the newest Claude models reject it
+        # (see the anthropic branch above). Leaving temperature out is accepted by
+        # every model, so this list can only remove a 400, never cause one.
         # Only send temperature for models that accept it (gpt-4o/4.1, ollama,
         # deepseek-chat, other local models).
-        if ($b.Model -notmatch '(?i)^(o\d|gpt-5)' -and $b.Model -notmatch '(?i)reasoner') {
+        if ($b.Model -notmatch '(?i)^(o\d|gpt-([5-9]|\d{2,}))' -and $b.Model -notmatch '(?i)reasoner|^claude-') {
             $body.temperature = [double]$cfg.temperature
         }
         if ($AsJson) { $body.response_format = @{ type = 'json_object' } }
@@ -197,8 +254,9 @@ function Invoke-TcpkLlm {
     while ($true) {
         $attempt++
         try {
+            $ra = Get-TcpkLlmRestArgs -Backend $b
             $resp = Invoke-RestMethod -Uri $uri -Method Post -Headers $b.Headers -Body $json `
-                -TimeoutSec $cfg.timeoutSeconds -ErrorAction Stop
+                -TimeoutSec $cfg.timeoutSeconds -ErrorAction Stop @ra
             $text = if ($b.Dialect -eq 'anthropic') { $resp.content[0].text } else { $resp.choices[0].message.content }
             if (-not $AsJson) { return $text }
 
