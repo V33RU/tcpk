@@ -20,7 +20,7 @@ function Get-TcpkDependencyTree {
       FOUND-SYSTEM32 -- resolved to System32 or SysWOW64
       FOUND-WINDOWS  -- resolved to Windows directory
       FOUND-PATH     -- resolved to a PATH directory
-      API-SET        -- an API set contract (api-ms-* / ext-ms-*), routed by the loader; not a file
+      API-SET        -- an API set contract (api-* / ext-* prefix), routed by the loader; not a file
       MISSING        -- not found in any search location
 
     A name on this machine's KnownDLLs list is reported as FOUND-SYSTEM32 even when a
@@ -111,27 +111,24 @@ function Get-TcpkDependencyTree {
     }
 
     # KnownDLLs. The loader takes these from its own copy and never searches for them, so a
-    # same-named file in the application directory is not used. The list is read from this
-    # machine's registry. If it cannot be read the set stays empty and such a name is
-    # resolved by the ordinary probe below.
-    $knownDlls = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    # same-named file in the application directory is not used. The set is the shared
+    # resolver's scan-host set (live \KnownDlls, then the registry key, then a static
+    # fallback list), read for the root PE's bitness.
+    $rootBits = '64'
     try {
-        $kd = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs' -ErrorAction Stop
-        foreach ($prop in $kd.PSObject.Properties) {
-            if ($prop.Name -like 'PS*' -or $prop.Name -like 'DllDirectory*') { continue }
-            $v = "$($prop.Value)".Trim()
-            if ($v -like '*.dll') { $null = $knownDlls.Add($v) }
-        }
+        $rootPe = Read-TcpkPe -Path $rootFile.FullName
+        if ($rootPe -and $rootPe.PSObject.Properties['IsPE32Plus'] -and -not $rootPe.IsPE32Plus) { $rootBits = '32' }
     } catch { }
+    $knownDlls = (Get-TcpkKnownDllSet -Bitness $rootBits).Set
 
     # ---- Resolve a DLL name to a physical path using the search order ----
     function _ResolveDll([string]$dllName) {
         # API set contracts are routed by the loader to the DLL that implements them. No file
         # with that name has to exist, so the name is neither missing nor something that can
-        # be supplied from a folder. Contract names begin with api- or ext-; the match is kept
-        # to the api-ms- / ext-ms- form every published contract uses, so a third-party DLL
-        # that merely starts with "api-" is still resolved as an ordinary file.
-        if ($dllName -like 'api-ms-*' -or $dllName -like 'ext-ms-*') {
+        # be supplied from a folder. The shared predicate (Test-TcpkIsApiSetName) is used so
+        # this cmdlet and the DLL-planting checks agree: the loader routes names that begin
+        # with api- or ext- to the API set runtime.
+        if (Test-TcpkIsApiSetName -Name $dllName) {
             return @{ Status='API-SET'; ResolvedPath='' }
         }
         # The name is raw file content: a packed or truncated image can yield section bytes

@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "local": {
+      "command": "node",
+      "args": [
+        "C:\\Temp\\acme\\server.js"
+      ]
+    },
+    "files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@2025.8.21",
+        "C:\\"
+      ]
+    },
+    "remote": {
+      "type": "sse",
+      "url": "http://mcp.corp.example/sse"
+    }
+  }
+}

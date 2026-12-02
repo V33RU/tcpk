@@ -72,6 +72,13 @@ foreach ($c in $cases) {
 $prec = if (($TP + $FP) -gt 0) { [math]::Round($TP / ($TP + $FP), 3) } else { 1.0 }
 $rec  = if (($TP + $FN) -gt 0) { [math]::Round($TP / ($TP + $FN), 3) } else { 1.0 }
 
+# How much of the tool the corpus reaches. A perfect score over a few checks is not a
+# statement about the rest, so the scorecard says how many checks have a case at all.
+$checksUsed  = @($cases | ForEach-Object { "$($_.check)" } | Sort-Object -Unique)
+$checksTotal = @(Get-Command -Module TCPK -Name 'Test-Tcpk*' -CommandType Function -ErrorAction SilentlyContinue).Count
+$covPct = 0
+if ($checksTotal -gt 0) { $covPct = [math]::Round(100.0 * $checksUsed.Count / $checksTotal, 1) }
+
 $L = New-Object System.Collections.Generic.List[string]
 $L.Add("# TCPK Detection Benchmark -- Scorecard")
 $L.Add("")
@@ -81,18 +88,22 @@ $L.Add("")
 $L.Add("- **Precision: $prec**  (TP / (TP + FP) -- of what it flagged, how much was real)")
 $L.Add("- **Recall: $rec**  (TP / (TP + FN) -- of the planted bugs, how many it caught)")
 $L.Add("- Tallies: TP=$TP  FP=$FP  FN=$FN  TN=$TN")
+$L.Add("- **Coverage: $($checksUsed.Count) of $checksTotal detection checks ($covPct%)** have a benchmark case. The score above says nothing about the checks that have none.")
 $L.Add("")
 $L.Add("| Case | Check | TP | FP | FN | TN | Notes |")
 $L.Add("|------|-------|----|----|----|----|-------|")
 foreach ($r in $rows) { $L.Add("| $($r.Case) | $($r.Check) | $($r.TP) | $($r.FP) | $($r.FN) | $($r.TN) | $($r.Notes) |") }
 $L.Add("")
-$L.Add("Scope note: the corpus currently covers text/JS-scanned checks (Electron config + cert")
-$L.Add("validation, secret scanning). Binary-scanned checks (crypto misuse, cleartext schemes, PE")
-$L.Add("hardening, IL callsites) need compiled fixtures and are tracked as a follow-on expansion.")
+$L.Add("Scope note: the corpus covers checks that a plain file fixture exercises faithfully: Electron")
+$L.Add("config + cert validation, secret scanning, the local LLM inference-server detector and the MCP")
+$L.Add("host-config audit. Binary-scanned checks (crypto misuse, cleartext schemes, PE hardening, IL")
+$L.Add("callsites) need compiled fixtures, and live-process / OS-state checks need a running Windows")
+$L.Add("target; neither is counted here.")
 [IO.File]::WriteAllText($OutFile, (($L -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 
 [pscustomobject]@{
     Cases = @($cases).Count; TP = $TP; FP = $FP; FN = $FN; TN = $TN
     Precision = $prec; Recall = $rec; Rows = $rows; Scorecard = $OutFile
+    ChecksExercised = $checksUsed.Count; ChecksTotal = $checksTotal; CoveragePercent = $covPct
     Pass = ($prec -ge $MinPrecision -and $rec -ge $MinRecall)
 }

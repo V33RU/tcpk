@@ -4,7 +4,9 @@
     "dir": "electron-cert-no-reject",
     "check": "Test-TcpkElectron",
     "why": "setCertificateVerifyProc with no callback(-2) reject path -> accepts any cert",
-    "detect": ["^electron\\.cert-validation-bypass$"],
+    "detect": [
+      "^electron\\.cert-validation-bypass$"
+    ],
     "forbid": []
   },
   {
@@ -12,7 +14,9 @@
     "dir": "electron-cert-rejectunauth",
     "check": "Test-TcpkElectron",
     "why": "rejectUnauthorized:false disables TLS validation",
-    "detect": ["^electron\\.cert-validation-bypass$"],
+    "detect": [
+      "^electron\\.cert-validation-bypass$"
+    ],
     "forbid": []
   },
   {
@@ -20,7 +24,10 @@
     "dir": "electron-nodeintegration",
     "check": "Test-TcpkElectron",
     "why": "nodeIntegration:true + contextIsolation:false -> XSS becomes RCE",
-    "detect": ["^electron\\.nodeIntegration$", "^electron\\.contextIsolation$"],
+    "detect": [
+      "^electron\\.nodeIntegration$",
+      "^electron\\.contextIsolation$"
+    ],
     "forbid": []
   },
   {
@@ -28,7 +35,9 @@
     "dir": "electron-websecurity",
     "check": "Test-TcpkElectron",
     "why": "webSecurity:false disables same-origin policy",
-    "detect": ["^electron\\.webSecurity$"],
+    "detect": [
+      "^electron\\.webSecurity$"
+    ],
     "forbid": []
   },
   {
@@ -37,14 +46,18 @@
     "check": "Test-TcpkElectron",
     "why": "secure webPreferences + a verifier that rejects with callback(-2) -> nothing to flag",
     "detect": [],
-    "forbid": ["^electron\\.(cert-validation-bypass|nodeIntegration|contextIsolation|webSecurity|sandbox)$"]
+    "forbid": [
+      "^electron\\.(cert-validation-bypass|nodeIntegration|contextIsolation|webSecurity|sandbox)$"
+    ]
   },
   {
     "case": "secret-aws",
     "dir": "secret-aws",
     "check": "Test-TcpkSecrets",
     "why": "a real AWS access key id is present",
-    "detect": ["^secrets\\.aws-access-key-id$"],
+    "detect": [
+      "^secrets\\.aws-access-key-id$"
+    ],
     "forbid": []
   },
   {
@@ -53,14 +66,18 @@
     "check": "Test-TcpkSecrets",
     "why": "obvious placeholders (AKIAX..., your-access-key-here, REPLACE_ME) must NOT be reported",
     "detect": [],
-    "forbid": ["^secrets\\."]
+    "forbid": [
+      "^secrets\\."
+    ]
   },
   {
     "case": "cred-cleartext",
     "dir": "cred-cleartext",
     "check": "Test-TcpkSecrets",
     "why": "a plaintext password sits in a cached HTTP response (Chromium cache data_2)",
-    "detect": ["^secrets\\.cleartext-credential$"],
+    "detect": [
+      "^secrets\\.cleartext-credential$"
+    ],
     "forbid": []
   },
   {
@@ -69,14 +86,18 @@
     "check": "Test-TcpkSecrets",
     "why": "templated / placeholder / empty passwords must NOT be reported as cleartext credentials",
     "detect": [],
-    "forbid": ["^secrets\\.cleartext-credential$"]
+    "forbid": [
+      "^secrets\\.cleartext-credential$"
+    ]
   },
   {
     "case": "cred-encoded",
     "dir": "cred-encoded",
     "check": "Test-TcpkSecrets",
     "why": "stored bcrypt / LDAP-{SSHA} password hashes are credential material at rest (not plaintext)",
-    "detect": ["^secrets\\.credential-encoded$"],
+    "detect": [
+      "^secrets\\.credential-encoded$"
+    ],
     "forbid": []
   },
   {
@@ -84,7 +105,18 @@
     "dir": "electronjs-sinks",
     "check": "Test-TcpkElectronJs",
     "why": "Electron JS with child_process exec, innerHTML XSS sink, openExternal(file://), unsanitized markdown",
-    "detect": ["^electronjs\\.exec-sink$", "^electronjs\\.open-external-untrusted$", "^electronjs\\.markdown-unsanitized$", "^electronjs\\.nav-injection-sink$", "^electronjs\\.css-injection-sink$", "^electronjs\\.csp-unsafe$", "^electronjs\\.webview-tag-unsafe$", "^electronjs\\.postmessage-star-origin$", "^electronjs\\.cmdline-switch-unsafe$", "^electronjs\\.execute-js-dynamic$"],
+    "detect": [
+      "^electronjs\\.exec-sink$",
+      "^electronjs\\.open-external-untrusted$",
+      "^electronjs\\.markdown-unsanitized$",
+      "^electronjs\\.nav-injection-sink$",
+      "^electronjs\\.css-injection-sink$",
+      "^electronjs\\.csp-unsafe$",
+      "^electronjs\\.webview-tag-unsafe$",
+      "^electronjs\\.postmessage-star-origin$",
+      "^electronjs\\.cmdline-switch-unsafe$",
+      "^electronjs\\.execute-js-dynamic$"
+    ],
     "forbid": []
   },
   {
@@ -93,14 +125,152 @@
     "check": "Test-TcpkElectronJs",
     "why": "guards present (DOMPurify, path.resolve+startsWith, will-navigate, https-only openExternal) -> no JS-sink leads",
     "detect": [],
-    "forbid": ["^electronjs\\."]
+    "forbid": [
+      "^electronjs\\."
+    ]
   },
   {
     "case": "electron-nisf",
     "dir": "electron-nisf",
     "check": "Test-TcpkElectron",
     "why": "nodeIntegrationInSubFrames / experimentalFeatures / enableBlinkFeatures BrowserWindow options (the Element / CVE-2022-29247 surface)",
-    "detect": ["^electron\\.nodeIntegrationInSubframes$", "^electron\\.experimentalFeatures$", "^electron\\.enableBlinkFeatures$", "^electron\\.nodeIntegrationInWorkers$", "^electron\\.webviewTag$", "^electron\\.enableWebSQL$", "^electron\\.experimentalCanvasFeatures$"],
+    "detect": [
+      "^electron\\.nodeIntegrationInSubframes$",
+      "^electron\\.experimentalFeatures$",
+      "^electron\\.enableBlinkFeatures$",
+      "^electron\\.nodeIntegrationInWorkers$",
+      "^electron\\.webviewTag$",
+      "^electron\\.enableWebSQL$",
+      "^electron\\.experimentalCanvasFeatures$"
+    ],
     "forbid": []
+  },
+  {
+    "case": "aiserver-bundled-server",
+    "dir": "aiserver-bundled-server",
+    "check": "Test-TcpkAiInferenceServer",
+    "why": "the target ships an engine server binary (ollama.exe) and no bind setting -> a server lead, not rated HIGH",
+    "detect": [
+      "^aiserver\\.local-server$"
+    ],
+    "forbid": [
+      "^aiserver\\.bind-all-interfaces$"
+    ]
+  },
+  {
+    "case": "aiserver-bind-all",
+    "dir": "aiserver-bind-all",
+    "check": "Test-TcpkAiInferenceServer",
+    "why": "a launcher sets OLLAMA_HOST=0.0.0.0 next to the bundled server binary -> all-interfaces bind",
+    "detect": [
+      "^aiserver\\.bind-all-interfaces$"
+    ],
+    "forbid": []
+  },
+  {
+    "case": "aiserver-js-server",
+    "dir": "aiserver-js-server",
+    "check": "Test-TcpkAiInferenceServer",
+    "why": "script registers model API routes and its own listen call passes 0.0.0.0",
+    "detect": [
+      "^aiserver\\.bind-all-interfaces$"
+    ],
+    "forbid": []
+  },
+  {
+    "case": "aiserver-help-snippet",
+    "dir": "aiserver-help-snippet",
+    "check": "Test-TcpkAiInferenceServer",
+    "why": "a CLIENT whose help screen and locale file print OLLAMA_HOST=0.0.0.0 and 0.0.0.0:11434 -> text is not a setting, no server finding",
+    "detect": [],
+    "forbid": [
+      "^aiserver\\.(bind-all-interfaces|local-server)$"
+    ]
+  },
+  {
+    "case": "aiserver-cloud-client",
+    "dir": "aiserver-cloud-client",
+    "check": "Test-TcpkAiInferenceServer",
+    "why": "a cloud API client that only names local providers -> nothing to report",
+    "detect": [],
+    "forbid": [
+      "^aiserver\\."
+    ]
+  },
+  {
+    "case": "mcp-download-exec",
+    "dir": "mcp-download-exec",
+    "check": "Test-TcpkMcpHostConfig",
+    "why": "an MCP server entry whose launcher downloads a script and evaluates it",
+    "detect": [
+      "^mcp\\.inline-download-exec$"
+    ],
+    "forbid": []
+  },
+  {
+    "case": "mcp-secret",
+    "dir": "mcp-secret",
+    "check": "Test-TcpkMcpHostConfig",
+    "why": "a password in the entry's env block and in a connection URL argument",
+    "detect": [
+      "^mcp\\.secret-in-config$"
+    ],
+    "forbid": []
+  },
+  {
+    "case": "mcp-unpinned",
+    "dir": "mcp-unpinned",
+    "check": "Test-TcpkMcpHostConfig",
+    "why": "npx -y with a package that has no pinned version",
+    "detect": [
+      "^mcp\\.unpinned-package$"
+    ],
+    "forbid": []
+  },
+  {
+    "case": "mcp-risky-launch",
+    "dir": "mcp-risky-launch",
+    "check": "Test-TcpkMcpHostConfig",
+    "why": "launch target in a shared temp folder, filesystem server granted a drive root, remote endpoint over http",
+    "detect": [
+      "^mcp\\.user-writable-launch$",
+      "^mcp\\.broad-filesystem-scope$",
+      "^mcp\\.cleartext-endpoint$"
+    ],
+    "forbid": []
+  },
+  {
+    "case": "mcp-windows-wrapper-clean",
+    "dir": "mcp-windows-wrapper-clean",
+    "check": "Test-TcpkMcpHostConfig",
+    "why": "the documented cmd /c npx wrapper with a pinned package, a URL with & in its query, credentials given as references -> inventory only",
+    "detect": [
+      "^mcp\\.server-inventory$"
+    ],
+    "forbid": [
+      "^mcp\\.(inline-download-exec|shell-inline-command|secret-in-config|unpinned-package|user-writable-launch|broad-filesystem-scope|cleartext-endpoint|config-unparsed)$"
+    ]
+  },
+  {
+    "case": "mcp-not-a-host-config",
+    "dir": "mcp-not-a-host-config",
+    "check": "Test-TcpkMcpHostConfig",
+    "why": "a settings.json with a 'servers' array that is not an MCP server map -> nothing to report",
+    "detect": [],
+    "forbid": [
+      "^mcp\\."
+    ]
+  },
+  {
+    "case": "mcp-jsonc-comments",
+    "dir": "mcp-jsonc-comments",
+    "check": "Test-TcpkMcpHostConfig",
+    "why": "a config with line, inline and block comments and trailing commas must still be parsed (Windows PowerShell 5.1 rejects these without the stripper)",
+    "detect": [
+      "^mcp\\.inline-download-exec$"
+    ],
+    "forbid": [
+      "^mcp\\.config-unparsed$"
+    ]
   }
 ]

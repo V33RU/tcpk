@@ -1,0 +1,13 @@
+{
+  "theme": "dark",
+  "servers": [
+    {
+      "name": "primary",
+      "url": "https://api.example.com"
+    },
+    {
+      "name": "dr",
+      "url": "https://dr.example.com"
+    }
+  ]
+}

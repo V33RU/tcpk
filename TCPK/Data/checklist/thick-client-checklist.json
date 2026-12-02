@@ -195,7 +195,7 @@
       "name": "DLL hijacking (search-order exploitation)",
       "type": "Static",
       "coverage": "AUTO",
-      "rule": "^(pe-imports|install-dir|dll-search)\\.",
+      "rule": "^(pe-imports|install-dir|dll-search|dllsearch)\\.",
       "manual": "Plant a proof DLL in a search path and launch."
     },
     {

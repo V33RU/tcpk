@@ -12,13 +12,16 @@ function Test-TcpkPInvokeImportMap {
     is the ImplMap table (what [DllImport] compiles into), and Cecil exposes it as
     MethodDefinition.PInvokeInfo.
 
-    This reads every P/Invoke declaration in the assembly and reports three things.
+    This reads every P/Invoke declaration in the assembly (Get-TcpkPInvokeImportVerdicts, the
+    shared IL reader) and reports two things.
 
       interop.pinvoke-surface            INFO    Inventory: which native modules the
                                                  assembly imports and how many entry
-                                                 points from each. Scope information
-                                                 for the reader, and the input for
-                                                 marshalling review.
+                                                 points from each, plus the search-order
+                                                 verdict of the shared DLL plantability
+                                                 resolver for each module. Scope
+                                                 information for the reader, and the input
+                                                 for marshalling review.
 
       interop.pinvoke-unsafe-native      LOW     Declarations that bind memory-unsafe
                                          MEDIUM  CRT string functions, or the Win32
@@ -30,15 +33,22 @@ function Test-TcpkPInvokeImportMap {
                                                  that combination has no purpose other
                                                  than running code in another process.
 
-      interop.pinvoke-unqualified-module MEDIUM  A DllImport that names a module by
-                                                 bare filename which is NOT a Windows
-                                                 system DLL. The CLR resolves it
-                                                 through the DLL search order, so a
-                                                 planted file earlier in that order is
-                                                 loaded instead. Pair with a writable
-                                                 directory finding (acl.user-writable /
-                                                 install-dir.user-writable) to close a
-                                                 hijack chain.
+    Module identity is the normalised stem (lower case, '.dll' appended when the name has no
+    extension), so [DllImport("kernel32")] and [DllImport("kernel32.dll")] count as one module.
+
+    interop.pinvoke-unqualified-module is no longer emitted. It reported the same bare-name
+    import as pinvoke.bare-name (Test-TcpkPInvokeSurface) from its own allowlist, so one
+    declaration could appear twice with different severities and confidences. The search-order
+    lead now comes only from pinvoke.bare-name, which asks the shared resolver
+    (Resolve-TcpkDllPlantability -Managed, with each declaration's DefaultDllImportSearchPaths).
+    The id is retired, not renamed: stored findings that carry it still match the P/Invoke
+    checklist pattern (^(pinvoke|interop|native)\.), and any table that lists it keeps it. The
+    checklist counts non-INFO findings only, so that checklist item is now carried by
+    pinvoke.bare-name and interop.pinvoke-unsafe-native, not by the INFO inventory.
+
+    The resolver's verdicts in the inventory use the scan host's KnownDLL set, and KnownDLL and
+    SxS names stay not-plantable / host-resolved even when the assembly directory is writable,
+    because a writable install directory is its own finding (install-dir / ACL checks).
 
     Declaring an API is not the same as reaching it with attacker input. These are
     surface observations at Confirmed (IL): the declaration is in the shipping
@@ -55,18 +65,9 @@ function Test-TcpkPInvokeImportMap {
 
     if (-not (Test-Path -LiteralPath $Path)) { return }
 
-    # Windows system modules resolve from System32 under KnownDLLs / safe search
-    # order and are not plantable by a non-admin, so a bare name here is normal.
-    # Stored without the .dll suffix, lower case.
-    $systemModules = @(
-        'kernel32','kernelbase','user32','gdi32','gdiplus','advapi32','shell32','shlwapi',
-        'ole32','oleaut32','comctl32','comdlg32','ntdll','psapi','version','ws2_32','wininet',
-        'winhttp','crypt32','bcrypt','ncrypt','secur32','sspicli','wtsapi32','userenv','netapi32',
-        'iphlpapi','dnsapi','mpr','setupapi','cfgmgr32','dwmapi','uxtheme','msimg32','winmm',
-        'winspool.drv','winspool','imm32','oleacc','propsys','dbghelp','wevtapi','powrprof',
-        'msvcrt','ucrtbase','rpcrt4','authz','credui','wldap32','activeds','taskschd','xmllite',
-        'd3d9','d3d11','d3d12','dxgi','opengl32','avrt','mf','mfplat','mfreadwrite','dsound'
-    )
+    # Directory listings, ACL results and manifest dependencies describe the target, so they
+    # are not carried over from a previous cmdlet or scan.
+    Clear-TcpkDllResolveCache
 
     # Native functions worth calling out when bound through managed P/Invoke.
     # Keyed lower-case, without an A/W suffix (stripped before lookup).
@@ -81,86 +82,61 @@ function Test-TcpkPInvokeImportMap {
     foreach ($pe in Get-TcpkPeFiles -Path $Path) {
         if (Test-TcpkIsFrameworkFile $pe.Name) { continue }
 
-        $asm = Get-TcpkCecilAssembly -DllPath $pe.FullName
-        if (-not $asm) { continue }
-        $mod = $null
-        try { $mod = $asm.MainModule } catch { $mod = $null }
-        if (-not $mod) { continue }
+        $piv = @(Get-TcpkPInvokeImportVerdicts -DllPath $pe.FullName)
+        $importRows = @($piv | Where-Object { $_ -and $_.Kind -eq 'import' })
+        if ($importRows.Count -eq 0) { continue }
 
-        $types = @()
-        try { $types = @($mod.GetTypes()) } catch { $types = @() }
-        if ($types.Count -eq 0) { continue }
-
-        $byModule    = @{}                                              # module -> entry count
+        $byModule    = @{}                                              # module stem -> entry count
         $entries     = New-Object 'System.Collections.Generic.List[string]'
         $unsafeHits  = New-Object 'System.Collections.Generic.List[string]'
-        $plantable   = @{}                                              # module -> sample entry
         $sawAlloc = $false; $sawWrite = $false; $sawExec = $false
         $total = 0
 
-        foreach ($t in $types) {
-            $methods = @()
-            try { $methods = @($t.Methods) } catch { continue }
-            foreach ($m in $methods) {
-                if (-not $m.HasPInvokeInfo) { continue }
-                $pi = $null
-                try { $pi = $m.PInvokeInfo } catch { continue }
-                if (-not $pi) { continue }
+        foreach ($row in $importRows) {
+            $rawMod = "$($row.Module)".Trim()
+            if (-not $rawMod) { continue }
+            $isPath = ($rawMod.IndexOf('\') -ge 0 -or $rawMod.IndexOf('/') -ge 0 -or ($rawMod.Length -ge 2 -and $rawMod[1] -eq ':'))
+            $modName = $rawMod.ToLowerInvariant()
+            if (-not $isPath) {
+                $st = ConvertTo-TcpkDllStem -Name $rawMod
+                if ($st) { $modName = $st }
+            }
+            $entry = "$($row.EntryPoint)"
+            if (-not $entry) { $entry = "$($row.Method)" }
+            $total++
 
-                $modName = ''
-                try { $modName = "$($pi.Module.Name)" } catch { }
-                $entry = ''
-                try { $entry = "$($pi.EntryPoint)" } catch { }
-                if (-not $entry) { $entry = "$($m.Name)" }
-                if (-not $modName) { continue }
-                $total++
+            if ($byModule.Contains($modName)) { $byModule[$modName]++ } else { $byModule[$modName] = 1 }
+            if ($entries.Count -lt 10) { $entries.Add("$modName!$entry") }
 
-                if ($byModule.ContainsKey($modName)) { $byModule[$modName]++ } else { $byModule[$modName] = 1 }
-                if ($entries.Count -lt 10) { $entries.Add("$modName!$entry") }
-
-                # --- plantable module target ---------------------------------
-                # Only a BARE filename is search-order resolved. A rooted or
-                # relative path is a different (and separately reviewable) case,
-                # so it is not reported here.
-                $hasPathSep = ($modName.Contains('\') -or $modName.Contains('/'))
-                if (-not $hasPathSep) {
-                    $stem = $modName.ToLowerInvariant()
-                    if ($stem.EndsWith('.dll')) { $stem = $stem.Substring(0, $stem.Length - 4) }
-                    if ($systemModules -notcontains $stem -and -not $plantable.ContainsKey($modName)) {
-                        $plantable[$modName] = "$modName!$entry"
+            # --- dangerous native binding --------------------------------
+            $fn = $entry.ToLowerInvariant()
+            if ($fn.Length -gt 1) {
+                $last = $fn.Substring($fn.Length - 1, 1)
+                if ($last -eq 'a' -or $last -eq 'w') {
+                    $trimmed = $fn.Substring(0, $fn.Length - 1)
+                    # Only strip the suffix when the trimmed form is a known API;
+                    # blindly trimming would turn 'gdipcreatebitmapfromscan0w' style
+                    # names into noise and could mis-key a legitimate function.
+                    if ($unsafeCrt -contains $trimmed -or $remoteAlloc -contains $trimmed -or
+                        $remoteWrite -contains $trimmed -or $remoteExec -contains $trimmed) {
+                        $fn = $trimmed
                     }
                 }
-
-                # --- dangerous native binding --------------------------------
-                $fn = $entry.ToLowerInvariant()
-                if ($fn.Length -gt 1) {
-                    $last = $fn.Substring($fn.Length - 1, 1)
-                    if ($last -eq 'a' -or $last -eq 'w') {
-                        $trimmed = $fn.Substring(0, $fn.Length - 1)
-                        # Only strip the suffix when the trimmed form is a known API;
-                        # blindly trimming would turn 'gdipcreatebitmapfromscan0w' style
-                        # names into noise and could mis-key a legitimate function.
-                        if ($unsafeCrt -contains $trimmed -or $remoteAlloc -contains $trimmed -or
-                            $remoteWrite -contains $trimmed -or $remoteExec -contains $trimmed) {
-                            $fn = $trimmed
-                        }
-                    }
-                }
-                if ($unsafeCrt -contains $fn) {
-                    if ($unsafeHits.Count -lt 12) { $unsafeHits.Add("$modName!$entry (memory-unsafe CRT)") }
-                }
-                if ($remoteAlloc -contains $fn) {
-                    $sawAlloc = $true
-                    if ($unsafeHits.Count -lt 12) { $unsafeHits.Add("$modName!$entry (remote allocate)") }
-                }
-                if ($remoteWrite -contains $fn) {
-                    $sawWrite = $true
-                    if ($unsafeHits.Count -lt 12) { $unsafeHits.Add("$modName!$entry (remote write)") }
-                }
-                if ($remoteExec -contains $fn) {
-                    $sawExec = $true
-                    if ($unsafeHits.Count -lt 12) { $unsafeHits.Add("$modName!$entry (remote execute)") }
-                }
+            }
+            if ($unsafeCrt -contains $fn) {
+                if ($unsafeHits.Count -lt 12) { $unsafeHits.Add("$modName!$entry (memory-unsafe CRT)") }
+            }
+            if ($remoteAlloc -contains $fn) {
+                $sawAlloc = $true
+                if ($unsafeHits.Count -lt 12) { $unsafeHits.Add("$modName!$entry (remote allocate)") }
+            }
+            if ($remoteWrite -contains $fn) {
+                $sawWrite = $true
+                if ($unsafeHits.Count -lt 12) { $unsafeHits.Add("$modName!$entry (remote write)") }
+            }
+            if ($remoteExec -contains $fn) {
+                $sawExec = $true
+                if ($unsafeHits.Count -lt 12) { $unsafeHits.Add("$modName!$entry (remote execute)") }
             }
         }
 
@@ -168,11 +144,20 @@ function Test-TcpkPInvokeImportMap {
 
         # ---- inventory -------------------------------------------------------
         $modTxt = (($byModule.Keys | Sort-Object) | ForEach-Object { "$_ x$($byModule[$_])" }) -join ', '
+        # Search-order verdict per module from the shared resolver, with each declaration's
+        # DefaultDllImportSearchPaths. Context only: the leads themselves are pinvoke.bare-name.
+        $verdictTxt = ''
+        $mv = @(Get-TcpkPInvokeModuleVerdicts -Rows $importRows -ImporterPath $pe.FullName |
+            Where-Object { $_ -and $null -ne $_.Result } | Sort-Object Key)
+        if ($mv.Count) {
+            $verdictTxt = ' | search order (shared resolver; plantable leads are reported as pinvoke.bare-name): ' +
+                (($mv | ForEach-Object { "$($_.Key)=$($_.Result.Verdict) ($($_.Result.Reason))" }) -join ', ')
+        }
         New-TcpkFinding -Module 'static' -RuleId 'interop.pinvoke-surface' `
             -Severity 'INFO' -Confidence 'Confirmed (IL)' `
             -Title "$($pe.Name) declares $total P/Invoke entry point(s) across $($byModule.Count) native module(s)" `
             -File $pe.FullName `
-            -Evidence ("$modTxt | e.g. " + ($entries -join ', ')) `
+            -Evidence ("$modTxt | e.g. " + ($entries -join ', ') + $verdictTxt) `
             -Description ('The assembly''s native import surface, read from the ImplMap metadata table ' +
                 '(what [DllImport] compiles into). These imports do not appear in the PE import table ' +
                 'because the CLR resolves them lazily at first call, so a PE-import scan does not see ' +
@@ -205,23 +190,6 @@ function Test-TcpkPInvokeImportMap {
                     'the next step is tracing whether the buffer, length or target-process arguments are ' +
                     'caller-influenced.') `
                 -Fix 'Replace memory-unsafe CRT bindings with bounded managed equivalents (the BCL string and Span<T> APIs) rather than marshalling to strcpy/strcat/sprintf. For cross-process APIs, confirm each is required by a documented product feature, and restrict the target-process selection so it cannot be redirected by configuration or user input.'
-        }
-
-        # ---- search-order plantable module targets ---------------------------
-        if ($plantable.Count -gt 0) {
-            $sample = (($plantable.Keys | Sort-Object) | ForEach-Object { $plantable[$_] }) -join '; '
-            New-TcpkFinding -Module 'static' -RuleId 'interop.pinvoke-unqualified-module' `
-                -Severity 'MEDIUM' -Confidence 'Confirmed (IL)' `
-                -Title "$($pe.Name) P/Invokes $($plantable.Count) non-system module(s) by bare name" `
-                -File $pe.FullName -Evidence $sample `
-                -Cwe @('CWE-427', 'CWE-426') `
-                -Description ('A [DllImport] names its native module by bare filename and that module is ' +
-                    'not a Windows system DLL, so it is not protected by KnownDLLs. The CLR resolves it ' +
-                    'through the standard DLL search order, which includes the application directory. A ' +
-                    'file of that name planted earlier in the search order is loaded and executed inside ' +
-                    'the target process. This is the managed half of a DLL-hijack chain; it becomes a ' +
-                    'confirmed hijack when paired with a writable directory on the search path.') `
-                -Fix 'Load the library explicitly from a known absolute path before first use (LoadLibraryEx with LOAD_WITH_ALTERED_SEARCH_PATH, or a NativeLibrary resolver), or ship it under a path that only administrators can write. Do not rely on the ambient DLL search order for a private native dependency.'
         }
     }
 }

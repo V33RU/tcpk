@@ -47,7 +47,7 @@ function Get-TcpkAttackGraph {
             # nothing in the report ever said out loud. This is the class behind the publicly
             # disclosed phantom-DLL hijack reports: a phantom DLL resolved via a user-writable
             # PATH entry such as %LOCALAPPDATA%\Microsoft\WindowsApps.
-            @{ Id = 'prim.hijackname'; Role = 'prim'; Label = 'Unresolved load name (phantom DLL / side-load)'; Rx = '^(pe-imports\.phantom|dllsearch\.sideload-candidate|dll-search\.name-not-found|jni\.load-path-unevaluated)' }
+            @{ Id = 'prim.hijackname'; Role = 'prim'; Label = 'Unresolved load name (phantom DLL / side-load)'; Rx = '^(pe-imports\.phantom|dllsearch\.phantom-dll|dllsearch\.delayload-phantom|dllsearch\.sideload-candidate|dll-search\.name-not-found|jni\.load-path-unevaluated)' }
             @{ Id = 'prim.priv'; Role = 'prim'; Label = 'Impactful token privilege'; Rx = '^(process\.impactful-privileges|process\.running-as-system)' }
             @{ Id = 'prim.unsigned'; Role = 'prim'; Label = 'Unsigned / tamperable code accepted'; Rx = '^(update\.no-signature-verification|fuses\.asar-integrity-disabled|electron\.(updater-sig-bypass|update-http))' }
             @{ Id = 'prim.isolation'; Role = 'prim'; Label = 'Native<->web bridge exposed'; Rx = '^(webview2\.(add-host-object|are-host-objects-allowed|web-message-handler|script-injection)|electron\.(cert-validation-bypass|bridge-exposes))' }

@@ -1,56 +1,80 @@
 function Test-TcpkPhantomDlls {
 <#
 .SYNOPSIS
-    Detect phantom DLL planting opportunities in PE import tables.
+    Detect DLL planting opportunities in PE import tables.
 
 .DESCRIPTION
-    Scans each first-party PE's import table for DLLs that do NOT exist
-    anywhere in the application directory tree.  A missing imported DLL is
-    a prime target for DLL planting: an attacker drops a malicious DLL with
-    the expected name into the app directory (or a writable directory on
-    the DLL search path) and the OS loader will happily load it the next
-    time the application starts.
-
-    Unlike DLL search-order tracing (Test-TcpkDllSearchTrace), this is a
-    STATIC check -- it reads the PE import table and cross-references the
-    filesystem without running the application, so it works on extracted
+    Reads each first-party PE's import table and delay-import table and asks the shared
+    DLL plantability resolver (Resolve-TcpkDllPlantability, TCPK/Private/_DllResolve.ps1)
+    where the loader would take each imported name from. Only names the loader would take
+    from a directory a plant can land in are reported. This is a STATIC check: it reads
+    the PE and the file system without running the application, so it works on extracted
     packages and offline targets.
 
     BOTH import kinds are scanned:
-      * dllsearch.phantom-dll       -- normal import table (data directory 1).
-                                       Resolved once, at process load.
-      * dllsearch.delayload-phantom -- delay-import table (data directory 13).
-                                       Resolved at the FIRST CALL into the DLL,
-                                       against the process state at that moment.
-                                       Wider hijack window: the working directory
-                                       may have changed, and resolution happens
-                                       after any start-up integrity check.
+      * dllsearch.phantom-dll       - normal import table (data directory 1).
+                                      Resolved once, at process load.
+      * dllsearch.delayload-phantom - delay-import table (data directory 13).
+                                      Resolved at the FIRST CALL into the DLL,
+                                      against the process state at that moment.
+                                      Wider hijack window: the working directory
+                                      may have changed, and resolution happens
+                                      after any start-up integrity check.
     A name present in both tables is reported once, as the load-time case.
 
-    Known system DLLs (kernel32, ntdll, user32, etc.) are excluded because
-    they always resolve from System32; only application-scope DLLs that the
-    developer intended to ship (but forgot, or that are optional) are flagged.
+    WHAT IS REPORTED (resolver verdicts):
+      * phantom-lead  - the name is not shipped beside the importer or in the
+                        application directory, is not a KnownDLL, is not supplied by
+                        a side-by-side manifest dependency and is not in the system
+                        directory, so the search runs on to the current folder and
+                        PATH. Title "Phantom DLL plantable".
+      * app-dir-lead  - the name exists in System32 / SysWOW64 on the scan host but
+                        is NOT a KnownDLL there. The application directory is searched
+                        before System32, so a copy planted there wins. Being present
+                        in System32 does not make such a name safe. Title "DLL
+                        search-order plantable". An import by explicit path into a
+                        writable directory is reported the same way.
 
-    CALIBRATION. A static "not present in the app tree" test alone over-reports,
-    because a name absent from the app tree may still resolve before the loader
-    ever consults the application directory. Three OS facts are applied to
-    suppress those false positives and to rank what remains:
+    WHAT IS NOT REPORTED:
+      * API set contract names (any name starting with api- or ext-).
+      * KnownDLLs of the SCAN HOST (live \KnownDlls, else the registry key, else a
+        static fallback list off Windows). This is the scan host's set, not
+        necessarily the target's; Evidence records set-source.
+      * Names an importer manifest supplies through a side-by-side dependency
+        (VC80 / VC90 CRT, MFC, ATL, OpenMP, comctl32 v6, gdiplus).
+      * Names shipped in the importer's own directory or in the application
+        directory (the scan root). The shipped copy is what loads; whether that
+        directory accepts new files is the install-dir and ACL checks' finding.
+        Shipped names elsewhere in the tree do not count.
+      * delay import of node.exe from a .node addon (the addon's delay-load hook
+        returns the host process module).
+      * Every import of a kernel-mode image (Subsystem 1 importing ntoskrnl.exe,
+        hal.dll or a .sys, without ntdll.dll) and every framework file.
 
-      * KnownDLLs      -- names mapped from the KnownDlls section are resolved
-                          before the application directory is searched, so they
-                          cannot be planted. Suppressed outright.
-      * System32       -- a name that resolves in System32/SysWOW64 on the live
-                          box is a Windows system DLL missing from the static
-                          allowlist above, not a phantom import. Suppressed.
-      * Root writable  -- a plant is only possible if some principal can write
-                          the directory the DLL would load from. HIGH when the
-                          install root is user-writable, MEDIUM when it is not
-                          (still reportable: a writable directory elsewhere on
-                          the search path, or a relative-path launch, revives it).
+    LIMIT. KnownDLL names stay unreported and side-by-side names stay unreported even
+    when the importer directory is writable. A writable application directory lets an
+    attacker drop a redirection manifest or an <exe>.local folder that overrides both,
+    but that directory is already its own finding (install-dir and ACL checks), and
+    once it holds the attacker can replace the application's own binaries.
 
-    The first two need a live Windows host. Off Windows (offline analysis of an
-    extracted package) neither is knowable, so both are skipped and severity
-    falls back to MEDIUM. Use -Verbose to see the suppression counts.
+    SEVERITY. HIGH when the directory the loader would take the plant from is writable
+    by a low-privileged principal (Everyone, Authenticated Users, Users, INTERACTIVE and
+    the other low-privileged SIDs Get-TcpkPlantGrants knows; the scanning account and the
+    owner are not counted). MEDIUM when it is not, because a writable directory later on
+    the search path or a launch from an attacker-controlled directory still reaches the
+    plant. MEDIUM, with "load-dir writable=not-evaluated", when writability could not be
+    read (off Windows, or the ACL read failed). Capped at LOW when the importer sets
+    DependentLoadFlags 0x800 (static imports resolved from System32 only); Evidence then
+    carries dependent-load-flags=0x800.
+
+    Off Windows the KnownDLL set is the static fallback, the System32 probe is skipped
+    (Evidence 'system-probe=skipped') and Confidence is Inferred. Use -Verbose to see
+    the counts of names the resolver did not report.
+
+    Test-TcpkPeImports asks the same question with the same resolver inputs and emits
+    pe-imports.phantom (Basis Inferred). Both findings share Subject
+    "<importer>|<dll>", Dimension 'dll-load-resolution' and ObsValue (the verdict), so
+    the redundancy pass keeps this check's Measured finding.
 
 .PARAMETER Path
     File or directory to scan.
@@ -61,200 +85,129 @@ function Test-TcpkPhantomDlls {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
 
-    $knownSystemDlls = @(
-        'advapi32.dll','bcrypt.dll','cfgmgr32.dll','crypt32.dll','comctl32.dll',
-        'comdlg32.dll','dbghelp.dll','dwmapi.dll','gdi32.dll','gdiplus.dll',
-        'imm32.dll','iphlpapi.dll','kernel32.dll','kernelbase.dll','mpr.dll',
-        'mscoree.dll','msi.dll','msvcrt.dll','ncrypt.dll','netapi32.dll',
-        'normaliz.dll','ntdll.dll','ole32.dll','oleaut32.dll','powrprof.dll',
-        'psapi.dll','rpcrt4.dll','secur32.dll','setupapi.dll','shell32.dll',
-        'shlwapi.dll','sspicli.dll','user32.dll','userenv.dll','uxtheme.dll',
-        'version.dll','winhttp.dll','wininet.dll','winmm.dll','winspool.drv',
-        'ws2_32.dll','wsock32.dll','wtsapi32.dll','dnsapi.dll','mswsock.dll',
-        'pdh.dll','wintrust.dll','cabinet.dll','cryptui.dll','dxgi.dll',
-        'd2d1.dll','d3d11.dll','d3d12.dll','dwrite.dll','shcore.dll',
-        'authz.dll','wevtapi.dll','propsys.dll','profapi.dll','ucrtbase.dll',
-        'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll',
-        'vcruntime140d.dll','ucrtbased.dll','msvcp140d.dll',
-        'api-ms-win-crt-runtime-l1-1-0.dll',
-        'api-ms-win-crt-heap-l1-1-0.dll',
-        'api-ms-win-crt-math-l1-1-0.dll',
-        'api-ms-win-crt-stdio-l1-1-0.dll',
-        'api-ms-win-crt-string-l1-1-0.dll',
-        'api-ms-win-crt-locale-l1-1-0.dll',
-        'api-ms-win-crt-convert-l1-1-0.dll',
-        'api-ms-win-crt-environment-l1-1-0.dll',
-        'api-ms-win-crt-filesystem-l1-1-0.dll',
-        'api-ms-win-crt-time-l1-1-0.dll',
-        'api-ms-win-crt-utility-l1-1-0.dll',
-        'api-ms-win-crt-multibyte-l1-1-0.dll',
-        'api-ms-win-crt-process-l1-1-0.dll',
-        'api-ms-win-crt-private-l1-1-0.dll',
-        'api-ms-win-core-synch-l1-2-0.dll'
-    )
-    $sysSet = [System.Collections.Generic.HashSet[string]]::new(
-        [System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($s in $knownSystemDlls) { [void]$sysSet.Add($s) }
+    Clear-TcpkDllResolveCache
 
     $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $item) { return }
     $root = if ($item.PSIsContainer) { $item.FullName } else { $item.DirectoryName }
 
-    $appFiles = [System.Collections.Generic.HashSet[string]]::new(
-        [System.StringComparer]::OrdinalIgnoreCase)
-    Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue |
-        ForEach-Object { [void]$appFiles.Add($_.Name) }
-
-    # --- live-OS calibration (see CALIBRATION in the help above) ---------------
-    $onWindows = ($env:OS -eq 'Windows_NT')
-
-    # KnownDLLs: value data is the DLL file name (advapi32 -> advapi32.dll). The
-    # DllDirectory/DllDirectory32 values are paths, not names, so skip them.
-    $knownDllSet = [System.Collections.Generic.HashSet[string]]::new(
-        [System.StringComparer]::OrdinalIgnoreCase)
-    if ($onWindows) {
-        try {
-            $kd = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs' -ErrorAction Stop
-            foreach ($n in $kd.GetValueNames()) {
-                if ($n -match '^DllDirectory') { continue }
-                $v = "$($kd.GetValue($n))".Trim()
-                if ($v) { [void]$knownDllSet.Add($v) }
-            }
-        } catch {
-            Write-Verbose "Test-TcpkPhantomDlls: KnownDLLs unreadable ($($_.Exception.Message)); skipping that suppression."
-        }
-    }
-
-    # Probe both system directories rather than picking one by PE bitness: the
-    # goal here is "is this a Windows system DLL name", and presence in either
-    # answers that. Results are cached because an app can import the same name
-    # from many binaries.
-    $sysDirs = @()
-    if ($onWindows -and $env:SystemRoot) {
-        foreach ($d in @('System32', 'SysWOW64')) {
-            $p = Join-Path $env:SystemRoot $d
-            if (Test-Path -LiteralPath $p -PathType Container) { $sysDirs += $p }
-        }
-    }
-    $sysProbe = @{}
-
-    # A plant needs a writable target directory. Same principal/rights model as
-    # Test-TcpkDllSideload so the two detectors rank consistently.
-    $userPrincipals = '(?i)\b(Everyone|Authenticated Users|Users|INTERACTIVE|BUILTIN\\Users)\b'
-    $writeRights    = 'Write|Modify|FullControl'
-    $dirWritable    = $false
-    if ($onWindows) {
-        try {
-            $acl = Get-Acl -LiteralPath $root -ErrorAction Stop
-            $bad = $acl.Access | Where-Object {
-                $_.IdentityReference.Value -match $userPrincipals -and
-                $_.FileSystemRights -match $writeRights -and
-                $_.AccessControlType -eq 'Allow'
-            }
-            $dirWritable = ($null -ne $bad -and @($bad).Count -gt 0)
-        } catch {}
-    }
-
-    $supKnown = 0
-    $supSystem = 0
-
-    $seen = [System.Collections.Generic.HashSet[string]]::new(
-        [System.StringComparer]::OrdinalIgnoreCase)
+    $notReported = @{}
+    $skippedImporters = 0
 
     foreach ($pe in Get-TcpkPeFiles -Path $Path) {
         if (Test-TcpkIsFrameworkFile $pe.Name) { continue }
         $info = Read-TcpkPe -Path $pe.FullName
         if (-not $info) { continue }
+        if (Test-TcpkIsKernelImage -Info $info) { $skippedImporters++; continue }
 
-        # Normal imports first, then delay-load imports. Both are hijack candidates,
-        # but a delay-load resolves at FIRST CALL from the process search path rather
-        # than at load time, so it gets its own RuleId and its own wording. Order
-        # matters: a name that is both a normal and a delay import is reported once,
-        # as the normal (load-time) case.
+        # Normal imports first, then delay-load imports. A delay-load resolves at FIRST CALL
+        # from the process search path rather than at load time, so it gets its own RuleId
+        # and its own wording. A stem seen in the normal table is not evaluated again as a
+        # delay import.
         $candidates = New-Object 'System.Collections.Generic.List[object]'
         foreach ($imp in @($info.Imports))      { $candidates.Add([pscustomobject]@{ Name = "$imp"; Delay = $false }) }
         foreach ($imp in @($info.DelayImports)) { $candidates.Add([pscustomobject]@{ Name = "$imp"; Delay = $true  }) }
 
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
         foreach ($cand in $candidates) {
-            $imp = $cand.Name
-            if ([string]::IsNullOrWhiteSpace($imp)) { continue }
-            $dll = $imp.Trim()
-            if ($sysSet.Contains($dll)) { continue }
-            if ($dll -match '^api-ms-win-|^ext-ms-') { continue }
-            if ($appFiles.Contains($dll)) { continue }
+            if ([string]::IsNullOrWhiteSpace($cand.Name)) { continue }
+            $kind = 'import'
+            if ($cand.Delay) { $kind = 'delay' }
 
-            # Mapped from the KnownDlls section before the application directory
-            # is ever searched, so this name cannot be planted.
-            if ($knownDllSet.Contains($dll)) { $supKnown++; continue }
+            $v = Resolve-TcpkDllPlantability -Name $cand.Name -LoadKind $kind -ImporterPath $pe.FullName `
+                -ImporterInfo $info -AppDir $root
+            if (-not $v.Stem) { continue }
+            if (-not $seen.Add($v.Stem)) { continue }
 
-            $key = "$($pe.Name)|$dll"
-            if (-not $seen.Add($key)) { continue }
-
-            # Resolves in a live system directory -> a Windows system DLL that is
-            # simply absent from $knownSystemDlls. Not a phantom import.
-            if ($sysDirs.Count) {
-                if (-not $sysProbe.ContainsKey($dll)) {
-                    $found = $false
-                    foreach ($d in $sysDirs) {
-                        if (Test-Path -LiteralPath (Join-Path $d $dll) -PathType Leaf) { $found = $true; break }
-                    }
-                    $sysProbe[$dll] = $found
-                }
-                if ($sysProbe[$dll]) { $supSystem++; continue }
+            if ($v.Verdict -ne 'phantom-lead' -and $v.Verdict -ne 'app-dir-lead') {
+                $notReported[$v.Reason] = 1 + [int]$notReported[$v.Reason]
+                continue
+            }
+            # A shipped copy is what the loader takes. Its replaceability is a property of the
+            # directory, which the install-dir and ACL checks report.
+            if ($v.Class -eq 'bundled-beside') {
+                $notReported[$v.Reason] = 1 + [int]$notReported[$v.Reason]
+                continue
             }
 
-            # Evidence must not assert a check that did not run: off Windows the
-            # system probe and the ACL read are both skipped, and saying "false"
-            # there would read as a negative result rather than an unknown.
-            $sysNote = if ($sysDirs.Count) { 'system-resolved=false' } else { 'system-probe=skipped' }
-            $aclNote = if ($onWindows) { "root writable=$dirWritable" } else { 'root writable=not-evaluated' }
+            $dll = $v.Stem
+            $w = $v.Writable
+            $evaluated = ($null -ne $w -and $w.Evaluated)
+            $writable  = ($evaluated -and $w.Writable)
 
-            $sev = if ($dirWritable) { 'HIGH' } else { 'MEDIUM' }
-            $writeNote = if ($dirWritable) {
-                'The install root is user-writable, so the plant is directly achievable by a standard user.'
-            } elseif ($onWindows) {
-                'The install root is NOT user-writable, so a standard user cannot plant here directly. It remains reportable: any writable directory earlier on the DLL search path, or launching the binary from an attacker-controlled directory, still resolves the import to attacker content.'
+            $sev = 'MEDIUM'
+            if ($writable) { $sev = 'HIGH' }
+            if ($v.DependentLoadSystem32) { $sev = 'LOW' }
+
+            $rootTok = 'not-evaluated'
+            if ($evaluated) { if ($writable) { $rootTok = 'true' } else { $rootTok = 'false' } }
+
+            $evParts = New-Object 'System.Collections.Generic.List[string]'
+            if ($cand.Delay) { $kindTxt = 'delay-load imports' } else { $kindTxt = 'imports' }
+            $evParts.Add("$kindTxt $dll")
+            $evParts.Add("verdict=$($v.Verdict)")
+            $evParts.Add("reason=$($v.Reason)")
+            if ($v.LoadDir) { $evParts.Add("load-dir=$($v.LoadDir)") }
+            $evParts.Add("load-dir writable=$rootTok")
+            if ($writable -and $w.By) { $evParts.Add("writable-by=$($w.By)") }
+            if ($v.Class -eq 'system32-name') {
+                $evParts.Add('system-resolved=true')
+            } elseif ($v.Class -eq 'phantom') {
+                if ("$($v.ReasonText)".Contains('system-probe=skipped')) { $evParts.Add('system-probe=skipped') } else { $evParts.Add('system-resolved=false') }
+            }
+            if ($v.SetSource) { $evParts.Add("set-source=$($v.SetSource)") }
+            if ($v.DependentLoadSystem32) { $evParts.Add('dependent-load-flags=0x800') }
+
+            $dirTxt = "$($v.LoadDir)"
+            if ($v.DependentLoadSystem32) {
+                $writeNote = 'The importer sets DependentLoadFlags 0x800 (static imports resolved from System32 only), so severity is capped at LOW: the lead holds only where that flag is not applied to this load.'
+            } elseif ($writable) {
+                $writeNote = "The load directory $dirTxt is writable by $($w.By), so a standard user can plant the DLL there directly."
+            } elseif ($evaluated) {
+                $writeNote = "The load directory $dirTxt is not writable by Everyone / Authenticated Users / Users / INTERACTIVE, so a standard user cannot plant there directly. It remains reportable: a writable directory later on the search path, or launching a copy of the binary from an attacker-controlled directory, still resolves the import to attacker content."
             } else {
-                'Install-root writability was not evaluated (calibration needs a live Windows host), so severity is held at MEDIUM.'
+                $writeNote = 'Load-directory writability was not evaluated (it needs a live Windows host and a readable ACL), so severity is held at MEDIUM.'
             }
+
+            if ($v.Verdict -eq 'phantom-lead') { $titleLead = 'Phantom DLL plantable' } else { $titleLead = 'DLL search-order plantable' }
+            $conf = "$($v.Confidence)"
+            if (-not $conf) { $conf = 'Inferred' }
 
             if ($cand.Delay) {
                 $ruleId  = 'dllsearch.delayload-phantom'
-                $kindTxt = 'delay-load imports'
-                $kindDsc = ('This PE DELAY-loads a DLL that does not exist anywhere in the ' +
-                    'application directory tree, is not a known Windows system DLL, is not ' +
-                    'a KnownDLL, and does not resolve in System32/SysWOW64. A delay-load is ' +
-                    'resolved at the FIRST CALL into the DLL, not at process start, so the ' +
-                    'search runs against the process state at that moment. That is a wider ' +
-                    'hijack window than a normal import: the working directory may have ' +
-                    'changed, and the resolution happens long after any start-up integrity ' +
-                    'check has completed. ')
+                $kindDsc = ('This PE DELAY-loads the DLL. A delay-load is resolved at the FIRST ' +
+                    'CALL into the DLL, not at process start, so the search runs against the ' +
+                    'process state at that moment. That is a wider hijack window than a normal ' +
+                    'import: the working directory may have changed, and the resolution happens ' +
+                    'long after any start-up integrity check has completed. ')
                 $fixTxt  = 'Ship the DLL with the application. Where the delay-load is intentional, pin resolution with a delay-load helper hook that loads by full path, or call SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) at start-up so the late resolution cannot reach a writable directory.'
             } else {
                 $ruleId  = 'dllsearch.phantom-dll'
-                $kindTxt = 'imports'
-                $kindDsc = ('This PE imports a DLL that does not exist anywhere in the ' +
-                    'application directory tree, is not a known Windows system DLL, is not ' +
-                    'a KnownDLL, and does not resolve in System32/SysWOW64. ')
-                $fixTxt  = 'Ship the DLL with the application, use a full path in LoadLibrary, or call SetDefaultDllDirectories/AddDllDirectory to restrict the search path.'
+                $kindDsc = 'This PE imports the DLL in its normal import table, resolved at process load. '
+                $fixTxt  = 'Ship the DLL with the application, use a full path in LoadLibrary, link with /DEPENDENTLOADFLAG:0x800 for a System32 dependency, or call SetDefaultDllDirectories/AddDllDirectory to restrict the search path.'
             }
 
             New-TcpkFinding -Module 'static' -RuleId $ruleId `
-                -Severity $sev -Confidence 'Confirmed' `
-                -Title "Phantom DLL plantable: $dll ($kindTxt, in $($pe.Name))" `
+                -Severity $sev -Confidence $conf `
+                -Title "${titleLead}: $dll ($kindTxt, in $($pe.Name))" `
                 -File $pe.FullName `
-                -Evidence "$kindTxt $dll; not found in $root; $aclNote; $sysNote" `
+                -Evidence ($evParts.ToArray() -join '; ') `
                 -Cwe @('CWE-427','CWE-426') `
-                -Description ($kindDsc +
+                -Description ($kindDsc + 'Resolver: ' + $v.ReasonText + '. ' +
                     'An attacker who can write to a directory the loader searches for this ' +
                     'name can plant a malicious DLL and execute code under the application ' +
                     'identity. ' + $writeNote) `
-                -Fix $fixTxt
+                -Fix $fixTxt `
+                -AttributionBasis 'established-code' `
+                -Subject "$($pe.FullName)|$dll" -Dimension 'dll-load-resolution' `
+                -ObsValue $v.Verdict -Basis 'Measured'
         }
     }
 
-    if ($supKnown -or $supSystem) {
-        Write-Verbose ("Test-TcpkPhantomDlls: calibration suppressed $supKnown KnownDLL import(s) " +
-            "and $supSystem import(s) that resolve in System32/SysWOW64.")
+    if ($notReported.Count -or $skippedImporters) {
+        $parts = @($notReported.Keys | Sort-Object | ForEach-Object { "$_=$($notReported[$_])" })
+        Write-Verbose ("Test-TcpkPhantomDlls: not reported by resolver reason: $($parts -join ', '); " +
+            "kernel-mode importers skipped: $skippedImporters.")
     }
 }
