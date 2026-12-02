@@ -398,6 +398,7 @@ function Invoke-TcpkAudit {
     Clear-TcpkRunLog
     Clear-TcpkTextCache
     Clear-TcpkCecilCache
+    Clear-TcpkDllResolveCache
     Clear-TcpkCoverage
     $script:TcpkCecilBannerShown = $false   # one-time "IL engine unavailable" banner, per audit
     $script:TcpkAutoProcess = $null
@@ -973,6 +974,19 @@ function Invoke-TcpkAudit {
         }
     }
 
+    # --- -IncludeThirdParty: IL proof inside package code is a lead, not a finding ---
+    # Runs after the IL verify and LLM passes so neither can promote it back.
+    if ($script:TcpkIncludeThirdParty) {
+        $leads = @($all.ToArray() | ConvertTo-TcpkThirdPartyLead)
+        $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
+        foreach ($f in $leads) { $all.Add($f) }
+        $pkgLeads = @($all | Where-Object { @($_.AdjustmentLog) -match '^3P: ' }).Count
+        if ($pkgLeads -gt 0) {
+            Write-Information -MessageData "  third-party: $pkgLeads IL-proven finding(s) in package code counted as leads (application reachability not proven)" -InformationAction Continue
+            Write-TcpkLog -Level INFO -Component 'third-party' -Message "$pkgLeads IL-proven finding(s) in package code -> Inferred" | Out-Null
+        }
+    }
+
     # Snapshot the FULL (un-aggregated) findings BEFORE collapsing. The recon profile,
     # attack-surface map and exploit plan are per-occurrence inventories -- they must
     # see every endpoint/port/host individually, not the aggregated "(N affected)" view.
@@ -1347,6 +1361,7 @@ function Invoke-TcpkAudit {
     }
 
     Clear-TcpkCecilCache   # release the cached IL assemblies (file handles) now the audit is done
+    Clear-TcpkDllResolveCache   # drop the per-audit ACL and manifest caches from the shared resolver
     $script:TcpkIncludeThirdParty = $false   # the switch is per audit; standalone cmdlets run without it
 
     Write-Information -MessageData ("Assurance: $($asr.ProvenCount) proven finding(s) to act on, $($asr.LeadCount) lead(s) to triage (run -EnableLlm to AI-verify the leads).") -InformationAction Continue

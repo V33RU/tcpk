@@ -86,18 +86,29 @@ Describe 'PE delay-import parsing' -Skip:(-not $script:isWin) {
 }
 
 Describe 'PhantomDlls calibration' -Skip:(-not $script:isWin) {
-    # Regression guard for the false-positive class the static 76-name allowlist
-    # could not cover: a system binary imports plenty of DLLs that are NOT on the
-    # allowlist, and before calibration every one of them was reported HIGH.
-    # All of them resolve in System32, so the correct result is zero findings.
-    It 'suppresses imports that resolve in System32 rather than reporting them HIGH' {
+    # A system binary imports many DLLs. KnownDLLs and API set names must never be
+    # reported. A name present in System32 that is NOT a KnownDLL is not safe: the
+    # application directory is searched before System32, so it is reported as an
+    # application-directory lead (verdict app-dir-lead), never as a phantom, and never
+    # HIGH unless the load directory is writable by a low-privileged principal. The
+    # earlier version of this test expected zero findings, which encoded the old rule
+    # that every System32 name is safe.
+    It 'reports a System32 name only as a non-KnownDLL application-directory lead' {
         $dir = Join-Path $env:TEMP "tcpk-phantom-cal-$PID"
         New-Item $dir -ItemType Directory -Force | Out-Null
         try {
             Copy-Item "$env:SystemRoot\System32\advapi32.dll" "$dir\testapp.exe" -Force
             $r = @(Test-TcpkPhantomDlls -Path $dir | Where-Object {
                 $_.RuleId -in @('dllsearch.phantom-dll', 'dllsearch.delayload-phantom') })
-            $r.Count | Should -Be 0
+            $known = @(InModuleScope TCPK { @((Get-TcpkKnownDllSet -Bitness '64').Set) })
+            foreach ($f in $r) {
+                $stem = ("$($f.Subject)" -split '\|')[-1]
+                $known -contains $stem | Should -BeFalse -Because "$stem is a KnownDLL on this host"
+                $stem | Should -Not -Match '^(api|ext)-'
+                $f.ObsValue | Should -BeIn @('phantom-lead', 'app-dir-lead')
+                if ($f.Evidence -match 'system-resolved=true') { $f.ObsValue | Should -Be 'app-dir-lead' }
+                if ($f.Severity -eq 'HIGH') { $f.Evidence | Should -Match 'load-dir writable=true' }
+            }
         } finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
@@ -107,8 +118,10 @@ Describe 'PhantomDlls calibration' -Skip:(-not $script:isWin) {
         try {
             Copy-Item "$env:SystemRoot\System32\kernel32.dll" "$dir\testapp.exe" -Force
             foreach ($f in @(Test-TcpkPhantomDlls -Path $dir)) {
-                $f.Evidence | Should -Match 'root writable='
-                $f.Severity | Should -BeIn @('HIGH', 'MEDIUM')
+                $f.Evidence | Should -Match 'load-dir writable='
+                # LOW only through the DependentLoadFlags 0x800 cap, which records the flag.
+                $f.Severity | Should -BeIn @('HIGH', 'MEDIUM', 'LOW')
+                if ($f.Severity -eq 'LOW') { $f.Evidence | Should -Match 'dependent-load-flags=0x800' }
             }
         } finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }

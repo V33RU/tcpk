@@ -61,6 +61,7 @@ function Confirm-TcpkAuthFlags {
 
         foreach ($f in $all) {
             if ("$($f.RuleId)" -ne 'authflags.client-side-gate') { $f; continue }
+            if (Test-TcpkThirdPartyLead $f) { $f; continue }   # IL already read and discounted (package code)
             $dll = "$($f.File)"
             if (-not $dll -or -not (Test-Path -LiteralPath $dll)) { $f; continue }
 

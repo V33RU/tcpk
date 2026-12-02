@@ -1,0 +1,4 @@
+{
+  "ollama.remote.title": "Connect to Ollama",
+  "ollama.remote.step2.code": "OLLAMA_HOST=0.0.0.0"
+}

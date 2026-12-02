@@ -74,9 +74,13 @@ function Get-TcpkVerifyHint {
                 -Ok "ASLR, DEP, CFG and HighEntropyVA all show YES." `
                 -Tool "PowerShell (alternative: dumpbin /headers)"
         }
-        '^pe-imports\.' {
+        '^pe-imports\.|^dllsearch\.(phantom-dll|delayload-phantom)' {
+            # Both the normal-import and delay-import phantom rules (dllsearch.phantom-dll /
+            # dllsearch.delayload-phantom) land here so the same dumpbin step re-validates a
+            # phantom import whichever check found it. dumpbin /imports lists both the normal
+            # and the delay-load import sections.
             Format-TcpkVerifyHint `
-                -What "Lists the DLLs this binary imports, to spot any that could be planted from a writable folder." `
+                -What "Lists the DLLs this binary imports (normal and delay-load), to spot any that could be planted from a writable folder." `
                 -Run "dumpbin /imports '$f'" `
                 -Vulnerable "a listed DLL can resolve from a user-writable directory (DLL planting / search-order hijack)." `
                 -Ok "every imported DLL binds from System32 or the application directory." `

@@ -66,6 +66,8 @@ function ConvertTo-TcpkFindingObject {
         if ($o.File)     { $f.File     = "$($o.File)" }
         if ($o.Evidence) { $f.Evidence = "$($o.Evidence)" }
         if ($o.PSObject.Properties['Origin'] -and $o.Origin) { $f.Origin = "$($o.Origin)" }
+        # Kept so a reloaded third-party lead ('3P:' entry) is still held by the promoters.
+        if ($o.PSObject.Properties['AdjustmentLog'] -and $o.AdjustmentLog) { $f.AdjustmentLog = [string[]]@($o.AdjustmentLog) }
         if ($o.Cwe)      { $f.Cwe      = @($o.Cwe) }
         $out.Add($f)
     }
@@ -151,6 +153,52 @@ function New-TcpkFinding {
     }
     $f.Timestamp   = (Get-Date).ToUniversalTime().ToString('o')
     return $f
+}
+
+# Rules that report a plain 'Confirmed' from a proof read out of the code (IL or decompiled
+# text): the accept-all TLS callback, a literal IV equal to the key, and the call sites
+# Confirm-TcpkCallsites / Confirm-TcpkDeserialization find. In package code they have the same
+# gap as 'Confirmed (IL)'. deser.idunno-anticsrf-* is left out: its 'Confirmed' is a match on
+# the published hashes of the vulnerable build, an advisory identity like a CVE match.
+$script:TcpkCodeProofConfirmedRx = '^(tls-bypass\.|callsites\.|crypto\.iv-equals-key$|deser\.(?!idunno-anticsrf-))'
+
+# In an -IncludeThirdParty run the code checks also read package code. There a proof read from
+# the code ('Confirmed (IL)', or 'Confirmed' for the rules above) shows the package contains
+# the construct, not that the application ever runs it with data that matters, so the finding
+# is a lead: Confidence becomes Inferred (the CVSS gate leaves it unscored and the proven
+# totals leave it out), the description says what the code showed, and AdjustmentLog records
+# the change with a '3P:' entry. Invoke-TcpkAudit runs this after the IL verify and LLM passes.
+# The '3P:' entry is what keeps the lead a lead after the audit, when the switch is off again:
+# every static promoter (Confirm-TcpkCallsiteUsage, Confirm-TcpkCallsites,
+# Confirm-TcpkDeserialization, Confirm-TcpkTlsBypass, Confirm-TcpkAuthFlags,
+# Invoke-TcpkLlmCodeJudgment) returns such a finding unchanged (Test-TcpkThirdPartyLead), so
+# piping audit output to Invoke-TcpkTriageAgent holds it. Runs without the switch, and the
+# vendor's own files (no Origin), pass through untouched.
+function ConvertTo-TcpkThirdPartyLead {
+    [CmdletBinding()]
+    param([Parameter(ValueFromPipeline)][AllowNull()]$Finding)
+    process {
+        if ($null -eq $Finding) { return }
+        $conf = "$($Finding.Confidence)"
+        $codeProof = ($conf -eq 'Confirmed (IL)') -or ($conf -eq 'Confirmed' -and "$($Finding.RuleId)" -match $script:TcpkCodeProofConfirmedRx)
+        if ($script:TcpkIncludeThirdParty -and "$($Finding.Origin)" -and $codeProof) {
+            $Finding.Confidence = 'Inferred'
+            $note = "[TCPK third-party: IL analysis shows this construct in the package's code. It is counted as a lead, not a proven finding, until a path from the application's own code to it is shown.]"
+            if (-not "$($Finding.Description)".Contains($note)) { $Finding.Description = ("$($Finding.Description) $note").Trim() }
+            $Finding.AdjustmentLog = @($Finding.AdjustmentLog) + @("3P: $conf->Inferred; code in third-party package $($Finding.Origin), application reachability not proven")
+        }
+        $Finding
+    }
+}
+
+# True when ConvertTo-TcpkThirdPartyLead demoted this finding. The static promoters return such
+# a finding unchanged: the IL they would read is the IL that was already discounted.
+function Test-TcpkThirdPartyLead {
+    param([AllowNull()]$Finding)
+    if ($null -eq $Finding) { return $false }
+    $log = $null
+    try { $log = $Finding.AdjustmentLog } catch { return $false }
+    return (@(@($log) -match '^3P: ').Count -gt 0)
 }
 
 function Get-TcpkSeverityRank {

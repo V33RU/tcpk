@@ -36,6 +36,7 @@ function Confirm-TcpkCallsites {
                 $f
                 continue
             }
+            if (Test-TcpkThirdPartyLead $f) { $f; continue }   # IL already read and discounted (package code)
 
             # Evidence is the comma-joined list of matched API fragments.
             $fragments = @()

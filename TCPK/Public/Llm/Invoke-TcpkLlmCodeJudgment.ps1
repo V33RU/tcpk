@@ -107,6 +107,9 @@ Reply with ONLY this JSON (no prose, no code fences):
             # deser.idunno-anticsrf-* leads are leads because of web.config registration or an
             # unreadable image, which the method IL the model sees cannot settle.
             if ($f.RuleId -like 'deser.idunno-anticsrf-*') { $f; continue }
+            # A third-party lead is a lead because the application's path to the package code is
+            # unproven, which the method IL the model sees cannot settle either.
+            if (Test-TcpkThirdPartyLead $f) { $f; continue }
             if ("$($f.Confidence)" -notin $leadConf) { $f; continue }
             if (-not $f.File -or -not (Test-Path -LiteralPath $f.File)) { $f; continue }
             if ($f.File -notmatch '\.(dll|exe)$') { $f; continue }

@@ -2109,7 +2109,15 @@ function Get-TcpkPInvokeImportVerdicts {
 .OUTPUTS
     One summary object { Kind='summary'; File; HardenedSearch=[bool] } (HardenedSearch is true when
     the assembly imports SetDefaultDllDirectories), followed by one { Kind='import'; File; Type;
-    Method; Module (lowercased imported dll); EntryPoint } per P/Invoke method.
+    Method; Module (lowercased imported dll); EntryPoint; SearchPaths; AsmDir; Managed=$true } per
+    P/Invoke method.
+
+    SearchPaths is the effective DefaultDllImportSearchPaths value as an [int]: the attribute on the
+    method when it has one, otherwise the attribute on the assembly, otherwise $null (never a
+    sentinel such as -1, so the caller tests presence with $null -ne). This is the documented
+    precedence: the attribute on the individual platform invoke wins over the assembly one.
+    AsmDir is the directory of the assembly, which the runtime probes by full path before the OS
+    search when the AssemblyDirectory bit is set or no attribute is present.
 #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$DllPath)
@@ -2118,9 +2126,35 @@ function Get-TcpkPInvokeImportVerdicts {
     $asm = $null
     try { $asm = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($DllPath) } catch { return @() }
     $fileName = Split-Path -Leaf $DllPath
+    $asmDir   = ''
+    try { $asmDir = [System.IO.Path]::GetDirectoryName($DllPath) } catch { $asmDir = '' }
     $imports  = New-Object 'System.Collections.Generic.List[object]'
     $hardened = $false
+
+    # DefaultDllImportSearchPathsAttribute value from a Cecil CustomAttributes collection, or
+    # $null. Read here, while $asm is open: the collection is lazily loaded from the image and is
+    # not readable after Dispose. The enum argument comes back as its boxed Int32 value.
+    $readSearchPaths = {
+        param($attrs)
+        if ($null -eq $attrs) { return $null }
+        foreach ($ca in $attrs) {
+            $tn = ''
+            try { $tn = "$($ca.AttributeType.FullName)" } catch { continue }
+            if ($tn -ne 'System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute') { continue }
+            try {
+                if ($ca.ConstructorArguments.Count -lt 1) { return $null }
+                $v = $ca.ConstructorArguments[0].Value
+                if ($null -ne $v -and $v.GetType().FullName -eq 'Mono.Cecil.CustomAttributeArgument') { $v = $v.Value }
+                if ($null -eq $v) { return $null }
+                return [int]$v
+            } catch { return $null }
+        }
+        return $null
+    }
+
     try {
+        $asmSearch = $null
+        try { $asmSearch = & $readSearchPaths $asm.CustomAttributes } catch { $asmSearch = $null }
         foreach ($t in $asm.MainModule.GetTypes()) {
             foreach ($m in $t.Methods) {
                 if (-not $m.IsPInvokeImpl) { continue }
@@ -2129,9 +2163,13 @@ function Get-TcpkPInvokeImportVerdicts {
                 $mod   = "$($pi.Module.Name)"
                 $entry = "$($pi.EntryPoint)"; if (-not $entry) { $entry = "$($m.Name)" }
                 if ($entry -match '^SetDefaultDllDirectories') { $hardened = $true }
+                $sp = $null
+                try { if ($m.HasCustomAttributes) { $sp = & $readSearchPaths $m.CustomAttributes } } catch { $sp = $null }
+                if ($null -eq $sp) { $sp = $asmSearch }
                 $imports.Add([pscustomobject]@{
                     Kind = 'import'; File = $fileName; Type = $t.FullName; Method = "$($m.Name)"
                     Module = $mod.ToLowerInvariant(); EntryPoint = $entry
+                    SearchPaths = $sp; AsmDir = $asmDir; Managed = $true
                 })
             }
         }

@@ -64,7 +64,10 @@ function Resolve-TcpkFindings {
             # application root, registration level and pipeline section) that no title carries,
             # so each such finding (one per DLL or config file) is kept on its own.
             # Origin keeps a third-party package's occurrence from merging with the vendor's own.
-            $groups = $list | Group-Object { "$($_.RuleId)|$($_.Severity)|$($_.Confidence)|$($_.Origin)" + $(if ("$($_.RuleId)" -like 'deser.idunno-anticsrf-*') { "|$($_.File)" } else { '' }) }
+            # A demoted third-party lead ('3P:' log entry) stays apart from a plain lead of the same
+            # rule: the clone carries one member's log and description, and losing the 3P entry
+            # would also let the promoters re-read the IL that was discounted.
+            $groups = $list | Group-Object { "$($_.RuleId)|$($_.Severity)|$($_.Confidence)|$($_.Origin)" + $(if ("$($_.RuleId)" -like 'deser.idunno-anticsrf-*') { "|$($_.File)" } else { '' }) + $(if (Test-TcpkThirdPartyLead $_) { '|3P' } else { '' }) }
             foreach ($g in $groups) {
                 $members = @($g.Group)
                 if ($members.Count -eq 1) { $members[0]; continue }
@@ -83,10 +86,13 @@ function Resolve-TcpkFindings {
                 # enough. But for secrets / entropy findings the matched VALUE (the hardcoded
                 # key / password / token) IS the finding, so preserve the distinct value(s) --
                 # otherwise aggregating the same secret across e.g. app.exe.config +
-                # app.vshost.exe.config would hide it behind a file list. deser.idunno-anticsrf-*
-                # keeps the hash, IL and registration proof of each site the same way.
+                # app.vshost.exe.config would hide it behind a file list. The DLL-planting
+                # families (pinvoke / interop / pe-imports / dllsearch) are kept the same way:
+                # their Evidence names the imported module and the resolver verdict, which a
+                # file list alone would drop. deser.idunno-anticsrf-* keeps the hash, IL and
+                # registration proof of each site the same way.
                 $aggEvidence = "$n affected: $shown"
-                if ($rep.RuleId -match '^(secrets|entropy|authenticode|truststore|strongname|aiserver|mcp)\.|^deser\.idunno-anticsrf-') {
+                if ($rep.RuleId -match '^(secrets|entropy|authenticode|truststore|strongname|aiserver|mcp|pinvoke|interop|pe-imports|dllsearch)\.|^deser\.idunno-anticsrf-') {
                     $vals = @($members | ForEach-Object { "$($_.Evidence)" } | Where-Object { $_ } | Select-Object -Unique)
                     if ($vals.Count) {
                         $vShown = ($vals | Select-Object -First 5) -join ' | '

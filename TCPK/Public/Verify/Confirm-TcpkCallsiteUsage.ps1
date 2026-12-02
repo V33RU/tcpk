@@ -67,6 +67,14 @@ function Confirm-TcpkCallsiteUsage {
 
     end {
         foreach ($f in $all) {
+            # A third-party lead (ConvertTo-TcpkThirdPartyLead) already had this IL read and
+            # discounted: re-reading it would only promote it back.
+            if (Test-TcpkThirdPartyLead $f) { $f; continue }
+            # Package code in an -IncludeThirdParty run. A caller parameter there is the package's
+            # public API, so a taint proof says nothing about the application's input: the
+            # Confidence is set as usual (the audit then demotes it to a lead) but Severity is not
+            # raised on that proof, and the note does not call the path injectable.
+            $pkg = [bool]($script:TcpkIncludeThirdParty -and "$($f.Origin)")
             $rid = "$($f.RuleId)"
             $isCall  = $rid -like 'callsites.*'
             $isDeser = $rid -like 'deser.*'
@@ -87,7 +95,7 @@ function Confirm-TcpkCallsiteUsage {
                     if ($tnh.Count) {
                         $worst = $tnh | Sort-Object { $rank["$($_.Severity)"] } -Descending | Select-Object -First 1
                         $f.Confidence = 'Confirmed (IL)'
-                        if ($rank["$($f.Severity)"] -lt $rank["$($worst.Severity)"]) { $f.Severity = $worst.Severity }
+                        if (-not $pkg -and $rank["$($f.Severity)"] -lt $rank["$($worst.Severity)"]) { $f.Severity = $worst.Severity }
                         $f.Description = "$($f.Description) [TCPK IL: $($worst.Reason) In $leaf at $($worst.Type)::$($worst.Method) ($($worst.Token)). If attacker-controlled JSON reaches a JsonConvert.DeserializeObject / JsonSerializer.Deserialize call using these settings, the ""`$type"" property instantiates arbitrary types -- remote code execution. IL proof: $($worst.Il)]"
                     }
                     $f; continue
@@ -183,11 +191,12 @@ function Confirm-TcpkCallsiteUsage {
                 # CRITICAL is deliberately NOT claimed here -- it stays reserved for a measured
                 # impact fact (Resolve-TcpkImpact's policy), which an IL taint signal is not.
                 $promoNote = ''
-                if ($rank["$($f.Severity)"] -lt $rank['HIGH']) {
+                if (-not $pkg -and $rank["$($f.Severity)"] -lt $rank['HIGH']) {
                     $promoNote = " Severity raised $($f.Severity)->HIGH on this proof."
                     $f.Severity = 'HIGH'
                 }
-                $f.Description = "$($f.Description) [TCPK IL: reachable call where external input reaches the sink ($total call site(s)) -- the method reads an external source (file/registry/network/IPC/HTTP request) or a caller parameter flows into the argument. No neutralizer was proven between source and sink. Treat as a real injectable path and review.$promoNote]"
+                $verdictNote = if ($pkg) { "This is third-party package code: whether the application passes external input to it was not checked." } else { "Treat as a real injectable path and review." }
+                $f.Description = "$($f.Description) [TCPK IL: reachable call where external input reaches the sink ($total call site(s)) -- the method reads an external source (file/registry/network/IPC/HTTP request) or a caller parameter flows into the argument. No neutralizer was proven between source and sink. $verdictNote$promoNote]"
             }
             elseif ($spec.Inj -and -not $anyDyn -and $anyConst) {
                 $r = if ($rank.ContainsKey("$($f.Severity)")) { [Math]::Max(0, $rank["$($f.Severity)"] - 1) } else { 1 }

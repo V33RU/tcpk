@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "db": {
+      "command": "node",
+      "args": [
+        "C:\\Program Files\\Acme\\db-server.js",
+        "postgresql://svc:Winter2024Rain@db01.corp.example:5432/app"
+      ],
+      "env": {
+        "POSTGRES_PASSWORD": "Winter2024Rain"
+      }
+    }
+  }
+}

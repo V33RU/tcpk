@@ -93,6 +93,7 @@ function Confirm-TcpkTlsBypass {
                 $f
                 continue
             }
+            if (Test-TcpkThirdPartyLead $f) { $f; continue }   # IL already read and discounted (package code)
 
             $methods = Get-TcpkCertCallbackIl -DllPath $f.File
             if (-not $methods) {

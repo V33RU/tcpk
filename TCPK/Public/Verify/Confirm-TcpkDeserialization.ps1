@@ -69,6 +69,7 @@ function Confirm-TcpkDeserialization {
                 $f
                 continue
             }
+            if (Test-TcpkThirdPartyLead $f) { $f; continue }   # IL already read and discounted (package code)
 
             # token after 'deser.' is the formatter type fragment, e.g. 'binaryformatter'
             $token = $f.RuleId -replace '^deser\.', ''

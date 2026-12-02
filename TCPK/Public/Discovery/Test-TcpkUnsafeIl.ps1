@@ -32,7 +32,9 @@ function Test-TcpkUnsafeIl {
     CLR HEADER FLAGS (COMIMAGE_FLAGS, PE data directory 14)
       ILONLY cleared   Mixed-mode assembly: native machine code ships alongside
                        the IL. The native half is outside every managed
-                       memory-safety guarantee.
+                       memory-safety guarantee. Not reported when IL_LIBRARY is
+                       set: that is a ReadyToRun image, whose native code is
+                       precompiled from the assembly's own IL.
       32BITREQUIRED    The image refuses to load 64-bit, which caps ASLR entropy
                        at the 32-bit address space.
 
@@ -83,10 +85,14 @@ function Test-TcpkUnsafeIl {
         try { $attr = [int]$mod.Attributes } catch { $attr = 0 }
         $ilOnly = (($attr -band [int][Mono.Cecil.ModuleAttributes]::ILOnly) -ne 0)
         $req32  = (($attr -band [int][Mono.Cecil.ModuleAttributes]::Required32Bit) -ne 0)
+        # crossgen (ReadyToRun) also clears ILONLY, but sets IL_LIBRARY. Its native code
+        # is compiled from this assembly's own IL, so it is not C++/CLI mixed mode. Seen
+        # on SDK images: flags 0xC with an 'RTR' ManagedNativeHeader.
+        $readyToRun = (($attr -band [int][Mono.Cecil.ModuleAttributes]::ILLibrary) -ne 0)
         $archName = ''
         try { $archName = "$($mod.Architecture)" } catch { }
 
-        if (-not $ilOnly) {
+        if (-not $ilOnly -and -not $readyToRun) {
             New-TcpkFinding -Module 'static' -RuleId 'pe.corflags-mixed-mode' `
                 -Severity 'LOW' -Confidence 'Confirmed (IL)' `
                 -Title "$($pe.Name) is a mixed-mode assembly (ILONLY cleared)" `

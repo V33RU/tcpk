@@ -1,5 +1,6 @@
 # Pure-PowerShell PE reader.
-# Returns: Path, IsPE32Plus, Machine, DllCharacteristics, Imports[], DelayImports[].
+# Returns: Path, IsPE32Plus, Machine, Subsystem, DllCharacteristics, DependentLoadFlags,
+# SizeOfCode, Imports[], DelayImports[], SectionNames[], Exports[], SafeSeh, StackCookie.
 # Returns $null on any parse error (graceful - caller must check).
 # CONTRACT: Imports[] and DelayImports[] are arrays of lower-case DLL NAME STRINGS
 # ('kernel32.dll'). Read the element itself: there is no .DllName or .Module property.
@@ -48,6 +49,11 @@ function Read-TcpkPe {
         $fs.Position = $peOff + 24 + 4
         $sizeOfCode = $br.ReadUInt32()
 
+        # Subsystem (optional header +68 for PE32 and PE32+). 1 = native: device drivers and
+        # native user-mode processes. The DLL resolver tells those two apart by the import set.
+        $fs.Position = $peOff + 24 + 68
+        $subsystem = [int]$br.ReadUInt16()
+
         # DllCharacteristics offset relative to optional header start (PE32: +70, PE32+: +70 too)
         $fs.Position = $peOff + 24 + 70
         $dllChar = $br.ReadUInt16()
@@ -56,8 +62,8 @@ function Read-TcpkPe {
         $ddRva = if ($isPE32Plus) { $peOff + 24 + 112 } else { $peOff + 24 + 96 }
         if (($ddRva + 16) -gt $fs.Length) {
             return [pscustomobject]@{
-                Path=$Path; IsPE32Plus=$isPE32Plus; Machine=$machine
-                DllCharacteristics=$dllChar; SizeOfCode=$sizeOfCode; Imports=@()
+                Path=$Path; IsPE32Plus=$isPE32Plus; Machine=$machine; Subsystem=$subsystem
+                DllCharacteristics=$dllChar; DependentLoadFlags=0; SizeOfCode=$sizeOfCode; Imports=@()
                 DelayImports=@()
                 SectionNames=@(); Exports=@(); SafeSeh='N/A'; StackCookie='N/A'
             }
@@ -242,11 +248,24 @@ function Read-TcpkPe {
         # (PE32+). Trust it only when the load-config Size field actually covers the
         # field, so a short/old load config does not yield a false positive from
         # adjacent bytes. Same method winchecksec / PESecurity use.
+        #
+        # DependentLoadFlags (load config +0x36 PE32 / +0x4E PE32+, a WORD) is the linker's
+        # /DEPENDENTLOADFLAG value: the LOAD_LIBRARY_SEARCH_* flags the loader applies when it
+        # resolves this image's static imports. Read under the same Size guard as the cookie,
+        # 0 when the load config is absent or too short to hold it.
         $stackCookie = 'No'
+        $dependentLoadFlags = 0
         if ($loadCfgRva -ne 0) {
             $lcOff2 = _RvaToFile $loadCfgRva $secs
             if ($lcOff2 -ge 0 -and ($lcOff2 + 4) -le $fs.Length) {
                 $fs.Position = $lcOff2; $lcSize = $br.ReadUInt32()
+                $dlfOff = 0x36
+                if ($isPE32Plus) { $dlfOff = 0x4E }
+                $dlfNeed = $dlfOff + 2
+                if ($lcSize -ge $dlfNeed -and ($lcOff2 + $dlfNeed) -le $fs.Length) {
+                    $fs.Position = $lcOff2 + $dlfOff
+                    $dependentLoadFlags = [int]$br.ReadUInt16()
+                }
                 if ($isPE32Plus) {
                     $ckOff = 0x58; $need = $ckOff + 8
                     if ($lcSize -ge $need -and ($lcOff2 + $need) -le $fs.Length) {
@@ -267,7 +286,9 @@ function Read-TcpkPe {
             Path               = $Path
             IsPE32Plus         = $isPE32Plus
             Machine            = $machine
+            Subsystem          = $subsystem
             DllCharacteristics = $dllChar
+            DependentLoadFlags = $dependentLoadFlags
             SizeOfCode         = $sizeOfCode
             Imports            = $imports.ToArray()
             DelayImports       = $delayImports.ToArray()
@@ -522,6 +543,229 @@ function Get-TcpkPeFunctionImports {
         if ($br) { try { $br.Dispose() } catch { } }
         if ($fs) { try { $fs.Dispose() } catch { } }
     }
+}
+
+# Embedded application manifest (RT_MANIFEST, resource type 24) of a PE image.
+#
+# Returns [pscustomobject]@{ Text; ResourceId; Language; Size } or $null when the image has no
+# resource directory, no RT_MANIFEST entry, no entry with the requested id, or anything in the
+# path to it is malformed. Never throws.
+#
+# -ResourceId 0 (default) returns the entry with the lowest numeric id. The id matters: a process
+# image takes its activation context from id 1 and a DLL's static imports use id 2, so the
+# caller asks for the one that applies to the importer it is looking at.
+#
+# The resource tree is three fixed levels (type, name, language). It is walked level by level
+# with no recursion, every directory read is capped at $maxEntries entries and bounds-checked
+# against the file, and the manifest body is capped at $maxBytes, so a crafted directory that
+# points back at itself or claims a huge entry count cannot loop or allocate without limit.
+# Offsets inside the tree are relative to the start of the resource directory and are turned
+# into RVAs and then file offsets through the section table, so a tree that spans sections reads
+# correctly and a pointer outside every section is rejected.
+function Get-TcpkPeManifestXml {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Path,
+        [int]$ResourceId = 0
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    try { if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null } } catch { return $null }
+
+    $maxEntries = 256
+    $maxBytes   = 1048576
+    $fs = $null; $br = $null
+    try {
+        $fs = [System.IO.FileStream]::new($Path,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::ReadWrite)
+        $br = [System.IO.BinaryReader]::new($fs)
+        $len = $fs.Length
+        if ($len -lt 0x80) { return $null }
+
+        $fs.Position = 0x3C
+        $peOff = $br.ReadInt32()
+        if ($peOff -le 0 -or $peOff -gt ($len - 24)) { return $null }
+        $fs.Position = $peOff
+        if ($br.ReadUInt32() -ne 0x00004550) { return $null }
+        $null = $br.ReadUInt16()            # Machine
+        $numSec = [int]$br.ReadUInt16()
+        $fs.Position = $peOff + 4 + 16
+        $optHdrSize = [int]$br.ReadUInt16()
+        if (($peOff + 26) -gt $len) { return $null }
+        $fs.Position = $peOff + 24
+        $magic = $br.ReadUInt16()
+        if ($magic -ne 0x10B -and $magic -ne 0x20B) { return $null }
+        $is64 = ($magic -eq 0x20B)
+
+        # NumberOfRvaAndSizes must cover data directory 2 (resources).
+        $nrsOff = $peOff + 24 + 92
+        $dd     = $peOff + 24 + 96
+        if ($is64) { $nrsOff = $peOff + 24 + 108; $dd = $peOff + 24 + 112 }
+        if (($nrsOff + 4) -gt $len) { return $null }
+        $fs.Position = $nrsOff
+        if ($br.ReadUInt32() -lt 3) { return $null }
+        if (($dd + 24) -gt $len) { return $null }
+        $fs.Position = $dd + 16
+        $rsrcRva = [long]$br.ReadUInt32()
+        if ($rsrcRva -eq 0) { return $null }
+
+        $secOff = $peOff + 4 + 20 + $optHdrSize
+        $secs = New-Object 'System.Collections.Generic.List[object]'
+        for ($i = 0; $i -lt [Math]::Min($numSec, 96); $i++) {
+            $base = $secOff + ($i * 40)
+            if (($base + 40) -gt $len) { break }
+            $fs.Position = $base + 8
+            $vs = [long]$br.ReadUInt32(); $va = [long]$br.ReadUInt32()
+            $rs = [long]$br.ReadUInt32(); $rp = [long]$br.ReadUInt32()
+            if ($vs -eq 0) { $vs = $rs }
+            $secs.Add([pscustomobject]@{ VA = $va; VSize = $vs; RawPtr = $rp })
+        }
+
+        # RVA of $size bytes -> file offset, or -1 when the range is not inside one section's
+        # file data.
+        $toFile = {
+            param([long]$rva, [long]$size)
+            foreach ($s in $secs) {
+                if ($rva -ge $s.VA -and ($rva + $size) -le ($s.VA + $s.VSize)) {
+                    $off = $s.RawPtr + ($rva - $s.VA)
+                    if ($off -ge 0 -and ($off + $size) -le $len) { return $off }
+                    return -1
+                }
+            }
+            return -1
+        }
+
+        # One IMAGE_RESOURCE_DIRECTORY at resource-relative offset $rel. Returns its entries as
+        # @{ IsNamed; Id; IsDir; Target } with Target resource-relative.
+        $readDir = {
+            param([long]$rel)
+            $res = New-Object 'System.Collections.Generic.List[object]'
+            $hOff = & $toFile ($rsrcRva + $rel) 16
+            if ($hOff -lt 0) { return ,$res }
+            $fs.Position = $hOff + 12
+            $named = [int]$br.ReadUInt16()
+            $ids   = [int]$br.ReadUInt16()
+            $count = [Math]::Min($named + $ids, $maxEntries)
+            for ($k = 0; $k -lt $count; $k++) {
+                $eOff = & $toFile ($rsrcRva + $rel + 16 + ($k * 8)) 8
+                if ($eOff -lt 0) { break }
+                $fs.Position = $eOff
+                $nm  = [long]$br.ReadUInt32()
+                $tgt = [long]$br.ReadUInt32()
+                $hi  = [long]2147483648
+                $res.Add([pscustomobject]@{
+                    IsNamed = ($nm -ge $hi)
+                    Id      = ($nm % $hi)
+                    IsDir   = ($tgt -ge $hi)
+                    Target  = ($tgt % $hi)
+                })
+            }
+            return ,$res
+        }
+
+        $typeEntry = $null
+        foreach ($e in (& $readDir 0)) {
+            if (-not $e.IsNamed -and $e.Id -eq 24 -and $e.IsDir) { $typeEntry = $e; break }
+        }
+        if (-not $typeEntry) { return $null }
+
+        $nameEntry = $null
+        foreach ($e in (& $readDir $typeEntry.Target)) {
+            if ($e.IsNamed -or -not $e.IsDir) { continue }
+            if ($ResourceId -gt 0) {
+                if ($e.Id -eq $ResourceId) { $nameEntry = $e; break }
+            } elseif (-not $nameEntry -or $e.Id -lt $nameEntry.Id) {
+                $nameEntry = $e
+            }
+        }
+        if (-not $nameEntry) { return $null }
+
+        $langEntry = $null
+        foreach ($e in (& $readDir $nameEntry.Target)) {
+            if (-not $e.IsDir) { $langEntry = $e; break }
+        }
+        if (-not $langEntry) { return $null }
+
+        # IMAGE_RESOURCE_DATA_ENTRY: OffsetToData (an RVA), Size, CodePage, Reserved.
+        $deOff = & $toFile ($rsrcRva + $langEntry.Target) 16
+        if ($deOff -lt 0) { return $null }
+        $fs.Position = $deOff
+        $dataRva  = [long]$br.ReadUInt32()
+        $dataSize = [long]$br.ReadUInt32()
+        if ($dataSize -le 0 -or $dataSize -gt $maxBytes) { return $null }
+        $dOff = & $toFile $dataRva $dataSize
+        if ($dOff -lt 0) { return $null }
+        $fs.Position = $dOff
+        $bytes = $br.ReadBytes([int]$dataSize)
+        if ($bytes.Length -ne $dataSize) { return $null }
+
+        $text = $null
+        if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+            $text = [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3)
+        } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+            $text = [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+        } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+            $text = [System.Text.Encoding]::BigEndianUnicode.GetString($bytes, 2, $bytes.Length - 2)
+        } elseif ($bytes.Length -ge 2 -and $bytes[0] -ne 0 -and $bytes[1] -eq 0) {
+            $text = [System.Text.Encoding]::Unicode.GetString($bytes)
+        } else {
+            $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+        }
+        $text = $text.TrimEnd([char]0, ' ', "`t", "`r", "`n")
+        if (-not $text) { return $null }
+
+        return [pscustomobject]@{
+            Text       = $text
+            ResourceId = [int]$nameEntry.Id
+            Language   = [int]$langEntry.Id
+            Size       = [int]$dataSize
+        }
+    } catch {
+        return $null
+    } finally {
+        if ($br) { try { $br.Dispose() } catch { } }
+        if ($fs) { try { $fs.Dispose() } catch { } }
+    }
+}
+
+# requestedExecutionLevel declared by an executable's process manifest: the embedded
+# RT_MANIFEST resource id 1, else a <exe>.manifest file beside it (the loader ignores the
+# sidecar when an embedded manifest exists). XML comments are removed first, so a commented-out
+# declaration does not count. Returns 'requireAdministrator', 'highestAvailable' or
+# 'asInvoker', or '' when there is no manifest, no declaration, or the value is not one of
+# those three. Never throws.
+function Get-TcpkPeExecutionLevel {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    $text = ''
+    try {
+        $m = Get-TcpkPeManifestXml -Path $Path -ResourceId 1
+        if ($m -and $m.Text) {
+            $text = "$($m.Text)"
+        } elseif ($Path.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -lt 0) {
+            $side = "$Path.manifest"
+            if ([System.IO.File]::Exists($side)) {
+                $fi = New-Object System.IO.FileInfo($side)
+                if ($fi.Length -gt 0 -and $fi.Length -le 1048576) { $text = [System.IO.File]::ReadAllText($side) }
+            }
+        }
+    } catch {
+        return ''
+    }
+    if (-not $text) { return '' }
+
+    $text = [regex]::Replace($text, '(?s)<!--.*?-->', '')
+    $mm = [regex]::Match($text, '(?is)<\s*(?:[A-Za-z0-9_.-]+:)?requestedExecutionLevel\b[^>]*?\blevel\s*=\s*["'']\s*([A-Za-z]+)\s*["'']')
+    if (-not $mm.Success) { return '' }
+    $lvl = $mm.Groups[1].Value
+    if ($lvl -ieq 'requireAdministrator') { return 'requireAdministrator' }
+    if ($lvl -ieq 'highestAvailable')     { return 'highestAvailable' }
+    if ($lvl -ieq 'asInvoker')            { return 'asInvoker' }
+    return ''
 }
 
 # Extensions a Windows PE image ships under. Beyond .exe / .dll / .sys these are ordinary PE
