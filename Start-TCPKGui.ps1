@@ -288,7 +288,7 @@ $cmbAi.Size = New-Object System.Drawing.Size(132, 24)
 $cmbAi.DropDownStyle = 'DropDownList'
 $cmbAi.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48); $cmbAi.ForeColor = [System.Drawing.Color]::White
 # Provider list. 'custom' = any other OpenAI-compatible endpoint (set its URL in llm-config.json).
-@('ollama (local)','copilot (proxy)','claude','openai','gemini','grok','deepseek','glm','custom') | ForEach-Object { [void]$cmbAi.Items.Add($_) }
+@('ollama (local)','copilot (proxy)','claude','openai','gemini','grok','deepseek','glm','opencode','opencode-go','custom') | ForEach-Object { [void]$cmbAi.Items.Add($_) }
 $cmbAi.SelectedIndex = 0
 $topPanel.Controls.Add($cmbAi)
 
@@ -409,6 +409,9 @@ $script:AiPresets = @{
     'grok'           = @{ name='grok';      default='grok-2-latest';     needsKey=$true; cloud=$true }
     'deepseek'       = @{ name='deepseek';  default='deepseek-chat';     needsKey=$true; cloud=$true }
     'glm'            = @{ name='glm';       default='glm-4-plus';        needsKey=$true; cloud=$true }
+    # OpenCode Console gateway: 'opencode' is pay-as-you-go, 'opencode-go' the Go subscription.
+    'opencode'       = @{ name='opencode';    default='kimi-k3';       needsKey=$true; cloud=$true }
+    'opencode-go'    = @{ name='opencode-go'; default='kimi-k3';       needsKey=$true; cloud=$true }
     'custom'         = @{ name='custom';    default='';                  needsKey=$true; cloud=$true }
 }
 
@@ -428,8 +431,12 @@ $cmbAi.Add_SelectedIndexChanged({
         # confirmation the operator is about to see.
         if ($p.needsKey) {
             $lblAiStatus.Text = 'API key needed'
-            $ttAiStatus.SetToolTip($lblAiStatus,
-                "$sel is a hosted provider: it needs an API key, and the target's decompiled code leaves this machine. Type any model the provider exposes, or click 'Test AI' to load its live list.")
+            $tip = "$sel is a hosted provider: it needs an API key, and the target's decompiled code leaves this machine. Type any model the provider exposes, or click 'Test AI' to load its live list."
+            if ($p.name -like 'opencode*') {
+                # The live list includes the free-tier models, which OpenCode serves only to its own client.
+                $tip += " Use an OpenCode Console API key. Free-tier models (big-pickle, *-free) answer 403 to any client other than OpenCode; pick a paid model, or a Go model with 'opencode-go'."
+            }
+            $ttAiStatus.SetToolTip($lblAiStatus, $tip)
         } elseif ($p.name -eq 'copilot') {
             $lblAiStatus.Text = 'GitHub, no key'
             $ttAiStatus.SetToolTip($lblAiStatus,
