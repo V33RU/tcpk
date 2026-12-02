@@ -6,7 +6,7 @@ function Compare-TcpkRegistrySnapshot {
 .DESCRIPTION
     Compares a BEFORE and AFTER snapshot (from Save-TcpkRegistrySnapshot) and
     reports added/changed/removed keys and values. New values matching secret
-    patterns are raised to HIGH (the app just persisted a secret).
+    patterns are raised to HIGH as leads (a pattern hit, not a proven secret).
 
 .PARAMETER Before
     Path to the 'before' snapshot JSON.
@@ -47,13 +47,15 @@ function Compare-TcpkRegistrySnapshot {
             if ($null -eq $bVal) {
                 $sev = if (($name -match $secretRx) -or ($aVal -match $secretRx)) { 'HIGH' } else { 'INFO' }
                 $red = $aVal   # un-redacted: show the full value (local operator tool)
-                New-TcpkFinding -Module 'os' -RuleId 'registry.diff.added-value' -Severity $sev -Confidence 'Confirmed' `
+                # The diff is measured; a secret-pattern hit (any non-INFO grade) is only a lead.
+                New-TcpkFinding -Module 'os' -RuleId 'registry.diff.added-value' -Severity $sev -Confidence $(if ($sev -eq 'INFO') { 'Confirmed' } else { 'Inferred' }) `
                     -Title "App wrote new registry value: $name" -File "$key\$name" -Evidence $red -Cwe @('CWE-312') `
                     -Description 'The app persisted this value at runtime. If it is a credential/token/license, it is now stored (and may be readable by other users / survive uninstall).'
             }
             elseif ($bVal -ne $aVal) {
                 $sev = if (($name -match $secretRx) -or ($aVal -match $secretRx)) { 'MEDIUM' } else { 'INFO' }
-                New-TcpkFinding -Module 'os' -RuleId 'registry.diff.changed-value' -Severity $sev -Confidence 'Confirmed' `
+                # The diff is measured; a secret-pattern hit (any non-INFO grade) is only a lead.
+                New-TcpkFinding -Module 'os' -RuleId 'registry.diff.changed-value' -Severity $sev -Confidence $(if ($sev -eq 'INFO') { 'Confirmed' } else { 'Inferred' }) `
                     -Title "App changed registry value: $name" -File "$key\$name" -Evidence 'value changed at runtime' `
                     -Description 'Confirm what the changed value represents.'
             }

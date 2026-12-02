@@ -85,7 +85,7 @@ function Test-TcpkJwt {
 
                 $red = if ($jwt.Length -gt 24) { $jwt.Substring(0,12) + '...' + $jwt.Substring($jwt.Length-6) } else { $jwt }
                 New-TcpkFinding -Module 'static' -RuleId 'jwt.embedded-token' `
-                    -Severity $sev -Confidence 'Confirmed' `
+                    -Severity $sev -Confidence 'Inferred' `
                     -Title "Embedded JWT (alg=$alg) in $($f.Name)" `
                     -File $f.FullName `
                     -Evidence ("$red | alg=$alg | " + ($notes -join '; ') + $(if ($claims) { ' | ' + ($claims -join ', ') } else { '' })) `

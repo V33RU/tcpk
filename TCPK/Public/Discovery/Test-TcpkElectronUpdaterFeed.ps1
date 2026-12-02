@@ -12,21 +12,21 @@ function Test-TcpkElectronUpdaterFeed {
     controls the feed pushes signed-looking code to every install.
 
     Rules:
-      update.electron-feed-plaintext      HIGH   Confirmed  The feed url / provider
+      update.electron-feed-plaintext      HIGH   Inferred   The feed url / provider
                                                              endpoint is http://.
-      update.electron-feed-generic-nopin  HIGH   Confirmed  provider: generic with no
+      update.electron-feed-generic-nopin  HIGH   Inferred   provider: generic with no
                                                              publisherName / no channel
                                                              signature verification -
                                                              a generic HTTP(S) feed with
                                                              no code-signing identity to
                                                              pin means a compromised feed
                                                              host serves arbitrary code.
-      update.electron-dev-update-shipped  MEDIUM Confirmed  dev-app-update.yml is
+      update.electron-dev-update-shipped  MEDIUM Inferred   dev-app-update.yml is
                                                              present in the release. It
                                                              overrides the real feed for
                                                              local testing and should
                                                              never ship.
-      update.electron-no-publisher        MEDIUM Confirmed  The electron-builder win
+      update.electron-no-publisher        MEDIUM Inferred   The electron-builder win
                                                              config (or the shipped
                                                              update.yml) names no
                                                              publisherName, so
@@ -70,12 +70,13 @@ function Test-TcpkElectronUpdaterFeed {
         # ---- update.electron-dev-update-shipped ------------------------------------
         if ($isDev) {
             New-TcpkFinding -Module 'discovery' -RuleId 'update.electron-dev-update-shipped' `
-                -Severity 'MEDIUM' -Confidence 'Confirmed' `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
                 -Title 'dev-app-update.yml shipped in the release' `
                 -File $f.FullName -Evidence 'dev-app-update.yml present' `
                 -Cwe @('CWE-1188','CWE-489') `
                 -Description ('dev-app-update.yml overrides the production auto-update feed for local ' +
-                    'development. Shipping it in a release means the app can be pointed at a developer feed ' +
+                    'development. Only the file name was checked, not whether this build reads it. If it ' +
+                    'does, the app can be pointed at a developer feed ' +
                     '(often an http:// localhost or a staging host) that has weaker controls than production, ' +
                     'and it discloses the internal update-testing endpoint.') `
                 -Fix 'Exclude dev-app-update.yml from the packaged build (electron-builder files config).'
@@ -89,7 +90,7 @@ function Test-TcpkElectronUpdaterFeed {
         if ($httpFeed.Success) {
             $url = if ($httpFeed.Groups.Count -ge 3 -and $httpFeed.Groups[2].Value) { $httpFeed.Groups[2].Value } else { $httpFeed.Groups[1].Value }
             New-TcpkFinding -Module 'discovery' -RuleId 'update.electron-feed-plaintext' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "electron-updater feed over plaintext HTTP: $url" `
                 -File $f.FullName -Evidence "url=$url" `
                 -Cwe @('CWE-319','CWE-494') `
@@ -108,7 +109,7 @@ function Test-TcpkElectronUpdaterFeed {
             $hasPublisher = ($text -match '(?im)^\s*publisherName\s*:')
             if (-not $hasPublisher) {
                 New-TcpkFinding -Module 'discovery' -RuleId 'update.electron-feed-generic-nopin' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title 'electron-updater generic feed with no publisherName pin' `
                     -File $f.FullName -Evidence 'provider: generic; publisherName absent' `
                     -Cwe @('CWE-494','CWE-347') `
@@ -124,13 +125,14 @@ function Test-TcpkElectronUpdaterFeed {
         # ---- update.electron-no-publisher (non-dev app-update.yml only) ------------
         if (-not $isDev -and $f.Name -ieq 'app-update.yml' -and $text -notmatch '(?im)^\s*publisherName\s*:') {
             New-TcpkFinding -Module 'discovery' -RuleId 'update.electron-no-publisher' `
-                -Severity 'MEDIUM' -Confidence 'Confirmed' `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
                 -Title 'electron-updater app-update.yml names no publisherName' `
                 -File $f.FullName -Evidence 'publisherName absent from app-update.yml' `
                 -Cwe @('CWE-347') `
-                -Description ('The shipped app-update.yml declares no publisherName, so electron-updater cannot ' +
-                    'verify the Authenticode signer of the downloaded installer against an expected identity ' +
-                    'before running it.') `
+                -Description ('The shipped app-update.yml declares no publisherName, so electron-updater has no ' +
+                    'expected identity to check the Authenticode signer of the downloaded installer against ' +
+                    'before running it. The bundled electron-updater version, which decides how it handles ' +
+                    'that, was not read.') `
                 -Fix 'Add publisherName (your code-signing certificate CN) to the electron-builder win config so it is emitted into app-update.yml.'
         }
     }

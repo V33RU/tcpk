@@ -1,8 +1,8 @@
 #requires -Version 5.1
 # G1: comment-aware Electron config detection. A renderer-security flag that only appears
 # in a COMMENT must NOT fire (the webSecurity:false-in-a-comment false positive found on a
-# real app). A real flag inside a webPreferences block is Confirmed; a bare flag elsewhere
-# is Inferred (possible prose / dynamically-built options), not a hard finding.
+# real app). Every hit is Inferred (a text match). A flag inside a webPreferences block
+# gets the plain note; a bare flag elsewhere gets the 'matched outside' review note.
 
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
@@ -43,20 +43,23 @@ Describe 'Test-TcpkElectron comment-awareness (G1)' {
     It 'does NOT flag webSecurity when it only appears in a comment' {
         @($script:a | Where-Object RuleId -eq 'electron.webSecurity').Count | Should -Be 0
     }
-    It 'still flags a real nodeIntegration:true as Confirmed CRITICAL' {
+    It 'still flags a real nodeIntegration:true as Inferred CRITICAL' {
         $f = @($script:a | Where-Object RuleId -eq 'electron.nodeIntegration')
         $f.Count | Should -BeGreaterThan 0
-        $f[0].Confidence | Should -Be 'Confirmed'
+        $f[0].Confidence | Should -Be 'Inferred'
         $f[0].Severity   | Should -Be 'CRITICAL'
+        $f[0].Description | Should -Not -BeLike '*matched outside*'
     }
-    It 'flags sandbox:false inside the webPreferences block as Confirmed' {
+    It 'flags sandbox:false inside the webPreferences block as Inferred' {
         $f = @($script:a | Where-Object RuleId -eq 'electron.sandbox')
         $f.Count | Should -BeGreaterThan 0
-        $f[0].Confidence | Should -Be 'Confirmed'
+        $f[0].Confidence | Should -Be 'Inferred'
+        $f[0].Description | Should -Not -BeLike '*matched outside*'
     }
     It 'downgrades an out-of-context flag to Inferred (not a hard finding)' {
         $f = @(Test-TcpkElectron -Path $script:dirB | Where-Object RuleId -eq 'electron.webSecurity')
         $f.Count | Should -BeGreaterThan 0
         $f[0].Confidence | Should -Be 'Inferred'
+        $f[0].Description | Should -BeLike '*matched outside*'
     }
 }

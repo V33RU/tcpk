@@ -96,7 +96,7 @@ function Test-TcpkElectron {
     }
     if (Test-Path -LiteralPath $sqExe) {
         New-TcpkFinding -Module 'static' -RuleId 'electron.squirrel-updater' `
-            -Severity 'LOW' -Confidence 'Confirmed' `
+            -Severity 'LOW' -Confidence 'Inferred' `
             -Title 'Squirrel.Windows auto-updater present' `
             -File $sqExe `
             -Evidence 'Update.exe found in or near the application directory' `
@@ -130,7 +130,7 @@ function Test-TcpkElectron {
         $euMaj = [int]$euParts[0]; $euMin = [int]$euParts[1]
         if ($euMaj -lt 6 -or ($euMaj -eq 6 -and $euMin -lt 3)) {
             New-TcpkFinding -Module 'static' -RuleId 'electron.updater-sig-bypass' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "electron-updater ${euNum}: differential update signature bypass (CVE-2024-39698)" `
                 -File $pjp `
                 -Evidence "electron-updater@$euVer" `
@@ -296,10 +296,10 @@ function Test-TcpkElectron {
         foreach ($k in $bad.Keys) {
             $m = [regex]::Match($code, $bad[$k].rx)
             if (-not $m.Success) { continue }
-            # Confirmed only inside a webPreferences/BrowserWindow context; a bare flag
-            # elsewhere (prose, a string, or a dynamically-built options object) -> Inferred.
+            # Inferred either way: a regex hit near webPreferences/BrowserWindow text is not
+            # proof the flag reaches a live window. The context test only picks the note.
             $inCtx = Test-TcpkWebPrefsContext -Code $code -Index $m.Index
-            $conf  = if ($inCtx) { 'Confirmed' } else { 'Inferred' }
+            $conf  = 'Inferred'
             $note  = if ($inCtx) { ' Confirm no untrusted/remote content is ever loaded into this renderer.' }
                      else { ' NOTE: matched outside an obvious webPreferences block (possible string/prose or a dynamically-built options object) -- review.' }
             New-TcpkFinding -Module 'static' -RuleId "electron.$k" `
@@ -332,7 +332,7 @@ function Test-TcpkElectron {
         }
         if ([regex]::IsMatch($code, 'rejectUnauthorized["'']?\s*:\s*false')) {
             New-TcpkFinding -Module 'static' -RuleId 'electron.cert-validation-bypass' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "TLS validation disabled (rejectUnauthorized:false) in $($t.Name)" `
                 -File $t.FullName -Evidence ([regex]::Match($code, 'rejectUnauthorized["'']?\s*:\s*false').Value) -Cwe @('CWE-295') `
                 -Description 'A TLS request sets rejectUnauthorized:false, disabling certificate validation for that connection -- any server certificate is accepted, so the connection is trivially MITM-able.' `
@@ -340,7 +340,7 @@ function Test-TcpkElectron {
         }
         if ([regex]::IsMatch($code, 'NODE_TLS_REJECT_UNAUTHORIZED["'']?\s*[:=]\s*["'']?0')) {
             New-TcpkFinding -Module 'static' -RuleId 'electron.cert-validation-bypass' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "Process-wide TLS validation disabled (NODE_TLS_REJECT_UNAUTHORIZED=0) in $($t.Name)" `
                 -File $t.FullName -Evidence ([regex]::Match($code, 'NODE_TLS_REJECT_UNAUTHORIZED["'']?\s*[:=]\s*["'']?0').Value) -Cwe @('CWE-295') `
                 -Description 'NODE_TLS_REJECT_UNAUTHORIZED is set to 0, disabling certificate validation for EVERY TLS connection in the Node process -- all HTTPS/WSS traffic becomes MITM-able.' `
@@ -375,7 +375,7 @@ function Test-TcpkElectron {
             if ([regex]::IsMatch($code, 'exposeInMainWorld\([^,]{0,60},\s*ipcRenderer\s*[\),]') -or
                 [regex]::IsMatch($code, '[:=]\s*ipcRenderer\.(send|invoke|sendSync|on|postMessage)\b\s*(?![\(.])')) {
                 New-TcpkFinding -Module 'static' -RuleId 'electron.bridge-exposes-ipcRenderer' `
-                    -Severity 'CRITICAL' -Confidence 'Confirmed' `
+                    -Severity 'CRITICAL' -Confidence 'Inferred' `
                     -Title "Electron preload exposes ipcRenderer to the renderer in $($t.Name)" `
                     -File $t.FullName -Evidence ([regex]::Match($code, 'exposeInMainWorld\([^,]{0,60},\s*ipcRenderer|[:=]\s*ipcRenderer\.(send|invoke|sendSync|on|postMessage)').Value) -Cwe @('CWE-749','CWE-94') `
                     -Description 'The preload hands the renderer the raw ipcRenderer object (or an unwrapped send/invoke method). The renderer can then call ANY IPC channel -- contextIsolation is defeated and any XSS becomes main-process control.' `
@@ -393,7 +393,7 @@ function Test-TcpkElectron {
             # Node / Electron primitive exposed directly
             if ([regex]::IsMatch($code, 'exposeInMainWorld\([^,]+,\s*(require\(\s*[''"](fs|child_process|os|path|electron|net|http|https|vm)[''"]\s*\)|shell\b|process\b|require\b)')) {
                 New-TcpkFinding -Module 'static' -RuleId 'electron.bridge-exposes-node' `
-                    -Severity 'CRITICAL' -Confidence 'Confirmed' `
+                    -Severity 'CRITICAL' -Confidence 'Inferred' `
                     -Title "Electron preload exposes a Node/Electron primitive to the renderer in $($t.Name)" `
                     -File $t.FullName -Evidence ([regex]::Match($code, 'exposeInMainWorld\([^,]+,\s*(require\([^)]+\)|shell|process|require)').Value) -Cwe @('CWE-749','CWE-94') `
                     -Description 'The preload exposes a Node module (fs/child_process/...), shell, process, or require directly to the renderer. Web content can then touch the filesystem / spawn processes -- full RCE from any XSS.' `
@@ -427,12 +427,12 @@ function Test-TcpkElectron {
             [regex]::IsMatch($code, '(?i)--(token|password|secret|api-?key|host|server|proxy|endpoint|url)\b')) {
             $flags = (@([regex]::Matches($code, '(?i)--(token|password|secret|api-?key|host|server|proxy|endpoint|url)\b') | ForEach-Object { $_.Value.ToLower() }) | Select-Object -Unique) -join ' '
             $deeplinkable = [regex]::IsMatch($code, '(?i)(second-instance|setAsDefaultProtocolClient|open-url)')
-            $dnote = if ($deeplinkable) { ' These overrides are reachable via a forwarded second-instance argument, a deep link, or a file-association launch -- without the user typing them.' } else { '' }
+            $dnote = if ($deeplinkable) { ' The code also handles second-instance / deep-link / open-url input, so if these flags are parsed they can arrive through a forwarded argument, a deep link, or a file-association launch without the user typing them.' } else { '' }
             New-TcpkFinding -Module 'static' -RuleId 'electron.argv-session-override' `
-                -Severity 'MEDIUM' -Confidence 'Confirmed' `
-                -Title "Command-line session/credential overrides parsed in $($t.Name)" `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
+                -Title "Command-line session/credential override flags referenced in $($t.Name)" `
                 -File $t.FullName -Evidence "argv flags: $flags" -Cwe @('CWE-88','CWE-20') `
-                -Description ('The app reads security-sensitive overrides from the command line (host / token / credential / proxy). A crafted shortcut or argument can redirect the session to attacker infrastructure or inject a token.' + $dnote) `
+                -Description ('The code references the command line and security-sensitive flag names (host / token / credential / proxy); the parse path was not traced. If the app honours them, a crafted shortcut or argument can redirect the session to attacker infrastructure or inject a token. Invoke-TcpkDynamicConfirm tests this at runtime.' + $dnote) `
                 -Fix 'Treat command-line / deep-link overrides as untrusted; require explicit user confirmation before connecting to a CLI-supplied host or applying a CLI-supplied credential.'
         }
 
@@ -470,8 +470,9 @@ function Test-TcpkElectron {
         # --- G3b: IPC handler body reaches a dangerous sink (renderer-driven RCE) ---
         # The highest-impact Electron IPC bug: a handler that feeds its renderer-supplied
         # argument into exec / shell / eval / fs / loadURL. We parse each handler body and
-        # correlate a payload param with a sink -- direct arg flow -> Confirmed (higher sev);
-        # a sink merely reachable from the handler -> Inferred (arg flow not proven).
+        # correlate a payload param with a sink -- param name near the sink -> higher sev;
+        # a sink merely reachable from the handler -> lower sev. Both are Inferred: the
+        # correlation is name proximity in the handler text, not traced data flow.
         $ipcSinks = @(
             @{ rx = '\b(execSync|execFileSync|execFile|exec|spawnSync|spawn|fork)\s*\('; kind = 'command-execution'; sev = 'CRITICAL'; inf = 'HIGH';   cwe = @('CWE-78','CWE-94') }
             @{ rx = '\beval\s*\(|new\s+Function\s*\(';                                    kind = 'dynamic-code-eval'; sev = 'CRITICAL'; inf = 'HIGH';   cwe = @('CWE-95','CWE-94') }
@@ -493,9 +494,9 @@ function Test-TcpkElectron {
                     foreach ($pp in $h.Payload) { if ($pp -and [regex]::IsMatch($slice, '\b' + [regex]::Escape($pp) + '\b')) { $tainted = $true; break } }
                 }
                 $sev  = if ($tainted) { $s.sev } else { $s.inf }
-                $conf = if ($tainted) { 'Confirmed' } else { 'Inferred' }
+                $conf = 'Inferred'
                 $chanTxt = if ($h.Channel) { "'$($h.Channel)'" } else { '(runtime-resolved channel)' }
-                $flow = if ($tainted) { 'the renderer-supplied argument reaches the sink directly' }
+                $flow = if ($tainted) { 'a renderer-supplied parameter name appears within 240 characters after the sink match (name match, data flow not traced)' }
                         else { 'the sink is reachable from this renderer-invokable handler (direct arg flow not proven)' }
                 New-TcpkFinding -Module 'static' -RuleId 'electron.ipc-handler-sink' `
                     -Severity $sev -Confidence $conf `
@@ -543,10 +544,10 @@ function Test-TcpkElectron {
             $cnote = if ([regex]::IsMatch($code, '(?i)access-control-allow-origin')) { ' It also sets/rewrites Access-Control-Allow-Origin -- review the CORS policy (a permissive ACAO on a local server lets web origins reach it).' } else { '' }
             if ($exposed) {
                 New-TcpkFinding -Module 'static' -RuleId 'electron.local-server-exposed' `
-                    -Severity 'MEDIUM' -Confidence 'Confirmed' `
-                    -Title "Embedded HTTP server bound to all interfaces in $($t.Name)" `
+                    -Severity 'MEDIUM' -Confidence 'Inferred' `
+                    -Title "Embedded HTTP server with an all-interfaces listen() in $($t.Name)" `
                     -File $t.FullName -Evidence ([regex]::Match($code, '(?i)\.listen\([^)]*[''"](0\.0\.0\.0|::)[''"]').Value) -Cwe @('CWE-1327','CWE-200') `
-                    -Description ('The app runs an HTTP server bound to 0.0.0.0 / all interfaces, so any host on the LAN can reach it -- not just this machine.' + $cnote) `
+                    -Description ('The code creates an HTTP server and calls listen() with 0.0.0.0 / :: (all interfaces). No live bind was observed; if that listen() is the server''s, any host on the LAN can reach it -- not just this machine.' + $cnote) `
                     -Fix 'Bind the local server to 127.0.0.1 (loopback) unless remote access is a deliberate, authenticated feature.'
             } elseif ($loopback) {
                 New-TcpkFinding -Module 'static' -RuleId 'electron.local-server' `
@@ -570,7 +571,7 @@ function Test-TcpkElectron {
             $httpFeed = [regex]::Match($code, '(?i)(?:setFeedURL|feedUrl|url)\s*[:=(]\s*[''"]http://')
             if ($httpFeed.Success) {
                 New-TcpkFinding -Module 'static' -RuleId 'electron.update-http' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title "Auto-updater uses plaintext HTTP feed URL in $($t.Name)" `
                     -File $t.FullName -Evidence $httpFeed.Value -Cwe @('CWE-494','CWE-319') `
                     -Description ('The auto-updater feed URL uses plaintext HTTP, so an on-path attacker ' +

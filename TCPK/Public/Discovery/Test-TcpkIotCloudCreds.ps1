@@ -6,7 +6,8 @@ function Test-TcpkIotCloudCreds {
     A58 provisioning-PoP surface (claim / DPS enrollment).
 
 .DESCRIPTION
-    Two shapes, both HIGH Confirmed:
+    Two shapes, both HIGH Inferred (pattern and file-name matches; no key is
+    tested against the hub or IoT Core):
 
       * AWS IoT Core Thing cert:  a client X.509 certificate + matching private key
         pair shipped inside the install tree, alongside an AWS IoT Core MQTT
@@ -20,9 +21,9 @@ function Test-TcpkIotCloudCreds {
         Same threat: any installer holder is that device.
 
     Rules:
-      creds.aws-iot-thing-cert            HIGH   Confirmed
-      creds.azure-iothub-connection-string HIGH  Confirmed
-      creds.azure-iothub-sas-token         HIGH  Confirmed  (short-lived SAS shipped)
+      creds.aws-iot-thing-cert            HIGH   Inferred
+      creds.azure-iothub-connection-string HIGH  Inferred
+      creds.azure-iothub-sas-token         HIGH  Inferred   (short-lived SAS shipped)
 
     Distinct from A58 Test-TcpkProvisioningPoP (which fires on the CLAIM cert /
     DPS enrollment key, i.e. the bootstrap material). This rule fires on the
@@ -81,7 +82,7 @@ function Test-TcpkIotCloudCreds {
                 [void]$seen.Add($sig)
                 $maskedKey = $key.Substring(0,1) + '***' + $key.Substring($key.Length - 1, 1) + " (len=$($key.Length))"
                 New-TcpkFinding -Module 'discovery' -RuleId 'creds.azure-iothub-connection-string' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title "$($f.Name) ships an Azure IoT Hub connection string (hub=$hub, deviceId=$(if($dev){$dev}else{'<not captured>'}))" `
                     -File $f.FullName -Evidence "HostName=$hub;DeviceId=$dev;SharedAccessKey=$maskedKey" `
                     -Cwe @('CWE-798','CWE-321','CWE-522') `
@@ -97,7 +98,7 @@ function Test-TcpkIotCloudCreds {
                 $tok = $m.Value
                 $sample = $tok.Substring(0, [Math]::Min(48, $tok.Length)) + '...'
                 New-TcpkFinding -Module 'discovery' -RuleId 'creds.azure-iothub-sas-token' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title "$($f.Name) ships an Azure SAS token literal" `
                     -File $f.FullName -Evidence $sample `
                     -Cwe @('CWE-798','CWE-522') `
@@ -156,7 +157,7 @@ function Test-TcpkIotCloudCreds {
                 }
                 if (-not $realKey) { continue }
                 New-TcpkFinding -Module 'discovery' -RuleId 'creds.aws-iot-thing-cert' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title "AWS IoT Core Thing certificate + private key shipped in $($realCert.Directory.Name)" `
                     -File $realCert.FullName -Evidence "cert=$($realCert.Name); key=$($realKey.Name); AWS IoT anchor present in install tree" `
                     -Cwe @('CWE-798','CWE-321','CWE-522') `

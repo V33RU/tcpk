@@ -24,17 +24,17 @@ function Test-TcpkMqttSurface {
     Rules (rule id / severity / confidence):
       mqtt.library-present                INFO      Confirmed  MQTT library detected
       mqtt.systemnetmqtt-unmaintained     MEDIUM    Confirmed  Xamarin System.Net.Mqtt ships (archived 2019)
-      mqtt.cleartext-uri                  HIGH      Confirmed  mqtt:// literal or tcp://host:1883 literal
+      mqtt.cleartext-uri                  HIGH      Inferred   mqtt:// literal or tcp://host:1883 literal
       mqtt.paho-c-nontls-build            HIGH      Inferred   paho-mqtt3c/3a only, no 3cs/3as sibling
       mqtt.mqttnet-tls-absent             HIGH      Inferred   WithTcpServer present, no WithTls in same file
-      mqtt.tls-explicit-disable           HIGH      Confirmed  UseTls=false / UseTls(false)
+      mqtt.tls-explicit-disable           HIGH      Inferred   UseTls=false / UseTls(false)
       mqtt.paho-python-tls-absent         HIGH      Inferred   paho import + connect() with no tls_set() in same file
-      mqtt.tls-verify-off                 HIGH      Confirmed  WithAllowUntrustedCertificates(true) / WithIgnoreCertificateChainErrors(true)
-      mqtt.hardcoded-credentials          CRITICAL  Confirmed  WithCredentials("user","pass") string literal pair
+      mqtt.tls-verify-off                 HIGH      Inferred   WithAllowUntrustedCertificates(true) / WithIgnoreCertificateChainErrors(true)
+      mqtt.hardcoded-credentials          CRITICAL  Inferred   WithCredentials("user","pass") string literal pair
       mqtt.static-clientid                HIGH      Inferred   WithClientId("literal") + no Guid/uuid/random neighbour
-      mqtt.root-wildcard-subscribe        HIGH      Confirmed  SubscribeAsync with '#' or '+' in topic literal
-      mqtt.esp-transport-tcp              HIGH      Confirmed  MQTT_TRANSPORT_OVER_TCP in a shipped firmware blob
-      mqtt.no-keepalive                   LOW       Confirmed  WithNoKeepAlive() / KeepAlivePeriod=TimeSpan.Zero
+      mqtt.root-wildcard-subscribe        HIGH      Inferred   subscribe-style call with '#' or '+' in topic literal
+      mqtt.esp-transport-tcp              HIGH      Inferred   MQTT_TRANSPORT_OVER_TCP name, no OVER_SSL/WSS name in the file
+      mqtt.no-keepalive                   LOW       Inferred   WithNoKeepAlive() / KeepAlivePeriod=TimeSpan.Zero
 
 .PARAMETER Path
     Install directory or a single file.
@@ -127,7 +127,7 @@ function Test-TcpkMqttSurface {
                 -Fix 'Migrate to MQTTnet (dotnet/MQTTnet) or a maintained alternative and remove the System.Net.Mqtt dependency.'
         }
 
-        # ---- mqtt.cleartext-uri (HIGH, Confirmed) -----------------------------------
+        # ---- mqtt.cleartext-uri (HIGH, Inferred) ------------------------------------
         $uriM = [regex]::Match($text, '(?i)mqtt://[^\s"''<>]+')
         if (-not $uriM.Success) {
             $uriM = [regex]::Match($text, '(?i)tcp://[^\s"''<>]+:1883(?![0-9])')
@@ -138,14 +138,14 @@ function Test-TcpkMqttSurface {
             $hasSec = [regex]::IsMatch($text, '(?i)(mqtts://|ssl://|wss://)[^\s"''<>]+')
             $sev = if ($hasSec) { 'MEDIUM' } else { 'HIGH' }
             New-TcpkFinding -Module 'discovery' -RuleId 'mqtt.cleartext-uri' `
-                -Severity $sev -Confidence 'Confirmed' `
+                -Severity $sev -Confidence 'Inferred' `
                 -Title "$($f.Name) contains a cleartext MQTT endpoint: $uri" `
                 -File $f.FullName -Evidence "URI=$uri$(if ($hasSec) { ' (mqtts sibling present)' } else { '' })" `
                 -Cwe @('CWE-319') `
-                -Description ("The file carries a cleartext MQTT endpoint literal ($uri). A network attacker on " +
-                    "the path can read the topic stream and, for a broker that permits it, publish or subscribe " +
-                    "as any client whose credentials are re-observed. Downgraded to MEDIUM when a mqtts:// / " +
-                    "ssl:// / wss:// literal for a related host is also present (dev vs prod).") `
+                -Description ("The file carries a cleartext MQTT endpoint literal ($uri). If the client connects to " +
+                    "it, a network attacker on the path can read the topic stream and, for a broker that permits " +
+                    "it, publish or subscribe as any client whose credentials are re-observed. Downgraded to " +
+                    "MEDIUM when any mqtts:// / ssl:// / wss:// literal is also present in the same file (dev vs prod).") `
                 -Fix 'Move to mqtts:// on port 8883 (or wss:// 443) and pin the broker certificate on the client.'
         }
 
@@ -168,17 +168,18 @@ function Test-TcpkMqttSurface {
                 -Fix 'Chain .WithTls() onto the MqttClientOptionsBuilder, and pin the broker certificate via WithCertificateValidationHandler.'
         }
 
-        # ---- mqtt.tls-explicit-disable (HIGH, Confirmed) ----------------------------
+        # ---- mqtt.tls-explicit-disable (HIGH, Inferred) -----------------------------
         if ([regex]::IsMatch($text, 'UseTls\s*=\s*false') -or
             [regex]::IsMatch($text, '\.UseTls\s*\(\s*false\s*\)')) {
             New-TcpkFinding -Module 'discovery' -RuleId 'mqtt.tls-explicit-disable' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
-                -Title "$($f.Name) explicitly turns off MQTT TLS (UseTls=false)" `
+                -Severity 'HIGH' -Confidence 'Inferred' `
+                -Title "$($f.Name) contains an MQTT TLS opt-out literal (UseTls=false)" `
                 -File $f.FullName -Evidence "'UseTls=false' or '.UseTls(false)' literal" `
                 -Cwe @('CWE-319') `
-                -Description ("The file assigns UseTls=false on an MQTT client options / TLS options block. " +
-                    "This overrides any default the surrounding framework would have set to true. Same threat " +
-                    "model as mqtt.cleartext-uri.") `
+                -Description ("The file contains a UseTls=false assignment or .UseTls(false) call, in a file that " +
+                    "references an MQTT library. On the client options / TLS options block that ships, it overrides any default the " +
+                    "surrounding framework would have set to true. The match is text only; it is not tied to the " +
+                    "connection the client opens. Same threat model as mqtt.cleartext-uri.") `
                 -Fix 'Remove the UseTls=false assignment. If dev/CI needs a plaintext local broker, gate it on a build symbol, not a shipped value.'
         }
 
@@ -199,7 +200,7 @@ function Test-TcpkMqttSurface {
                 -Fix 'Call .tls_set(ca_certs=..., cert_reqs=ssl.CERT_REQUIRED) before .connect(), and set .tls_insecure_set(False).'
         }
 
-        # ---- mqtt.tls-verify-off (HIGH, Confirmed) ----------------------------------
+        # ---- mqtt.tls-verify-off (HIGH, Inferred) -----------------------------------
         if ([regex]::IsMatch($text, '\.WithAllowUntrustedCertificates\s*\(\s*true\s*\)') -or
             [regex]::IsMatch($text, '\.WithIgnoreCertificateChainErrors\s*\(\s*true\s*\)') -or
             [regex]::IsMatch($text, '\.tls_insecure_set\s*\(\s*True\s*\)')) {
@@ -207,7 +208,7 @@ function Test-TcpkMqttSurface {
                      elseif ([regex]::IsMatch($text, '\.WithIgnoreCertificateChainErrors')) { 'WithIgnoreCertificateChainErrors(true)' }
                      else { 'tls_insecure_set(True)' }
             New-TcpkFinding -Module 'discovery' -RuleId 'mqtt.tls-verify-off' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "$($f.Name) turns off MQTT TLS certificate validation ($which)" `
                 -File $f.FullName -Evidence $which `
                 -Cwe @('CWE-295') `
@@ -216,7 +217,7 @@ function Test-TcpkMqttSurface {
                 -Fix 'Remove the option. If a private CA is needed, load it explicitly via WithCertificateValidationHandler (MQTTnet) or ca_certs= (paho).'
         }
 
-        # ---- mqtt.hardcoded-credentials (CRITICAL, Confirmed) -----------------------
+        # ---- mqtt.hardcoded-credentials (CRITICAL, Inferred) ------------------------
         $credRx =
             'WithCredentials\s*\(\s*"([^"]{1,64})"\s*,\s*"([^"]{1,64})"' + '|' +
             '\.Connect\s*\(\s*"[^"]+"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"'
@@ -234,7 +235,7 @@ function Test-TcpkMqttSurface {
             $passOk = ($pass -and $pass -notmatch '[{%]')
             if ($userOk -and $passOk) {
                 New-TcpkFinding -Module 'discovery' -RuleId 'mqtt.hardcoded-credentials' `
-                    -Severity 'CRITICAL' -Confidence 'Confirmed' `
+                    -Severity 'CRITICAL' -Confidence 'Inferred' `
                     -Title "$($f.Name) ships hardcoded MQTT credentials (user=$user)" `
                     -File $f.FullName -Evidence "user=$user; pass=$('*' * $pass.Length) (len=$($pass.Length))" `
                     -Cwe @('CWE-798') `
@@ -272,7 +273,7 @@ function Test-TcpkMqttSurface {
             }
         }
 
-        # ---- mqtt.root-wildcard-subscribe (HIGH, Confirmed) -------------------------
+        # ---- mqtt.root-wildcard-subscribe (HIGH, Inferred) --------------------------
         # Rule fires on a subscribe topic literal that contains '#' or '+' as a wildcard.
         $subs = [regex]::Matches($text, '(?:SubscribeAsync|WithTopic|\.subscribe|MQTTClient_subscribe)\s*\(\s*"([^"]{1,120})"')
         foreach ($sm in $subs) {
@@ -281,11 +282,12 @@ function Test-TcpkMqttSurface {
             $isRoot = ($topic -eq '#' -or $topic -eq '+' -or $topic -match '^([^/]{0,20}/){0,1}[#+]$')
             $sev = if ($isRoot) { 'HIGH' } else { 'MEDIUM' }
             New-TcpkFinding -Module 'discovery' -RuleId 'mqtt.root-wildcard-subscribe' `
-                -Severity $sev -Confidence 'Confirmed' `
+                -Severity $sev -Confidence 'Inferred' `
                 -Title "$($f.Name) subscribes with an MQTT wildcard: $topic" `
-                -File $f.FullName -Evidence "SubscribeAsync topic=$topic" `
+                -File $f.FullName -Evidence "subscribe-style call topic=$topic" `
                 -Cwe @('CWE-284') `
-                -Description ("The client subscribes to '$topic'. A single-'#' or 'prefix/#' subscription " +
+                -Description ("A subscribe-style call (SubscribeAsync, WithTopic, .subscribe or MQTTClient_subscribe; " +
+                    "WithTopic also builds publish messages) takes the topic '$topic'. A single-'#' or 'prefix/#' subscription " +
                     "receives every message under that prefix, so if the broker's authorization is topic-tenanted " +
                     "the client sees other tenants' data. Scoped wildcards further down the path (e.g. " +
                     "tenant/{id}/+/status) are legitimate; those are reported as MEDIUM.") `
@@ -293,26 +295,27 @@ function Test-TcpkMqttSurface {
             break
         }
 
-        # ---- mqtt.esp-transport-tcp (HIGH, Confirmed) -------------------------------
+        # ---- mqtt.esp-transport-tcp (HIGH, Inferred) --------------------------------
         if ([regex]::IsMatch($text, '(?<![A-Za-z0-9_])MQTT_TRANSPORT_OVER_TCP(?![A-Za-z0-9_])') -and
             -not [regex]::IsMatch($text, '(?<![A-Za-z0-9_])MQTT_TRANSPORT_OVER_SSL(?![A-Za-z0-9_])') -and
             -not [regex]::IsMatch($text, '(?<![A-Za-z0-9_])MQTT_TRANSPORT_OVER_WSS(?![A-Za-z0-9_])')) {
             New-TcpkFinding -Module 'discovery' -RuleId 'mqtt.esp-transport-tcp' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
-                -Title "$($f.Name) esp-mqtt configured for MQTT_TRANSPORT_OVER_TCP (no TLS)" `
+                -Severity 'HIGH' -Confidence 'Inferred' `
+                -Title "$($f.Name) references esp-mqtt MQTT_TRANSPORT_OVER_TCP and no OVER_SSL / OVER_WSS name" `
                 -File $f.FullName -Evidence 'MQTT_TRANSPORT_OVER_TCP present; no OVER_SSL / OVER_WSS in same file' `
                 -Cwe @('CWE-319') `
-                -Description ("A bundled ESP-IDF firmware / companion binary declares the esp-mqtt transport as " +
-                    "OVER_TCP and never references OVER_SSL or OVER_WSS in the same file. The peripheral talks " +
-                    "cleartext to its cloud broker.") `
+                -Description ("A shipped binary or script references the esp-mqtt OVER_TCP " +
+                    "transport and never references OVER_SSL or OVER_WSS in the same file, which points to a " +
+                    "cleartext broker connection. The transport selected at run time (it can also follow the " +
+                    "broker URI scheme) is not read.") `
                 -Fix 'Rebuild with MQTT_TRANSPORT_OVER_SSL, pin the broker CA at compile time, and reject transports below WSS in the client config.'
         }
 
-        # ---- mqtt.no-keepalive (LOW, Confirmed) -------------------------------------
+        # ---- mqtt.no-keepalive (LOW, Inferred) --------------------------------------
         if ([regex]::IsMatch($text, '\.WithNoKeepAlive\s*\(\s*\)') -or
             [regex]::IsMatch($text, '\.WithKeepAlivePeriod\s*\(\s*TimeSpan\.Zero')) {
             New-TcpkFinding -Module 'discovery' -RuleId 'mqtt.no-keepalive' `
-                -Severity 'LOW' -Confidence 'Confirmed' `
+                -Severity 'LOW' -Confidence 'Inferred' `
                 -Title "$($f.Name) disables MQTT keepalive" `
                 -File $f.FullName -Evidence "'WithNoKeepAlive()' or 'WithKeepAlivePeriod(TimeSpan.Zero)' present" `
                 -Cwe @('CWE-693') `

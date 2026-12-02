@@ -71,7 +71,7 @@ function Test-TcpkProcessEnvSecrets {
             $red = if ($val.Length -gt 12) { $val.Substring(0,4) + '...' + $val.Substring($val.Length-4) + " (len=$($val.Length))" } else { '(short)' }
             $sev = if ($matched) { 'HIGH' } else { 'MEDIUM' }
             New-TcpkFinding -Module 'runtime' -RuleId 'env.secret' `
-                -Severity $sev -Confidence $(if ($matched){'Confirmed'}else{'Inferred'}) `
+                -Severity $sev -Confidence 'Inferred' `
                 -Title "Sensitive environment variable in $($p.Name): $name" `
                 -File "$($p.Name) (PID $($p.Id))" `
                 -Evidence "$name=$red" -Cwe @('CWE-526','CWE-214') `

@@ -18,7 +18,7 @@ function Test-TcpkOAuthState {
 
     Checks:
 
-    Source level (Confirmed when found):
+    Source level (Inferred: per-line text match):
       - Authorization URL construction with redirect_uri or client_id but no
         state parameter (or no call to a CSPRNG near the URL construction).
       - OAuth callback handler that reads the code parameter but does not read
@@ -114,7 +114,7 @@ function Test-TcpkOAuthState {
                 $loc = "$($src.FullName):$($i+1)"
                 if ($seen.Add("implicit|$loc")) {
                     New-TcpkFinding -Module 'auth' -RuleId 'oauth.implicit-flow' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
                         -Title "OAuth 2.0 implicit flow (response_type=token) in $($src.Name):$($i+1)" `
                         -File $src.FullName `
                         -Evidence "Line $($i+1): $($line.Trim())" `
@@ -143,7 +143,7 @@ function Test-TcpkOAuthState {
                     $loc = "$($src.FullName):$($i+1)"
                     if ($seen.Add("no-state|$loc")) {
                         New-TcpkFinding -Module 'auth' -RuleId 'oauth.missing-state' `
-                            -Severity 'MEDIUM' -Confidence 'Confirmed' `
+                            -Severity 'MEDIUM' -Confidence 'Inferred' `
                             -Title "OAuth authorization URL constructed without state parameter: $($src.Name):$($i+1)" `
                             -File $src.FullName `
                             -Evidence "Line $($i+1): $($line.Trim())" `
@@ -176,7 +176,7 @@ function Test-TcpkOAuthState {
                     $loc = "$($src.FullName):$($i+1)"
                     if ($seen.Add("callback-no-state|$loc")) {
                         New-TcpkFinding -Module 'auth' -RuleId 'oauth.callback-no-state-check' `
-                            -Severity 'MEDIUM' -Confidence 'Confirmed' `
+                            -Severity 'MEDIUM' -Confidence 'Inferred' `
                             -Title "OAuth callback reads 'code' but no 'state' validation seen: $($src.Name):$($i+1)" `
                             -File $src.FullName `
                             -Evidence "Line $($i+1): $($line.Trim())" `
@@ -214,7 +214,7 @@ function Test-TcpkOAuthState {
             $content -match '(?i)DisableNonceValidation\s*=\s*true') {
             $m = [regex]::Match($content, '(?i)(ValidateAntiForgeryToken\s*=\s*false|ValidateState\s*=\s*false|DisableNonceValidation\s*=\s*true)')
             New-TcpkFinding -Module 'auth' -RuleId 'oauth.oidc-state-disabled' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "OpenIdConnect middleware has state/nonce validation disabled: $($cfg.Name)" `
                 -File $cfg.FullName `
                 -Evidence $m.Value `

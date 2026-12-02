@@ -142,6 +142,7 @@ Describe 'Test-TcpkQtSurface' {
             $f = @($script:res | Where-Object RuleId -eq 'qt.qsettings-credential-key')
             $f.Count | Should -Be 2
             ($f | ForEach-Object { $_.Severity } | Select-Object -Unique) | Should -Be 'MEDIUM'
+            ($f | ForEach-Object { $_.Confidence } | Select-Object -Unique) | Should -Be 'Inferred'
             ($f | Where-Object { $_.Title -match "key 'apiKey'" }).Count | Should -Be 1
             ($f | Where-Object { $_.Title -match "key 'token'"  }).Count | Should -Be 1
         }
@@ -160,6 +161,7 @@ Describe 'Test-TcpkQtSurface' {
             $f[0].File     | Should -Match 'app\.exe$'
             $f[0].Evidence | Should -Match 'startCommand@QProcess'
             $f[0].Title    | Should -Match 'NOT proven'
+            $f[0].Confidence | Should -Be 'Inferred'
         }
 
         It 'records the program + argument-list overload as INFO only' {
@@ -202,6 +204,7 @@ Describe 'Test-TcpkQtSurface' {
             $f[0].Severity | Should -Be 'MEDIUM'
             $f[0].Cwe      | Should -Contain 'CWE-95'
             $f[0].Evidence | Should -Match 'Qt\.createQmlObject\(spec'
+            $f[0].Confidence | Should -Be 'Inferred'
         }
 
         It 'separates the literal-argument call into its own LOW rule' {
@@ -215,6 +218,7 @@ Describe 'Test-TcpkQtSurface' {
             $f.Count       | Should -Be 1
             $f[0].Severity | Should -Be 'HIGH'
             $f[0].Evidence | Should -Match 'remote\.qml'
+            $f[0].Confidence | Should -Be 'Inferred'
         }
     }
 

@@ -18,12 +18,14 @@ function Test-TcpkCredentialLiterals {
 
     THE SIGNAL. The name that is missing from the argument is present on the PARAMETER.
     Get-TcpkCredentialLiteralVerdicts reads the IL, finds calls to APIs whose entire purpose
-    is to accept a credential, and reports the ones whose arguments are string constants.
+    is to accept a credential, and reports the ones with string constants loaded just before
+    the call.
     That does not depend on what the secret looks like, so a weak password is as detectable
     as a strong one.
 
-    SEVERITY. HIGH, not CRITICAL. The literal reaching a credential API is proven from IL,
-    but whether the credential is live is a separate question this check does not answer.
+    SEVERITY. HIGH, not CRITICAL. The IL shows a literal loaded just before a credential API
+    call, not that it reaches the secret parameter, so the finding is a lead (Inferred).
+    Whether the credential is live is a separate question this check does not answer.
     Invoke-TcpkSecretRecovery and Test-TcpkCredentialLiveness are the cmdlets that establish
     that, and a confirmed live credential is what earns CRITICAL.
 
@@ -72,21 +74,21 @@ function Test-TcpkCredentialLiterals {
             $litTotal = 0
             foreach ($s in $sites) { $litTotal = $litTotal + [int]$s.LiteralCount }
 
-            $ev = "$litTotal string literal(s) loaded as arguments to " + ($apis -join ', ') +
+            $ev = "$litTotal string literal(s) loaded just before a call to " + ($apis -join ', ') +
                   " at $($first.Type)::$($first.Method) ($($first.Token))"
             New-TcpkFinding -Module 'creds' -RuleId 'secrets.code-literal-credential' `
-                -Severity 'HIGH' -Confidence 'Confirmed (IL)' `
-                -Title "Credential passed as a hardcoded literal in $($pe.Name): $($first.Type)::$($first.Method)" `
+                -Severity 'HIGH' -Confidence 'Inferred' `
+                -Title "Hardcoded literal loaded before a credential API call in $($pe.Name): $($first.Type)::$($first.Method)" `
                 -File $pe.FullName `
                 -Evidence $ev `
                 -Cwe @('CWE-798', 'CWE-259') `
-                -Description ("String constants are loaded straight into an API that takes a credential, so the " +
-                    "secret is compiled into this assembly. Every copy of the application carries it, anyone who " +
+                -Description ("String constants are loaded just before a call to an API that takes a credential. " +
+                    "If they are its arguments, the secret is compiled into this assembly. Every copy of the application carries it, anyone who " +
                     "has the binary can read it with a decompiler, and it cannot be changed without shipping a new " +
                     "build. A credential in code is also missed by name-based and entropy-based secret scanning, " +
                     "because the argument carries no key name and a short password scores low on entropy, so this " +
                     "frequently survives review that caught the same secret in configuration. " +
-                    "IL proof at $($first.Type)::$($first.Method) ($($first.Token)):`n$($first.Il)") `
+                    "IL before the call at $($first.Type)::$($first.Method) ($($first.Token)):`n$($first.Il)") `
                 -Fix ('Remove the constant and resolve the credential at runtime from an OS credential store ' +
                     '(DPAPI / Windows Credential Manager) or a secrets service. Treat the embedded value as ' +
                     'disclosed and rotate it, since it has shipped to everyone holding this binary.')

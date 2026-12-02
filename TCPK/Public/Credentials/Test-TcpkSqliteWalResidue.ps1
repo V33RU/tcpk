@@ -17,11 +17,11 @@ function Test-TcpkSqliteWalResidue {
 
     This scans each sidecar's raw bytes for credential-shaped strings. It does NOT
     parse the SQLite page format (that would need the schema); a raw string scan
-    over the sidecar is enough to prove residue and is the same technique a local
+    over the sidecar is enough to flag residue and is the same technique a local
     attacker would use.
 
     Rules:
-      localdb.sqlite-wal-residue     HIGH   Confirmed  A <db>-wal / <db>-journal
+      localdb.sqlite-wal-residue     HIGH   Inferred   A <db>-wal / <db>-journal
                                                         sidecar contains a
                                                         credential-shaped string
                                                         (token / bearer / password /
@@ -92,7 +92,7 @@ function Test-TcpkSqliteWalResidue {
                     $sample = $mm.Value
                     if ($sample.Length -gt 12) { $sample = $sample.Substring(0, 6) + '***' + $sample.Substring($sample.Length - 3, 3) }
                     New-TcpkFinding -Module 'creds' -RuleId 'localdb.sqlite-wal-residue' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
                         -Title "Credential residue in SQLite sidecar: $($f.Name) ($($c.Id))" `
                         -File $f.FullName -Evidence "match=$($c.Id) sample=$sample" `
                         -Cwe @('CWE-212','CWE-312','CWE-522') `

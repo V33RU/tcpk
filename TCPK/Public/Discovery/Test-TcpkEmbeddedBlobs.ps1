@@ -84,16 +84,23 @@ function Test-TcpkEmbeddedBlobs {
                 default      { 'INFO' }
             }
             $rule = "embedded.$($h.Class)"
+            # Key signatures have no validator: a header string match, the key body is not parsed.
+            $conf = 'Confirmed'
+            $basis = "Detection basis: $($h.Validated). "
+            if ($h.Class -eq 'key') {
+                $conf = 'Inferred'
+                $basis = 'It was matched on its header string only; the key body was not parsed. '
+            }
 
             New-TcpkFinding -Module 'static' -RuleId $rule `
-                -Severity $sev -Confidence 'Confirmed' `
+                -Severity $sev -Confidence $conf `
                 -Title "$($h.Name) embedded at offset 0x$($h.Offset.ToString('x')) in $($f.Name)" `
                 -File $f.FullName `
                 -Evidence "offset=0x$($h.Offset.ToString('x')) ($($h.Offset)) format=$($h.Name) validated=$($h.Validated)" `
                 -Cwe @('CWE-912') `
                 -AttributionBasis 'established-footprint' `
                 -Description ("A $($h.Name) starts at offset 0x$($h.Offset.ToString('x')) inside this file, which is " +
-                    "not the file's own format. It was confirmed by $($h.Validated), not by a bare magic-byte match. " +
+                    "not the file's own format. " + $basis +
                     'Content embedded at an undeclared offset does not appear in a directory listing and is not ' +
                     'covered by the checks that scan files on disk, so carve it out and scan it separately.') `
                 -Fix 'Carve the region and audit it as its own artifact. If it is a legitimate resource, no action beyond knowing it is there.'

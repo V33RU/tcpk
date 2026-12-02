@@ -57,7 +57,8 @@ function ConvertFrom-TcpkTamperLog {
     }
 
     $findings = New-Object 'System.Collections.Generic.List[object]'
-    $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.tamper-applied' -Severity 'HIGH' -Confidence 'Confirmed (dynamic)' `
+    # Lead: this measures that TCPK's own addon rewrote traffic, not any server-side flaw.
+    $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.tamper-applied' -Severity 'HIGH' -Confidence 'Inferred' `
         -Title "Modified $($applied.Count) live request/response(s) in flight" -File $Target `
         -Evidence (($applied | Select-Object -First 8) -join ' | ') -Cwe @('CWE-602', 'CWE-807') `
         -Description "TCPK modified the app's traffic in flight via the mitmproxy tamper addon. Use this to probe whether the backend re-validates client-supplied values (authorization, role, price, injection) SERVER-side rather than trusting the client -- if a tampered value is honoured, the server trusts the client." `
@@ -75,7 +76,8 @@ function ConvertFrom-TcpkTamperLog {
             if ($code -ge 200 -and $code -lt 400) { $accepted += $code } else { $rejected += $code }
         }
         if ($accepted.Count) {
-            $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.tamper-accepted' -Severity 'HIGH' -Confidence 'Confirmed (dynamic)' `
+            # Lead: only the status code is measured, not whether the tampered value changed the outcome.
+            $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.tamper-accepted' -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "Server returned success to $($accepted.Count) tampered request(s)" -File $Target `
                 -Evidence ("tampered-request response codes: " + (($accepted | Select-Object -First 8) -join ', ')) -Cwe @('CWE-602','CWE-639','CWE-807') `
                 -Description "For $($accepted.Count) request(s) whose security-relevant value TCPK altered in flight, the backend returned a 2xx/3xx success. That is the differential signal that the server may be TRUSTING the client-supplied value rather than re-validating it -- the class behind broken access control / IDOR / price or role tampering. Confirm the tampered field actually changed the outcome (not a static page)." `
@@ -201,19 +203,22 @@ function ConvertFrom-TcpkInterceptCapture {
             if ($dec -match '^(.*?):(.*)$') {
                 $user = $matches[1]; $pass = $matches[2]
                 if ($credSeen.Add("basic|$hst|$user")) {
+                    # Decoded header: over http the credential bytes were on the wire in clear (proven).
+                    # Over https they were only readable through TCPK's own TLS interception (lead).
                     $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.cleartext-credential' `
-                        -Severity $(if ($isHttp) { 'CRITICAL' } else { 'HIGH' }) -Confidence 'Confirmed (dynamic)' `
+                        -Severity $(if ($isHttp) { 'CRITICAL' } else { 'HIGH' }) -Confidence $(if ($isHttp) { 'Confirmed (dynamic)' } else { 'Inferred' }) `
                         -Title 'HTTP Basic credentials observed on the wire' -File $url `
                         -Evidence ("user '$user' pass '" + (Format-TcpkMaskedSecret $pass) + "' to $hst$wire") -Cwe @('CWE-522','CWE-319') `
-                        -Description "Invoke-TcpkIntercept captured an HTTP Basic Authorization header the app sent to $hst. The credentials are recoverable by anyone who can see the traffic$wire." `
+                        -Description $(if ($isHttp) { "Invoke-TcpkIntercept captured an HTTP Basic Authorization header the app sent to $hst over plain http. The credentials are recoverable by anyone who can see the traffic." } else { "Invoke-TcpkIntercept captured an HTTP Basic Authorization header the app sent to $hst over https$wire. Only an attacker who can break or intercept that TLS session could read it; confirm whether certificate validation can be bypassed." }) `
                         -Fix 'Do not use HTTP Basic auth for the app credential; use a short-lived token over pinned TLS. Rotate the exposed credential.'))
                 }
             }
         }
         elseif ($auth -match '^(?i)Bearer\s+(.+?)\s*$') {
             if ($tokSeen.Add("bearer|$hst")) {
+                # Over http the token was on the wire in clear (proven); over https only TCPK's own CA read it (lead).
                 $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.session-token' `
-                    -Severity $(if ($isHttp) { 'HIGH' } else { 'MEDIUM' }) -Confidence 'Confirmed (dynamic)' `
+                    -Severity $(if ($isHttp) { 'HIGH' } else { 'MEDIUM' }) -Confidence $(if ($isHttp) { 'Confirmed (dynamic)' } else { 'Inferred' }) `
                     -Title 'Bearer/session token observed on the wire' -File $url `
                     -Evidence ('Authorization: Bearer ' + (Format-TcpkMaskedSecret ("$($matches[1])")) + " to $hst$wire") -Cwe @('CWE-522','CWE-319') `
                     -Description "The app sent a bearer token to $hst$wire. A captured token can be replayed for the lifetime of its validity." `
@@ -227,11 +232,12 @@ function ConvertFrom-TcpkInterceptCapture {
             foreach ($m in [regex]::Matches($hay, $rx)) {
                 $pname = $m.Groups[1].Value; $pval = $m.Groups[2].Value
                 if ($credSeen.Add("param|$hst|$pname|$pval")) {
+                    # Lead: a parameter-name regex hit only ('pass=' also matches 'bypass=').
                     $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.cleartext-credential' `
-                        -Severity $(if ($isHttp) { 'CRITICAL' } else { 'HIGH' }) -Confidence 'Confirmed (dynamic)' `
-                        -Title 'Credential/secret parameter observed in a request' -File $url `
+                        -Severity $(if ($isHttp) { 'CRITICAL' } else { 'HIGH' }) -Confidence 'Inferred' `
+                        -Title 'Credential/secret-named parameter observed in a request' -File $url `
                         -Evidence ("$pname = " + (Format-TcpkMaskedSecret $pval) + " to $hst$wire") -Cwe @('CWE-522','CWE-319') `
-                        -Description "The app sent a '$pname' value to $hst in the request$wire. Treat it as an exposed secret." `
+                        -Description "The app sent a '$pname' value to $hst in the request$wire. The parameter name matches a secret pattern; confirm the value is a real credential." `
                         -Fix 'Never place credentials/secrets in URLs or unencrypted request bodies; use a proper auth flow over pinned TLS.'))
                 }
             }
@@ -246,11 +252,12 @@ function ConvertFrom-TcpkInterceptCapture {
                 foreach ($m in [regex]::Matches($respHay, $rx)) {
                     $pname = $m.Groups[1].Value; $pval = $m.Groups[2].Value
                     if ($credSeen.Add("resp|$hst|$pname|$pval")) {
+                        # Lead: a field-name regex hit on the response body only.
                         $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.secret-in-response' `
-                            -Severity 'HIGH' -Confidence 'Confirmed (dynamic)' `
-                            -Title 'Credential/secret returned in a response body' -File $url `
+                            -Severity 'HIGH' -Confidence 'Inferred' `
+                            -Title 'Credential/secret-named field returned in a response body' -File $url `
                             -Evidence ("$pname = " + (Format-TcpkMaskedSecret $pval) + " from $hst$wire") -Cwe @('CWE-200','CWE-359') `
-                            -Description "The server at $hst returned a '$pname' value in its response body$wire. A response that hands back a credential / secret / token is a data-exposure sink -- captured on the wire and reachable by any client that can make the call." `
+                            -Description "The server at $hst returned a '$pname' value in its response body$wire. The field name matches a secret pattern; confirm it is a real credential and that the caller is not entitled to it. A response that hands back a credential / secret / token is a data-exposure sink." `
                             -Fix 'Never return secrets/credentials in a response body; return opaque handles and scope every field to the authenticated caller.'))
                     }
                 }
@@ -258,8 +265,9 @@ function ConvertFrom-TcpkInterceptCapture {
             # JWT-shaped token returned to the client (replayable session material)
             $jm = [regex]::Match($respHay, 'eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}')
             if ($jm.Success -and $tokSeen.Add("resp-jwt|$hst")) {
+                # Over http the token was on the wire in clear; over https only TCPK's own CA read it (lead).
                 $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.token-in-response' `
-                    -Severity $(if ($isHttp) { 'HIGH' } else { 'MEDIUM' }) -Confidence 'Confirmed (dynamic)' `
+                    -Severity $(if ($isHttp) { 'HIGH' } else { 'MEDIUM' }) -Confidence $(if ($isHttp) { 'Confirmed (dynamic)' } else { 'Inferred' }) `
                     -Title 'JWT / session token returned in a response body' -File $url `
                     -Evidence ('JWT ' + (Format-TcpkMaskedSecret $jm.Value) + " from $hst$wire") -Cwe @('CWE-522') `
                     -Description "The server returned a JWT-shaped token in its response$wire. Captured on the wire (or logged), it can be replayed for its validity window." `
@@ -267,8 +275,9 @@ function ConvertFrom-TcpkInterceptCapture {
             }
             # PII returned in the response: US SSN (dashed) and Luhn-valid payment card (PAN)
             if (($sm = [regex]::Match($respHay, '\b\d{3}-\d{2}-\d{4}\b')).Success -and $credSeen.Add("pii-ssn|$hst")) {
+                # Lead: an SSN-shaped regex hit; the value is not shown to be an SSN.
                 $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.pii-in-response' `
-                    -Severity 'MEDIUM' -Confidence 'Confirmed (dynamic)' `
+                    -Severity 'MEDIUM' -Confidence 'Inferred' `
                     -Title 'US SSN pattern returned in a response body' -File $url `
                     -Evidence "SSN-shaped value observed in the response from $hst$wire" -Cwe @('CWE-359') `
                     -Description "The server returned a value matching a US SSN in its response$wire. Confirm it is the caller's OWN data and minimized; PII on the wire is an exposure." `
@@ -277,9 +286,10 @@ function ConvertFrom-TcpkInterceptCapture {
             foreach ($cm in [regex]::Matches($respHay, '\b(?:\d[ -]?){13,19}\b')) {
                 if (-not (Test-TcpkLuhn $cm.Value)) { continue }
                 if ($credSeen.Add("pii-pan|$hst")) {
+                    # Lead: a Luhn-valid digit run; order numbers and IDs can pass Luhn too.
                     $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.pii-in-response' `
-                        -Severity 'MEDIUM' -Confidence 'Confirmed (dynamic)' `
-                        -Title 'Payment-card (PAN) returned in a response body' -File $url `
+                        -Severity 'MEDIUM' -Confidence 'Inferred' `
+                        -Title 'Payment-card-shaped (PAN, Luhn-valid) number returned in a response body' -File $url `
                         -Evidence "Luhn-valid card number observed in the response from $hst$wire" -Cwe @('CWE-359') `
                         -Description "The server returned a Luhn-valid payment-card number in its response$wire. Confirm PCI scope and that the PAN is masked / tokenized rather than returned in full." `
                         -Fix 'Never return a full PAN; return only the last four digits (or a token) over pinned TLS.'))
@@ -373,8 +383,9 @@ function ConvertFrom-TcpkHookCapture {
             if ($dec -match '^(.*?):(.*)$') {
                 $u = $matches[1]; $p = $matches[2]
                 if ($credSeen.Add("basic|$u")) {
+                    # Lead: read through TCPK's own in-process hook, so network exposure is not measured.
                     $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.cleartext-credential' `
-                        -Severity 'HIGH' -Confidence 'Confirmed (dynamic)' `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
                         -Title 'HTTP Basic credentials captured via API hook' -File 'hook' `
                         -Evidence ("user '$u' pass '" + (Format-TcpkMaskedSecret $p) + "' (hooked $func)") -Cwe @('CWE-522') `
                         -Description "Recovered HTTP Basic credentials by hooking $func inside the process, so TLS / certificate pinning did not prevent capture. Assess whether the credential is also network-exposed (proxy mode) or only recoverable with local code execution." `
@@ -385,8 +396,9 @@ function ConvertFrom-TcpkHookCapture {
         # bearer / session token
         if ($data -match '(?im)Authorization:\s*Bearer\s+([^\r\n]+)') {
             if ($tokSeen.Add('bearer')) {
+                # Lead: read through TCPK's own in-process hook, so network exposure is not measured.
                 $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.session-token' `
-                    -Severity 'MEDIUM' -Confidence 'Confirmed (dynamic)' `
+                    -Severity 'MEDIUM' -Confidence 'Inferred' `
                     -Title 'Bearer/session token captured via API hook' -File 'hook' `
                     -Evidence ('Bearer ' + (Format-TcpkMaskedSecret ("$($matches[1])".Trim())) + " (hooked $func)") -Cwe @('CWE-522') `
                     -Description "Captured a bearer token by hooking $func. A captured token can be replayed within its validity." `
@@ -398,9 +410,10 @@ function ConvertFrom-TcpkHookCapture {
         foreach ($m in [regex]::Matches($data, $rx)) {
             $pn = $m.Groups[1].Value; $pv = $m.Groups[2].Value
             if ($credSeen.Add("param|$pn|$pv")) {
+                # Lead: a parameter-name regex hit, read through TCPK's own in-process hook.
                 $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.cleartext-credential' `
-                    -Severity 'HIGH' -Confidence 'Confirmed (dynamic)' `
-                    -Title 'Credential/secret parameter captured via API hook' -File 'hook' `
+                    -Severity 'HIGH' -Confidence 'Inferred' `
+                    -Title 'Credential/secret-named parameter captured via API hook' -File 'hook' `
                     -Evidence ("$pn = " + (Format-TcpkMaskedSecret $pv) + " (hooked $func)") -Cwe @('CWE-522') `
                     -Description "The app sent a '$pn' value, recovered by hooking $func in the process regardless of transport encryption." `
                     -Fix 'Do not send credentials/secrets in the clear inside the protocol; use a proper auth flow.'))
@@ -410,8 +423,9 @@ function ConvertFrom-TcpkHookCapture {
     }
 
     if ($tlsSeen) {
+        # Lead: this measures TCPK's own hook, not a flaw in the target.
         $findings.Add((New-TcpkFinding -Module 'network' -RuleId 'intercept.api-hook-plaintext' `
-            -Severity 'LOW' -Confidence 'Confirmed (dynamic)' `
+            -Severity 'LOW' -Confidence 'Inferred' `
             -Title 'TLS plaintext recovered via in-process API hook' -File 'hook' `
             -Evidence 'plaintext captured at the SSL/TLS API (SSL_write/SSL_read or SChannel)' -Cwe @('CWE-319') `
             -Description "Plaintext was recovered by hooking the TLS functions inside the process, demonstrating that transport encryption and certificate pinning do not protect the data from code running in the app context (a malicious dependency, a local attacker, or the tester). This is the interception capability, not a remote vulnerability by itself." `

@@ -11,10 +11,10 @@ function Test-TcpkSecureStringUsage {
                                                           reference anywhere in first-party PE text. Triage
                                                           hint for apps that handle passwords / tokens.
 
-      creds.securestring-reversible HIGH     Confirmed   A shipped .ps1 uses ConvertTo-SecureString /
+      creds.securestring-reversible HIGH     Inferred    A shipped .ps1 uses ConvertTo-SecureString /
                                                           ConvertFrom-SecureString in a form that is fully
                                                           reversible for anyone who has the same script.
-                                                          Three shapes fire:
+                                                          Three shapes fire, all Inferred (regex over script text):
                                                             a) `ConvertTo-SecureString "literal" -AsPlainText -Force`
                                                                - a plaintext credential embedded verbatim
                                                             b) `ConvertFrom-SecureString -Key @(<literal bytes>)`
@@ -144,7 +144,7 @@ function Test-TcpkSecureStringUsage {
             if (-not $lit) { continue }
             $masked = if ($lit.Length -le 3) { '***' } else { $lit.Substring(0,1) + '***' + $lit.Substring($lit.Length-1,1) }
             New-TcpkFinding -Module 'memory' -RuleId 'creds.securestring-reversible' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "$($f.Name) constructs a SecureString from a hardcoded plaintext literal" `
                 -File $f.FullName -Evidence "ConvertTo-SecureString $masked -AsPlainText -Force (len=$($lit.Length))" `
                 -Cwe @('CWE-798','CWE-259') `
@@ -163,7 +163,7 @@ function Test-TcpkSecureStringUsage {
             $keyExpr = $m.Groups[1].Value.Trim()
             if (-not (_IsLongByteLiteral $keyExpr)) { continue }
             New-TcpkFinding -Module 'memory' -RuleId 'creds.securestring-reversible' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "$($f.Name) serialises a SecureString with a literal -Key" `
                 -File $f.FullName -Evidence "ConvertFrom-SecureString -Key $($keyExpr.Substring(0, [Math]::Min(80, $keyExpr.Length)))" `
                 -Cwe @('CWE-798','CWE-321') `
@@ -180,7 +180,7 @@ function Test-TcpkSecureStringUsage {
             $keyExpr = if ($m.Groups['keyA'].Success -and $m.Groups['keyA'].Value) { $m.Groups['keyA'].Value } else { $m.Groups['keyB'].Value }
             if (-not (_IsLongByteLiteral $keyExpr)) { continue }
             New-TcpkFinding -Module 'memory' -RuleId 'creds.securestring-reversible' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "$($f.Name) ships an encrypted SecureString blob alongside its literal -Key" `
                 -File $f.FullName -Evidence 'ConvertTo-SecureString "<b64-blob>" -Key <literal bytes> in same statement' `
                 -Cwe @('CWE-798','CWE-321') `

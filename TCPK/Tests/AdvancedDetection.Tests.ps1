@@ -31,7 +31,7 @@ Describe 'Squirrel updater detection (electron.squirrel-updater)' {
         $sq = $findings | Where-Object { $_.RuleId -eq 'electron.squirrel-updater' }
         $sq | Should -Not -BeNullOrEmpty
         $sq.Severity | Should -Be 'LOW'
-        $sq.Confidence | Should -Be 'Confirmed'
+        $sq.Confidence | Should -Be 'Inferred'
     }
 }
 

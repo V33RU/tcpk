@@ -47,10 +47,10 @@ Describe 'Electron cert-validation bypass detection' {
         $f = @(Test-TcpkElectron -Path $script:safe | Where-Object RuleId -eq 'electron.cert-validation-bypass')
         @($f).Count | Should -Be 0
     }
-    It 'flags rejectUnauthorized:false as Confirmed' {
+    It 'flags rejectUnauthorized:false as Inferred (text match, not a proven bypass)' {
         $f = @(Test-TcpkElectron -Path $script:disable | Where-Object RuleId -eq 'electron.cert-validation-bypass')
         @($f).Count    | Should -BeGreaterThan 0
-        $f[0].Confidence | Should -Be 'Confirmed'
+        $f[0].Confidence | Should -Be 'Inferred'
     }
 }
 

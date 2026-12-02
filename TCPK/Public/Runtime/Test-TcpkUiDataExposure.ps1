@@ -90,7 +90,7 @@ function Test-TcpkUiDataExposure {
                                 $sample = $sample.Substring(0, 4) + '***' + $sample.Substring($sample.Length - 3, 3)
                             }
                             New-TcpkFinding -Module 'runtime' -RuleId 'ui.secret-in-window-title' `
-                                -Severity 'HIGH' -Confidence 'Confirmed (dynamic)' `
+                                -Severity 'HIGH' -Confidence 'Inferred' `
                                 -Title "Secret-shaped value in a window caption of $($p.Name)" `
                                 -File "$($p.Name) (PID $($p.Id))" `
                                 -Evidence ("rule=$($r.name); sample=$sample") `

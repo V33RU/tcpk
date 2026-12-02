@@ -113,7 +113,7 @@ function Test-TcpkNativeCertFlags {
 
         if ($s.Count) {
             New-TcpkFinding -Module 'network' -RuleId 'tls.script-verify-disabled' `
-                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "Shipped script disables certificate verification: $($f.Name)" `
                 -File $f.FullName -Evidence (($s | Select-Object -Unique) -join '; ') `
                 -Cwe @('CWE-295') `
