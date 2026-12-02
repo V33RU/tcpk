@@ -3,24 +3,51 @@
 # session; FAILS CLOSED (returns an empty set with no network) so it never blocks an audit or
 # turns a real match into a false-clean. Consumed by Get-TcpkCveMatches (sets match.Kev), which
 # the HTML report (KEV badge) and exploit plan already render.
+#
+# A failed read is not quiet and not cached. It used to log at Verbose only and store the
+# empty set, and an empty HashSet is truthy, so every later call in the session got the empty
+# set back with no retry and no message: every match showed Kev=false and nothing said why.
 
 $script:TcpkKevCache = $null
+$script:TcpkKevUri   = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
 
 function Get-TcpkKevSet {
     [CmdletBinding()]
     param([switch]$Force)
-    if ($script:TcpkKevCache -and -not $Force) { return , $script:TcpkKevCache }
+    # Only a non-empty set counts as cached.
+    if (-not $Force -and $null -ne $script:TcpkKevCache -and $script:TcpkKevCache.Count -gt 0) { return , $script:TcpkKevCache }
     $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $url = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
+    $why = ''
     try {
         $old = $ProgressPreference
         $ProgressPreference = 'SilentlyContinue'
-        try { $resp = Invoke-RestMethod -Uri $url -TimeoutSec 25 -ErrorAction Stop }
+        try { $resp = Invoke-RestMethod -Uri $script:TcpkKevUri -TimeoutSec 25 -ErrorAction Stop }
         finally { $ProgressPreference = $old }
         foreach ($v in @($resp.vulnerabilities)) { if ($v.cveID) { [void]$set.Add("$($v.cveID)".Trim()) } }
+        # HTTP 200 with no rows is a proxy page or a changed feed, not an empty catalog.
+        if ($set.Count -eq 0) { $why = 'the feed returned no CVE entries' }
     } catch {
-        Write-Verbose "TCPK KEV fetch failed (fails closed, no enrichment): $($_.Exception.Message)"
+        $why = "$($_.Exception.Message)"
+    }
+    if ($why) {
+        Register-TcpkKevFailure -Reason $why
+        return , $set   # empty and NOT cached, so the next call retries
     }
     $script:TcpkKevCache = $set
     return , $set   # comma: prevent PS from unrolling the HashSet into an Object[] (drops the comparer)
+}
+
+# Warn, count it as a CveLookupFailed scan skip, and mark the CVE session (KevFailed).
+# In an audit the KEV gap is stated from the session: a KEV note in the evidence of each CVE
+# finding, a note in the HTML CVE section, and tcpk:kev-lookup = failed in the SBOM.
+# The CveLookupFailed coverage text says OSV/NVD could not be reached, which is false when only
+# KEV failed (matching ran). So Invoke-TcpkAudit does not rebuild the coverage finding for a
+# KEV-only failure, and a standalone Test-TcpkScanCoverage still shows that text. A KEV skip
+# kind of its own needs _Reparse.ps1 and Test-TcpkScanCoverage.
+function Register-TcpkKevFailure {
+    [CmdletBinding()] param([Parameter(Mandatory)][string]$Reason)
+    Write-Warning "CISA KEV list could not be read ($Reason); no CVE match was checked against it this run, so a missing KEV flag means unknown, not 'not exploited'."
+    try { Add-TcpkScanSkip -Kind 'CveLookupFailed' -ItemPath "CISA KEV list: $Reason" }
+    catch { Write-Warning "Could not record the KEV gap in the scan coverage: $($_.Exception.Message)" }
+    Register-TcpkCveSessionFailure -Part 'Kev' -Reason $Reason
 }

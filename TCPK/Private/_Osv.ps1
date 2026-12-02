@@ -1,38 +1,42 @@
 #requires -Version 5.1
-# OSV (osv.dev) ONLINE CVE enrichment -- the ONLY networked CVE path in TCPK, and strictly
-# opt-in (Get-TcpkCveMatches -OnlineCve / Invoke-TcpkAudit -OnlineCve). TCPK is offline by
-# default; when enabled this sends ONLY public component identifiers (package name + version
-# + ecosystem) to https://api.osv.dev -- never findings, secrets, file contents, or the target
-# name. It fails CLOSED: any network or parse error returns nothing and caches nothing, so the
-# next run retries rather than reading back a fabricated clean entry. Failing closed is correct,
+# OSV (osv.dev) ONLINE CVE enrichment for package ecosystems. It is one of three networked CVE
+# sources: NVD by CPE for native libraries and runtimes (_Nvd.ps1) and the CISA KEV feed
+# (_Kev.ps1) are the others. Get-TcpkCveMatches always queries live; Invoke-TcpkAudit runs it
+# only with -OnlineCve, so a default audit is offline. This sends ONLY public component
+# identifiers (package name + version + ecosystem) to https://api.osv.dev -- never findings,
+# secrets, file contents, or the target name. It fails CLOSED: any network or parse error
+# returns nothing and caches nothing, so the next run retries rather than reading back a
+# fabricated clean entry. Failing closed is correct,
 # but it is not silent by itself: TCPK ships NO offline CVE data, so a failed query means the
 # component was never checked against any source, and zero CVE findings then looks exactly like
 # an app with no vulnerable dependencies. The gap is registered via
-# Add-TcpkScanSkip 'CveLookupFailed' so Test-TcpkScanCoverage states it in the report.
+# Add-TcpkScanSkip 'CveLookupFailed'. Invoke-TcpkAudit runs Test-TcpkScanCoverage again after
+# the CVE step when that count grew, so the coverage finding states it in the report.
 
 $script:TcpkOsvBatchUri = 'https://api.osv.dev/v1/querybatch'
 $script:TcpkOsvVulnUri  = 'https://api.osv.dev/v1/vulns'
 
 # PURE: map one OSV vulnerability record to a match object matching Get-TcpkCveMatches' shape.
-# Kept side-effect-free so it can be unit-tested without the network.
+# Kept side-effect-free so it can be unit-tested without the network. Helpers in _OsvMatch.ps1.
+# $Ecosystem and $File come from the collector that found the component.
 function ConvertFrom-TcpkOsvVuln {
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Vuln, [string]$Package, [string]$ShippedVersion)
+    param([Parameter(Mandatory)]$Vuln, [string]$Package, [string]$ShippedVersion,
+          [string]$Ecosystem, [string]$File)
 
     # Prefer a CVE alias as the displayed id; fall back to the native OSV id (e.g. GHSA-...).
     $id = "$($Vuln.id)"
     $cve = @($Vuln.aliases) | Where-Object { "$_" -match '^(?i)CVE-\d' } | Select-Object -First 1
     if ($cve) { $id = "$cve" }
+    # CVE id for KEV and dedup. Same as $id when aliases had one, else taken from summary/details.
+    $cveAlias = Get-TcpkOsvCveAlias -Vuln $Vuln
+    $aliases = @(@($Vuln.id) + @($Vuln.aliases) | ForEach-Object { "$_" } | Where-Object { $_ })
 
-    # First 'fixed' event across any affected range = the fixed version.
-    $fixed = $null
-    foreach ($aff in @($Vuln.affected)) {
-        foreach ($rng in @($aff.ranges)) {
-            foreach ($ev in @($rng.events)) { if ($ev.fixed) { $fixed = "$($ev.fixed)"; break } }
-            if ($fixed) { break }
-        }
-        if ($fixed) { break }
-    }
+    # Fixed version of the range that holds the shipped version, for this package only.
+    $fixed = Select-TcpkOsvFixedVersion -Vuln $Vuln -Package $Package -Ecosystem $Ecosystem -ShippedVersion $ShippedVersion
+    $fixNote = ''
+    if ($null -eq $fixed) { $fixNote = " TCPK could not place $ShippedVersion in any OSV range for $Package, so no fixed version is shown." }
+    elseif (-not $fixed)  { $fixNote = ' OSV lists no fixed version for this release line.' }
 
     # Severity band: GHSA records carry database_specific.severity (CRITICAL/HIGH/...). CVSS
     # vectors are present too but we do not recompute a v3 score here -> leave UNKNOWN if absent.
@@ -44,15 +48,21 @@ function ConvertFrom-TcpkOsvVuln {
 
     $summary = "$($Vuln.summary)"; if (-not $summary) { $summary = "$($Vuln.details)" }
     if ($summary.Length -gt 300) { $summary = $summary.Substring(0, 297) + '...' }
+    $summary = "$summary$fixNote"
 
     $refs = @(@($Vuln.references) | ForEach-Object { "$($_.url)" } | Where-Object { $_ } | Select-Object -First 4)
     if (-not $refs.Count) { $refs = @("https://osv.dev/vulnerability/$($Vuln.id)") }
 
+    # The file the collector read (deps.json, METADATA, a jar, a PE). No file: say only OSV.
+    $src = $File
+    if (-not $src) { $src = '(OSV)' }
+
     [pscustomobject]@{
-        Cve = $id; Package = $Package; ShippedVersion = $ShippedVersion; FixedVersion = $fixed
+        Cve = $id; CveAlias = $cveAlias; Aliases = $aliases
+        Package = $Package; ShippedVersion = $ShippedVersion; FixedVersion = $fixed
         Status = 'Vulnerable'; Confidence = 'Confirmed (OSV)'; Severity = $sev
         Area = 'Dependency (OSV)'; Cwe = @(); Title = "$($Vuln.summary)"; Summary = $summary
-        Kev = $false; References = $refs; Exploit = $null; File = '(deps.json / OSV)'; Source = 'osv.dev'
+        Kev = $false; References = $refs; Exploit = $null; File = $src; Source = 'osv.dev'
     }
 }
 
@@ -62,7 +72,7 @@ function ConvertFrom-TcpkOsvVuln {
 # entirely -- not even printing the warning again. The report then stated the components
 # "were matched live against OSV", and Export-TcpkSbom wrote an empty vulnerabilities[]
 # into the CycloneDX BOM. A silent, self-perpetuating false negative on the only CVE path
-# in the tool, in a machine-readable artifact a client's pipeline ingests as truth.
+# for package ecosystems, in a machine-readable artifact a client's pipeline ingests as truth.
 #
 # Two of the three ways to get there need no network failure at all: the MaxDetail cap and
 # a single per-vuln detail fetch that 404s or times out both used to leave the affected
@@ -88,8 +98,9 @@ function Get-TcpkOsvQueryStatus {
     $script:TcpkOsvLastQuery
 }
 
-# Audit-wide roll-up across every ecosystem queried in one run. Invoke-TcpkAudit reads this
-# to decide whether the report may claim the components were matched live.
+# Audit-wide roll-up across every ecosystem queried in one run, plus the NVD and KEV
+# counters. Invoke-TcpkAudit reads it through Get-TcpkCveLookupSummary to decide what the
+# report may say about the CVE step.
 function Reset-TcpkOsvSession {
     [CmdletBinding()] param()
     $script:TcpkOsvSession = [pscustomobject]@{
@@ -98,7 +109,82 @@ function Reset-TcpkOsvSession {
         Truncated  = $false
         Incomplete = 0        # components queried but not definitively answered
         Reasons    = (New-Object 'System.Collections.Generic.List[string]')
+        # Whole CVE step, not just OSV. Inventory counts components handed to OSV or NVD,
+        # cache hits included. Zero means nothing CVE-addressable was identified, which is a
+        # different fact from a lookup that failed.
+        Inventory    = 0
+        OsvCached    = 0          # OSV components answered from a fresh cache entry, no network
+        NvdQueried   = 0
+        NvdFailures  = 0
+        KevFailed    = $false     # CISA KEV list could not be read; Kev=false means unknown
+        KevFailures  = 0          # KEV read failures, each also one CveLookupFailed scan skip
+        EngineFailed = $false     # Get-TcpkCveMatches itself threw
+        RuntimeReadFailed = $false  # the Electron/Node version inside the main exe could not be read (local, not network)
     }
+}
+
+# NVD side of the roll-up. Get-TcpkNvdMatches calls this once per CPE it sends.
+function Add-TcpkNvdSessionQuery {
+    [CmdletBinding()] param([switch]$Failed, [string]$Reason)
+    $s = Get-TcpkOsvSession
+    $s.Inventory++
+    $s.NvdQueried++
+    if ($Failed) {
+        $s.NvdFailures++
+        if ($Reason) { $s.Reasons.Add("NVD: $Reason") }
+    }
+}
+
+# A CVE step that failed outside the OSV and NVD queries: the KEV list, or the whole engine.
+function Register-TcpkCveSessionFailure {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][ValidateSet('Kev', 'Engine')][string]$Part, [string]$Reason)
+    $s = Get-TcpkOsvSession
+    if ($Part -eq 'Kev') { $s.KevFailed = $true; $s.KevFailures++ } else { $s.EngineFailed = $true }
+    if ($Reason) { $s.Reasons.Add("${Part}: $Reason") }
+}
+
+# One state for the report and the console. -Requested is whether -OnlineCve was set.
+#   not-run        no lookup was asked for
+#   incomplete     an OSV or NVD query failed, was truncated or went unanswered, or the engine threw
+#   no-components  asked, but nothing TCPK can look up was found, so nothing was sent
+#   complete       every identified component got an answer (inventory > 0)
+# A KEV failure does not change the state: matching finished, only the KEV flag is unknown.
+function Get-TcpkCveLookupSummary {
+    [CmdletBinding()] param([bool]$Requested = $true)
+    $s = Get-TcpkOsvSession
+    $state = 'complete'
+    if (-not $Requested) { $state = 'not-run' }
+    elseif ($s.EngineFailed -or $s.RuntimeReadFailed -or $s.Failures -gt 0 -or $s.Truncated -or $s.Incomplete -gt 0 -or $s.NvdFailures -gt 0) { $state = 'incomplete' }
+    elseif ($s.Inventory -le 0) { $state = 'no-components' }
+    [pscustomobject]@{
+        State         = $state
+        Inventory     = [int]$s.Inventory
+        OsvComponents = [int]$s.Inventory - [int]$s.NvdQueried
+        OsvCached     = [int]$s.OsvCached
+        OsvFailures   = [int]$s.Failures
+        OsvIncomplete = [int]$s.Incomplete
+        OsvTruncated  = [bool]$s.Truncated
+        NvdQueried    = [int]$s.NvdQueried
+        NvdFailures   = [int]$s.NvdFailures
+        KevFailed     = [bool]$s.KevFailed
+        EngineFailed  = [bool]$s.EngineFailed
+        RuntimeReadFailed = [bool]$s.RuntimeReadFailed
+        Reasons       = @($s.Reasons.ToArray())
+    }
+}
+
+# Plain-text list of what did not complete, for the report and the console. '' when nothing.
+function Format-TcpkCveLookupGaps {
+    [CmdletBinding()] param([Parameter(Mandatory)]$Summary)
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    if ($Summary.EngineFailed)       { $parts.Add('the CVE engine stopped with an error') }
+    if ($Summary.RuntimeReadFailed)  { $parts.Add('the bundled Electron/Node version could not be read from the main executable, so that runtime was not looked up') }
+    if ($Summary.OsvFailures -gt 0)  { $parts.Add("OSV: $($Summary.OsvFailures) query batch(es) failed") }
+    if ($Summary.OsvIncomplete -gt 0) { $parts.Add("OSV: $($Summary.OsvIncomplete) component(s) not fully answered") }
+    if ($Summary.OsvTruncated)       { $parts.Add('OSV: the per-run advisory-detail cap was reached') }
+    if ($Summary.NvdFailures -gt 0)  { $parts.Add("NVD: $($Summary.NvdFailures) of $($Summary.NvdQueried) CPE query(ies) failed") }
+    $parts -join '; '
 }
 
 function Get-TcpkOsvSession {
@@ -107,13 +193,18 @@ function Get-TcpkOsvSession {
     $script:TcpkOsvSession
 }
 
-# $true only when every OSV query this run completed and answered for every component.
-# The report's "matched live against OSV" wording is gated on this, not on the -OnlineCve
-# switch, which only says the user ASKED for a lookup.
+# $true only when every OSV component this run got an answer: no failed batch, no detail cap,
+# none unanswered, and at least one OSV component. A component answered from a fresh cache
+# entry counts; Attempted only says the network was used.
+# OSV only: it gates the Electron runtime text. The HTML report and the SBOM use
+# Get-TcpkCveLookupSummary, which also counts NVD failures and the inventory.
 function Test-TcpkOsvRunComplete {
     [CmdletBinding()] param()
     $s = Get-TcpkOsvSession
-    return ([bool]$s.Attempted -and $s.Failures -eq 0 -and -not $s.Truncated -and $s.Incomplete -eq 0)
+    # EngineFailed too: OSV may have answered and the engine then threw, so the matches were lost.
+    if ($s.EngineFailed -or $s.Failures -ne 0 -or $s.Truncated -or $s.Incomplete -ne 0) { return $false }
+    $osvInventory = [int]$s.Inventory - [int]$s.NvdQueried
+    return ([bool]$s.Attempted -or $osvInventory -gt 0)
 }
 
 # NETWORK (opt-in). Batch-query OSV for the given components, then fetch per-vuln detail and
@@ -149,16 +240,21 @@ function Get-TcpkOsvQueryNet {
         # and the report is where someone decides the dependencies are fine. With no CVE
         # findings emitted, that report is identical to one for an app with no vulnerable
         # packages. Register the gap so Test-TcpkScanCoverage states it as a coverage fact.
-        try { Add-TcpkScanSkip -Kind 'CveLookupFailed' -ItemPath "OSV querybatch ($($queries.Count) component(s)): $($st.Reason)" } catch { }
+        try { Add-TcpkScanSkip -Kind 'CveLookupFailed' -ItemPath "OSV querybatch ($($queries.Count) component(s)): $($st.Reason)" }
+        catch { Write-Warning "Could not record the OSV gap in the scan coverage: $($_.Exception.Message)" }
         Write-Warning "OSV online query failed ($($st.Reason)); nothing will be cached, so the next run retries. The dependency surface is UNTESTED for this run, not clean."
         return
     }
 
-    # results[] aligns by index to queries[]; collect unique vuln id -> first matching component,
-    # and remember which vuln ids belong to which component so a component can be marked
+    # results[] aligns by index to queries[]; collect unique vuln id -> EVERY component OSV listed
+    # it for, and remember which vuln ids belong to which component so a component can be marked
     # answered only when every one of ITS vulns was successfully enriched.
+    # One advisory often covers several queried packages (GHSA-cvvh-rhrc-wg4q lists
+    # System.Security.Cryptography.Xml and Microsoft.NetCore.App.Runtime.linux-x64). Keeping only
+    # the first component gave the others no row while still marking them answered, so they were
+    # cached as "checked, none". Ordered, so detail fetches and the cap follow query order.
     $results  = @($resp.results)
-    $idToComp = @{}
+    $idToComp = [ordered]@{}
     $compIds  = @{}
     for ($i = 0; $i -lt $comp.Count; $i++) {
         $compIds[$i] = New-Object 'System.Collections.Generic.List[string]'
@@ -166,7 +262,8 @@ function Get-TcpkOsvQueryNet {
         foreach ($v in @($results[$i].vulns)) {
             $vid = "$($v.id)"; if (-not $vid) { continue }
             $compIds[$i].Add($vid)
-            if (-not $idToComp.ContainsKey($vid)) { $idToComp[$vid] = $comp[$i] }
+            if (-not $idToComp.Contains($vid)) { $idToComp[$vid] = New-Object 'System.Collections.Generic.List[int]' }
+            if (-not $idToComp[$vid].Contains($i)) { $idToComp[$vid].Add($i) }
         }
     }
 
@@ -193,8 +290,11 @@ function Get-TcpkOsvQueryNet {
         try { $detail = Invoke-RestMethod -Uri "$script:TcpkOsvVulnUri/$vid" -TimeoutSec $TimeoutSec -ErrorAction Stop }
         catch { [void]$failed.Add($vid); continue }
         if (-not $detail) { [void]$failed.Add($vid); continue }
-        $cmp = $idToComp[$vid]
-        $out.Add( (ConvertFrom-TcpkOsvVuln -Vuln $detail -Package "$($cmp.Name)" -ShippedVersion "$($cmp.Version)") )
+        # One detail fetch, one match per component. The mapper picks each package's own range.
+        foreach ($ci in $idToComp[$vid]) {
+            $cmp = $comp[$ci]
+            $out.Add( (ConvertFrom-TcpkOsvVuln -Vuln $detail -Package "$($cmp.Name)" -ShippedVersion "$($cmp.Version)" -Ecosystem $Ecosystem -File "$($cmp.File)") )
+        }
     }
 
     # A component is ANSWERED when OSV returned a result slot for it and none of its vulns
@@ -216,6 +316,14 @@ function Get-TcpkOsvQueryNet {
 # broken/locked cache never blocks a query).
 $script:TcpkOsvCacheTtlDays = 7
 
+# Entries hold matches ConvertFrom-TcpkOsvVuln already built, so a change to what a match holds
+# must retire the old entries, or they are served for the whole TTL. Entries with no schema field
+# were written before per-package fixed versions, CveAlias and one match per component sharing an
+# advisory: the wrong fix, no KEV link, and "checked, none" for a component that lost its row.
+# Save-TcpkOsvCache stamps every entry; Get-TcpkOsvCache drops any entry whose stamp differs, and
+# the next save leaves it out. Bump this when the stored match changes.
+$script:TcpkOsvCacheSchema = 2
+
 function Get-TcpkOsvCachePath {
     $base = $env:LOCALAPPDATA
     if (-not $base) { $base = Get-TcpkWorkDir -Kind 'vulndb' }
@@ -232,16 +340,32 @@ function Get-TcpkOsvCache {
     if (Test-Path -LiteralPath $p) {
         try {
             $j = Get-Content -LiteralPath $p -Raw -ErrorAction Stop | ConvertFrom-Json
-            foreach ($prop in $j.PSObject.Properties) { $h[$prop.Name] = $prop.Value }
+            foreach ($prop in $j.PSObject.Properties) {
+                # Written by an older mapper (or no stamp at all): not served, see TcpkOsvCacheSchema.
+                if ($null -eq $prop.Value -or "$($prop.Value.schema)" -ne "$script:TcpkOsvCacheSchema") { continue }
+                $h[$prop.Name] = $prop.Value
+            }
         } catch { $h = @{} }
     }
     $h
 }
 
+# Every entry is stamped with the current schema. Callers pass only entries this version built
+# (Get-TcpkOsvMatches) or loaded, and the loader already dropped other stamps.
 function Save-TcpkOsvCache {
     [CmdletBinding()] param([Parameter(Mandatory)]$Cache)
     $p = Get-TcpkOsvCachePath
-    try { Save-TcpkJson -Value ([pscustomobject]$Cache) -Path $p -Depth 8 } catch { }
+    $outC = [ordered]@{}
+    foreach ($k in @($Cache.Keys)) {
+        $e = $Cache[$k]
+        if ($null -eq $e) { continue }
+        $o = [ordered]@{}
+        if ($e -is [System.Collections.IDictionary]) { foreach ($n in @($e.Keys)) { $o["$n"] = $e[$n] } }
+        else { foreach ($pr in $e.PSObject.Properties) { $o[$pr.Name] = $pr.Value } }
+        $o['schema'] = $script:TcpkOsvCacheSchema
+        $outC["$k"] = [pscustomobject]$o
+    }
+    try { Save-TcpkJson -Value ([pscustomobject]$outC) -Path $p -Depth 8 } catch { }
 }
 
 function Get-TcpkOsvCacheKey { param([string]$Ecosystem, [string]$Name, [string]$Version)
@@ -262,6 +386,8 @@ function Get-TcpkOsvMatches {
     )
     $comp = @($Components | Where-Object { "$($_.Name)" -and "$($_.Version)" })
     if (-not $comp.Count) { return }
+    # Counted before the cache split: a component answered from the cache was still identified.
+    (Get-TcpkOsvSession).Inventory += $comp.Count
 
     $cache = @{}
     if (-not $NoCache) { try { $cache = Get-TcpkOsvCache } catch { $cache = @{} } }
@@ -277,6 +403,7 @@ function Get-TcpkOsvMatches {
             try { $fresh = (([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse("$($entry.fetchedUtc)")).TotalDays -lt $script:TcpkOsvCacheTtlDays) } catch { $fresh = $false }
         }
         if ($fresh) {
+            (Get-TcpkOsvSession).OsvCached++
             foreach ($m in @($entry.matches)) { if ($m) { $cachedOut.Add($m) } }
         } else {
             $toQuery.Add($c)

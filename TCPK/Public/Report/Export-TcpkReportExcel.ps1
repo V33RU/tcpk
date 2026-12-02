@@ -137,13 +137,20 @@ function Export-TcpkReportExcel {
 
         # ---------- CVEs sheet (optional) ----------
         if ($CveMatches -and @($CveMatches).Count) {
-            $cveRows = foreach ($c in @($CveMatches)) {
+            # A List, not `$x = foreach { ,@(...) }`: with exactly one match that form unrolls to the
+            # bare 9-string row and the sheet writes it down column A.
+            $cveRows = New-Object 'System.Collections.Generic.List[object]'
+            foreach ($c in @($CveMatches)) {
                 # 'Fixed in' is a floor (the version where the fix first landed), so render it as
                 # ">= X" -- shipped >= this = Patched. Bare "X" read as an older-than-shipped downgrade.
                 $fixedIn = if ("$($c.FixedVersion)") { ">= $($c.FixedVersion)" } else { "-" }
-                ,@("$($c.Status)", "$($c.Severity)", "$($c.Cve)", "$($c.Package)", "$($c.ShippedVersion)", $fixedIn, "$($c.Area)", "$($c.Title)")
+                # Vulnerable + Inferred is a version-based lead, labelled as in the HTML report and SBOM.
+                $st = "$($c.Status)"
+                if ($st -eq 'Vulnerable' -and "$($c.Confidence)" -like 'Inferred*') { $st = 'Vulnerable (lead)' }
+                $cveRows.Add(@($st, "$($c.Confidence)", "$($c.Severity)", "$($c.Cve)", "$($c.Package)", "$($c.ShippedVersion)", $fixedIn, "$($c.Area)", "$($c.Title)"))
             }
-            $sheets += [ordered]@{ Name = 'CVEs'; Headers = @('Status','Severity','CVE','Package','Shipped','Fixed in','Area','Title'); Rows = @($cveRows) }
+            # Bare List, as for Recon: @($list) inside an [ordered]@{} literal throws on PS 5.1.
+            $sheets += [ordered]@{ Name = 'CVEs'; Headers = @('Status','Confidence','Severity','CVE','Package','Shipped','Fixed in','Area','Title'); Rows = $cveRows }
         }
 
         # ---------- Recon / Attack Surface sheet (parity with HTML recon section) ----------
@@ -181,10 +188,12 @@ function Export-TcpkReportExcel {
 
         # ---------- SBOM sheet (parity with HTML SBOM + sbom.cdx.json) ----------
         if ($Sbom -and @($Sbom).Count) {
-            $sbomRows = foreach ($s in @($Sbom)) {
-                ,@("$($s.Name)", "$($s.Version)", "$($s.Publisher)", "$(if ($s.Managed){'nuget'}else{'native'})", "$($s.Sha256)", "$($s.Path)")
+            # List for the same reason as the CVEs sheet: one component must stay one row.
+            $sbomRows = New-Object 'System.Collections.Generic.List[object]'
+            foreach ($s in @($Sbom)) {
+                $sbomRows.Add(@("$($s.Name)", "$($s.Version)", "$($s.Publisher)", "$(if ($s.Managed){'nuget'}else{'native'})", "$($s.Sha256)", "$($s.Path)"))
             }
-            $sheets += [ordered]@{ Name = 'SBOM'; Headers = @('Component','Version','Publisher','Type','SHA-256','Path'); Rows = @($sbomRows); Widths = @(28, 16, 26, 9, 66, 80) }
+            $sheets += [ordered]@{ Name = 'SBOM'; Headers = @('Component','Version','Publisher','Type','SHA-256','Path'); Rows = $sbomRows; Widths = @(28, 16, 26, 9, 66, 80) }
         }
 
         New-TcpkXlsx -Path $OutFile -Sheets $sheets | Out-Null

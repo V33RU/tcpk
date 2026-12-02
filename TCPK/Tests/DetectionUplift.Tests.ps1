@@ -114,7 +114,9 @@ Describe 'Electron insecure-by-default (old runtime + omitted hardening key)' {
 Describe 'KEV enrichment' {
     It 'Get-TcpkKevSet returns a HashSet, not an unrolled Object[] (guards the return-comma)' {
         InModuleScope TCPK {
+            # Non-empty: an empty set is no longer a cache hit and would go to the network.
             $script:TcpkKevCache = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            [void]$script:TcpkKevCache.Add('CVE-2021-44228')
             (Get-TcpkKevSet).GetType().Name | Should -Match 'HashSet'
         }
     }
