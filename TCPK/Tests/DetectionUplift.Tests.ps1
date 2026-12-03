@@ -129,4 +129,34 @@ Describe 'KEV enrichment' {
             $kev.Contains('CVE-2019-00001') | Should -BeFalse
         }
     }
+    It 'reads the KEV list again in every CVE run, not once per session' {
+        # The MCP server and a console session stay up for days. A copy kept from an earlier run
+        # left CVEs that CISA added since then without the KEV flag.
+        $root = Join-Path ([IO.Path]::GetTempPath()) ('tcpk-kevrun-' + [guid]::NewGuid().ToString('N'))
+        $dir  = Join-Path $root 'app'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            $r = InModuleScope TCPK -Parameters @{ Root = $root; Dir = $dir } {
+                param($Root, $Dir)
+                Set-TcpkWorkRoot -Path (Join-Path $Root 'work')
+                try {
+                    # The copy an earlier run in this session read.
+                    $script:TcpkKevCache = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                    [void]$script:TcpkKevCache.Add('CVE-2000-0001')
+                    Mock Invoke-WebRequest { throw 'no network in this test' }
+                    Mock Invoke-RestMethod {
+                        if ("$Uri" -like '*known_exploited_vulnerabilities*') {
+                            return [pscustomobject]@{ vulnerabilities = @([pscustomobject]@{ cveID = 'CVE-2099-0001' }) }
+                        }
+                        throw 'no network in this test'
+                    }
+                    $null = Get-TcpkCveMatches -Path $Dir 3>$null 6>$null
+                    $kev = Get-TcpkKevSet
+                    [pscustomobject]@{ Old = $kev.Contains('CVE-2000-0001'); New = $kev.Contains('CVE-2099-0001') }
+                } finally { Set-TcpkWorkRoot -Path ''; $script:TcpkKevCache = $null }
+            }
+            $r.Old | Should -BeFalse
+            $r.New | Should -BeTrue
+        } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }

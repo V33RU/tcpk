@@ -1,6 +1,6 @@
 # CISA Known Exploited Vulnerabilities (KEV) -- the authoritative "actively exploited in the
-# wild" catalog, and the single strongest CVE prioritization signal. One cacheable pull per
-# session; FAILS CLOSED (returns an empty set with no network) so it never blocks an audit or
+# wild" catalog, and the single strongest CVE prioritization signal. One pull per CVE run
+# (Get-TcpkCveMatches clears the copy at its start); FAILS CLOSED (returns an empty set with no network) so it never blocks an audit or
 # turns a real match into a false-clean. Consumed by Get-TcpkCveMatches (sets match.Kev), which
 # the HTML report (KEV badge) and exploit plan already render.
 #
@@ -10,6 +10,14 @@
 
 $script:TcpkKevCache = $null
 $script:TcpkKevUri   = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
+
+# Drop the copy read earlier, so the next Get-TcpkKevSet downloads the list again. Called at the
+# start of every CVE run: the MCP server and a console session stay up for days, and CISA adds
+# entries several times a week, so a copy kept for the whole session left new KEV entries unflagged.
+function Clear-TcpkKevCache {
+    [CmdletBinding()] param()
+    $script:TcpkKevCache = $null
+}
 
 function Get-TcpkKevSet {
     [CmdletBinding()]
