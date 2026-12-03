@@ -17,7 +17,7 @@
 #   * a single per-vuln detail fetch that 404s or times out hit `catch { continue }`, and
 #     that vuln's component was cached clean
 #
-# These tests pin the contract: cache only what was ANSWERED, and never let -OnlineCve alone
+# These tests pin the contract: cache only what was ANSWERED, and never let an attempted lookup alone
 # license the "matched live" wording.
 
 BeforeAll {
@@ -158,7 +158,7 @@ Describe 'Runtime-CVE text does not claim a query that did not complete' {
             $s = Get-TcpkOsvSession; $s.Attempted = $true; $s.Failures = 1
             $f = New-TcpkFinding -Module 'static' -RuleId 'electron.outdated-runtime' `
                  -Severity 'MEDIUM' -Confidence 'Inferred' -Title 'old electron' `
-                 -Description 'Bundled electron@41.2.0 is behind. Run with -OnlineCve to enumerate advisories.'
+                 -Description 'Bundled electron@41.2.0 is behind. Run the audit without -Offline to list the specific advisories.'
             (Update-TcpkRuntimeCveText -Finding $f -CveMatches @() -OnlineCve $true).Description
         }
         $txt | Should -Match 'UNKNOWN'
@@ -171,7 +171,7 @@ Describe 'Runtime-CVE text does not claim a query that did not complete' {
             (Get-TcpkOsvSession).Attempted = $true
             $f = New-TcpkFinding -Module 'static' -RuleId 'electron.outdated-runtime' `
                  -Severity 'MEDIUM' -Confidence 'Inferred' -Title 'old electron' `
-                 -Description 'Bundled electron@41.2.0 is behind. Run with -OnlineCve to enumerate advisories.'
+                 -Description 'Bundled electron@41.2.0 is behind. Run the audit without -Offline to list the specific advisories.'
             (Update-TcpkRuntimeCveText -Finding $f -CveMatches @() -OnlineCve $true).Description
         }
         $txt | Should -Match 'returned no advisories'

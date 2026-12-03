@@ -33,6 +33,74 @@ $script:TcpkGoBuildInfMagic = [byte[]]@(0xFF, 0x20, 0x47, 0x6F, 0x20, 0x62, 0x75
 # (Go 1.18+). When clear, the header holds pointers into the data section instead.
 $script:TcpkGoFlagInlineStrings = 0x2
 
+# Go 1.18+ inline form: the header is 32 bytes (magic, ptrSize, flags, padding), then the
+# toolchain version and the module text, each a uvarint length followed by the bytes
+# (debug/buildinfo decodeString). Observed in a go1.22.2 windows/amd64 build: the bytes
+# after the header are 0x08 'go1.22.2'. The modinfo text itself has no 'go<TAB>' line.
+$script:TcpkGoHeaderSize = 32
+
+# Toolchain version string ('go1.22.2', 'go1.20', 'go1.21rc2', 'go1.22.2 X:boringcrypto')
+# -> the semver OSV uses for the Go 'stdlib' package ('1.22.2', '1.20.0', '1.21.0-rc.2').
+# Same mapping as golang.org/x/vuln GoTagToSemver. Returns '' for anything else, such as
+# a 'devel go1.23-abc...' build, which has no release number.
+function ConvertTo-TcpkGoStdlibVersion {
+    [CmdletBinding()] param([string]$Raw)
+    $t = @("$Raw".Trim() -split '\s+')[0]
+    if ($t -eq 'go1') { return '1.0.0' }
+    $m = [regex]::Match($t, '^go(\d+\.\d+)(\.\d+)?(?:(beta|rc)(\d+))?$')
+    if (-not $m.Success) { return '' }
+    $v = $m.Groups[1].Value
+    if ($m.Groups[2].Success) { $v += $m.Groups[2].Value } else { $v += '.0' }
+    if ($m.Groups[3].Success) { $v += "-$($m.Groups[3].Value).$($m.Groups[4].Value)" }
+    return $v
+}
+
+# Read the toolchain version string that follows the build-info header at $Offset.
+# Returns @{ Raw; Note }: Raw is the string ('go1.22.2'), '' when it could not be read,
+# and Note says why.
+function Read-TcpkGoBuildInfoVersion {
+    [CmdletBinding()] param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][long]$Offset)
+    $res = [pscustomobject]@{ Raw = ''; Note = '' }
+    $fs = $null
+    try {
+        $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+              ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        $fs.Position = $Offset
+        $buf = New-Object byte[] ($script:TcpkGoHeaderSize + 96)
+        $n = 0
+        while ($n -lt $buf.Length) {
+            $r = $fs.Read($buf, $n, $buf.Length - $n)
+            if ($r -le 0) { break }
+            $n += $r
+        }
+        if ($n -lt ($script:TcpkGoHeaderSize + 2)) { $res.Note = 'build-info header is cut off at the end of the file'; return $res }
+        if (([int]$buf[15] -band $script:TcpkGoFlagInlineStrings) -eq 0) {
+            $res.Note = 'pointer-form build info (Go before 1.18): the toolchain version is not read'
+            return $res
+        }
+        # uvarint length
+        $len = [int64]0; $shift = 0; $i = $script:TcpkGoHeaderSize; $ok = $false
+        while ($i -lt $n -and $shift -le 28) {
+            $b = [int]$buf[$i]; $i++
+            $len = $len -bor ([int64]($b -band 0x7F) -shl $shift)
+            if (($b -band 0x80) -eq 0) { $ok = $true; break }
+            $shift += 7
+        }
+        if (-not $ok -or $len -le 0 -or $len -gt 64 -or ($i + $len) -gt $n) {
+            $res.Note = 'no toolchain version string after the build-info header'
+            return $res
+        }
+        $s = [System.Text.Encoding]::ASCII.GetString($buf, $i, [int]$len)
+        if ($s -notmatch '^(go1|devel )') { $res.Note = 'no toolchain version string after the build-info header'; return $res }
+        $res.Raw = $s
+    } catch {
+        $res.Note = "build-info header read failed: $($_.Exception.Message)"
+    } finally {
+        if ($fs) { $fs.Dispose() }
+    }
+    return $res
+}
+
 # Raw-byte chunk for the magic scan. The scan uses a Latin-1 decode (byte <-> char 1:1)
 # so the search itself is a native String.IndexOf rather than a per-byte PowerShell loop,
 # which on a 200 MB image is the difference between milliseconds and minutes.
@@ -119,6 +187,9 @@ function Find-TcpkGoBuildInfoMagic {
 # runs do not preserve the binary's line structure at run boundaries.
 $script:TcpkGoDepRx   = '(?<![A-Za-z0-9_./\-])(mod|dep|=>)\t([^\t\r\n]{1,400})\t([^\t\r\n]{1,120})'
 $script:TcpkGoPathRx  = '(?<![A-Za-z0-9_./\-])path\t([^\t\r\n]{1,400})'
+# Fallback only. A real Go binary has no 'go<TAB>1.x' line (0 in a go1.22.2 build); the
+# toolchain version comes from the build-info header (Read-TcpkGoBuildInfoVersion). A
+# version found only by this text match is shown but never queried as 'stdlib'.
 $script:TcpkGoVerRx   = '(?<![A-Za-z0-9_./\-])go\t(1\.\d{1,3}(?:\.\d{1,3})?)'
 $script:TcpkGoBuildRx = '(?<![A-Za-z0-9_./\-])build\t(-[A-Za-z0-9_.\-]{1,40}=[^\t\r\n]{0,160})'
 
@@ -161,7 +232,8 @@ function Get-TcpkGoRustBinaryInfo {
     $info = [pscustomobject]@{
         Path = $Path; IsGo = $false; IsRust = $false
         MagicFound = $false; MagicOffset = -1; PtrSize = 0; Flags = 0; InlineStrings = $false
-        GoToolchain = ''; GoMainPath = ''; GoMainVersion = ''
+        GoToolchain = ''; GoToolchainSource = ''; GoToolchainNote = ''; GoStdlibVersion = ''
+        GoMainPath = ''; GoMainVersion = ''
         GoModules = @(); GoModulesRaw = 0; GoUnusableVersions = 0; GoBuildSettings = @()
         RustCrates = @(); RustcHash = ''; RustcVersion = ''
         Capped = $false; Error = ''
@@ -277,6 +349,19 @@ function Get-TcpkGoRustBinaryInfo {
         $info.InlineStrings = $mg.InlineStrings
         if ($mg.Error -and -not $info.Error) { $info.Error = $mg.Error }
     }
+    if ($info.GoToolchain) { $info.GoToolchainSource = 'text' }
+    # The toolchain version, which is also the version of the standard library compiled in.
+    if ($info.MagicFound) {
+        $gv = Read-TcpkGoBuildInfoVersion -Path $Path -Offset $info.MagicOffset
+        if ($gv.Raw) {
+            $info.GoToolchain = (@($gv.Raw -split '\s+')[0]) -replace '^go', ''
+            $info.GoToolchainSource = 'buildinfo-header'
+            $info.GoStdlibVersion = ConvertTo-TcpkGoStdlibVersion -Raw $gv.Raw
+            if (-not $info.GoStdlibVersion) { $info.GoToolchainNote = "toolchain '$($gv.Raw)' has no release number" }
+        } else {
+            $info.GoToolchainNote = $gv.Note
+        }
+    }
     # A binary counts as Go on the magic, OR on dep/mod lines with real semver -- the
     # documented fallback for an image whose header was stripped.
     $info.IsGo   = ($info.MagicFound -or ($info.GoModules.Count -gt 0) -or ($st.GoBuildId -and $info.GoToolchain))
@@ -310,6 +395,19 @@ function Get-TcpkGoRustBinaryComponents {
         try { $info = Get-TcpkGoRustBinaryInfo -Path $f.FullName -MaxComponents $MaxComponents } catch { continue }
         if (-not $info) { continue }
         if ($Ecosystem -ne 'crates.io') {
+            # The standard library is compiled into every Go binary and OSV lists its
+            # advisories under the Go package 'stdlib' at the toolchain version. Only a version
+            # read from the build-info header is sent; the text fallback is never queried.
+            if ($info.GoStdlibVersion -and $info.GoToolchainSource -eq 'buildinfo-header') {
+                $k = "go|stdlib|$($info.GoStdlibVersion)"
+                if (-not $seen.ContainsKey($k)) {
+                    $seen[$k] = $true
+                    $out.Add([pscustomobject]@{ Name = 'stdlib'; Version = $info.GoStdlibVersion; File = $f.Name
+                                                Ecosystem = 'Go'; Source = 'go-buildinfo-toolchain'; Verified = $true })
+                }
+            } elseif ($info.MagicFound -and $info.GoToolchainNote) {
+                Write-Verbose "Go standard library of $($f.Name) not queried: $($info.GoToolchainNote)."
+            }
             foreach ($m in @($info.GoModules)) {
                 $k = "go|$($m.Name.ToLowerInvariant())|$($m.Version)"
                 if ($seen.ContainsKey($k)) { continue }

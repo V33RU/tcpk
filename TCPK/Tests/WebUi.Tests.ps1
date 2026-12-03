@@ -117,7 +117,7 @@ Describe 'request dispatcher (no socket)' {
         $resp.Status | Should -Be 200
         $resp.ContentType | Should -Match 'text/html'
         $resp.Body | Should -Match 'TCPK'
-        $resp.Body | Should -Match 'id="onlineCve"'   # live-CVE (OSV) opt-in toggle present in the SPA
+        $resp.Body | Should -Match 'id="onlineCve"'   # live-CVE toggle (on by default; unticked = -Offline) present in the SPA
         $resp.Body | Should -Not -Match '<script[^>]+src='
         $resp.Body | Should -Not -Match '<link\b'
     }
@@ -160,7 +160,9 @@ Describe 'request dispatcher (no socket)' {
 Describe 'async audit run (real background job)' {
     It 'runs a job, streams progress, returns the full result, and gates downloads' {
         $port = 54998; $tok = 'run-tok-xyz'; $state = New-State $port $tok
-        $run = (Invoke-Api (New-Req 'POST' '/api/run' $port $tok @{} ('{"target":' + ($script:fx | ConvertTo-Json) + '}')) $state).Body | ConvertFrom-Json
+        # onlineCve=false: the job is a separate process, so no mock reaches it. CVE matching
+        # is on by default, and this run must not touch the network.
+        $run = (Invoke-Api (New-Req 'POST' '/api/run' $port $tok @{} ('{"target":' + ($script:fx | ConvertTo-Json) + ',"onlineCve":false}')) $state).Body | ConvertFrom-Json
         $run.jobId | Should -Not -BeNullOrEmpty
 
         # pause/resume while running
@@ -193,7 +195,9 @@ Describe 'async audit run (real background job)' {
 
     It 'cancels a running job' {
         $port = 54997; $tok = 'cancel-tok'; $state = New-State $port $tok
-        $run = (Invoke-Api (New-Req 'POST' '/api/run' $port $tok @{} ('{"target":' + ($script:fx | ConvertTo-Json) + '}')) $state).Body | ConvertFrom-Json
+        # onlineCve=false: the job is a separate process, so no mock reaches it. CVE matching
+        # is on by default, and this run must not touch the network.
+        $run = (Invoke-Api (New-Req 'POST' '/api/run' $port $tok @{} ('{"target":' + ($script:fx | ConvertTo-Json) + ',"onlineCve":false}')) $state).Body | ConvertFrom-Json
         ((Invoke-Api (New-Req 'POST' '/api/cancel' $port $tok @{ job = $run.jobId } '') $state).Body | ConvertFrom-Json).cancelled | Should -BeTrue
     }
 }

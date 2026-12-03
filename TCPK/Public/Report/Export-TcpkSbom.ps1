@@ -24,9 +24,9 @@ function Export-TcpkSbom {
 
 .PARAMETER CveLookup
     Optional Get-TcpkCveLookupSummary output, the same object the HTML report gets. Its State
-    is written as tcpk:cve-lookup (not-run / no-components / incomplete / complete), so the
-    SBOM and the report agree. Without it, the state comes from the CVE session when it shows
-    a lookup, else 'not-attempted'.
+    is written as tcpk:cve-lookup (not-run when the audit ran with -Offline / no-components /
+    incomplete / complete), so the SBOM and the report agree. Without it, the state comes from
+    the CVE session when it shows a lookup, else 'not-attempted'.
 
 .OUTPUTS
     [string] the OutFile path.
@@ -131,9 +131,13 @@ function Export-TcpkSbom {
         $props.Add([ordered]@{ name = 'tcpk:cve-lookup-note'
                                value = 'An online CVE lookup was requested, but no component with a usable name and version was identified, so nothing was sent to OSV or NVD. An empty vulnerabilities[] in this document is NOT verified clean.' })
     }
-    elseif ($cveState -in @('not-run', 'not-attempted')) {
+    elseif ($cveState -eq 'not-run') {
         $props.Add([ordered]@{ name = 'tcpk:cve-lookup-note'
-                               value = 'No CVE lookup was run (TCPK ships no offline CVE data). An empty vulnerabilities[] in this document is NOT verified clean. Re-run the audit with -OnlineCve (needs network) to match the components.' })
+                               value = 'No CVE lookup was run: it was skipped because -Offline was set (TCPK ships no offline CVE data). An empty vulnerabilities[] in this document is NOT verified clean. Re-run the audit without -Offline (needs network) to match the components.' })
+    }
+    elseif ($cveState -eq 'not-attempted') {
+        $props.Add([ordered]@{ name = 'tcpk:cve-lookup-note'
+                               value = 'No CVE lookup ran in this session (TCPK ships no offline CVE data). An empty vulnerabilities[] in this document is NOT verified clean. Run the audit without -Offline (needs network) to match the components.' })
     }
     # Matching can finish while the KEV list fails: a KEV flag absent from a match is then unknown.
     if ($lk -and $lk.KevFailed) { $props.Add([ordered]@{ name = 'tcpk:kev-lookup'; value = 'failed' }) }
@@ -166,9 +170,30 @@ function Export-TcpkSbom {
             $confirmed = @($vulnMs | Where-Object { "$($_.Confidence)" -notlike 'Inferred*' }).Count -gt 0
             $v = [ordered]@{
                 id      = "$($first.Cve)"
-                source  = [ordered]@{ name = 'NVD'; url = "https://nvd.nist.gov/vuln/detail/$($first.Cve)" }
+                source  = (Get-TcpkSbomVulnSource -Match $first)
                 ratings = @([ordered]@{ severity = $sev; method = 'other' })
             }
+            # The same issue in the other source, so a consumer keyed on either id and source
+            # still joins: an OSV match's own advisory (OSV) and its CVE alias (NVD), less the
+            # pair already given as id + source.
+            $vrefs = New-Object System.Collections.Generic.List[object]
+            $rseen = @{}
+            $rseen["$($v.source.name)|$($first.Cve)".ToUpperInvariant()] = $true
+            foreach ($m in $ms) {
+                if ("$($m.Source)" -ne 'osv.dev') { continue }
+                $cand = @(
+                    [pscustomobject]@{ Id = "$(@($m.Aliases)[0])".Trim(); Name = 'OSV'; Url = 'https://osv.dev/vulnerability/' }
+                    [pscustomobject]@{ Id = "$($m.CveAlias)".Trim(); Name = 'NVD'; Url = 'https://nvd.nist.gov/vuln/detail/' }
+                )
+                foreach ($c in $cand) {
+                    if (-not $c.Id) { continue }
+                    $rk = "$($c.Name)|$($c.Id)".ToUpperInvariant()
+                    if ($rseen.ContainsKey($rk)) { continue }
+                    $rseen[$rk] = $true
+                    $vrefs.Add([ordered]@{ id = $c.Id; source = [ordered]@{ name = $c.Name; url = "$($c.Url)$($c.Id)" } })
+                }
+            }
+            if ($vrefs.Count) { $v.references = @($vrefs.ToArray()) }
             if ($cwes.Count) { $v.cwes = @($cwes) }
             $v.description = $desc
             if (-not $confirmed -and $vulnMs.Count) {

@@ -140,7 +140,7 @@ function Test-TcpkAppStack {
             -Severity 'INFO' -Confidence 'Inferred' `
             -Title "Bundled native library: $($nl.Name) $($nl.Ver)" -File $Path `
             -Evidence "$($nl.Name) $($nl.Ver) (in $($nl.File))" -Cwe @('CWE-1395') `
-            -Description "A bundled native third-party library was fingerprinted by its embedded version string. Native C/C++ libraries are a common source of known CVEs and are NOT covered by the managed-IL analysis. Cross-check $($nl.Name) $($nl.Ver) against vendor advisories / OSV (run the audit with -OnlineCve, or Get-TcpkCveMatches) and keep bundled libraries patched." `
+            -Description "A bundled native third-party library was fingerprinted by its embedded version string. Native C/C++ libraries are a common source of known CVEs and are NOT covered by the managed-IL analysis. Cross-check $($nl.Name) $($nl.Ver) against vendor advisories / NVD (the audit does this unless it was run with -Offline; or run Get-TcpkCveMatches) and keep bundled libraries patched." `
             -Fix "Track and patch bundled native libraries; verify $($nl.Name) $($nl.Ver) is not affected by known CVEs and update if so."
     }
 }

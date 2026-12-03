@@ -43,6 +43,10 @@ function Invoke-TcpkSweep {
 .PARAMETER EnableLlm / AllowCloudLlm
     Pass-through to each audit (see Invoke-TcpkAudit).
 
+.PARAMETER Offline
+    Pass-through to each audit: skip the online CVE lookup, which otherwise runs by default
+    (see Invoke-TcpkAudit). For a host without internet.
+
 .PARAMETER FailOn
     INFO/LOW/MEDIUM/HIGH/CRITICAL -- throw at the end if ANY finding across ALL targets
     meets or exceeds the threshold (CI gate).
@@ -65,6 +69,7 @@ function Invoke-TcpkSweep {
         [switch]$Acknowledge,
         [switch]$EnableLlm,
         [switch]$AllowCloudLlm,
+        [switch]$Offline,
         [ValidateSet('INFO','LOW','MEDIUM','HIGH','CRITICAL')][string]$FailOn
     )
 
@@ -113,7 +118,7 @@ function Invoke-TcpkSweep {
         $f = @()
         try {
             $f = @(Invoke-TcpkAudit -Target $t -OutDir $sub -Acknowledge:$Acknowledge `
-                    -EnableLlm:$EnableLlm -AllowCloudLlm:$AllowCloudLlm)
+                    -EnableLlm:$EnableLlm -AllowCloudLlm:$AllowCloudLlm -Offline:$Offline)
         } catch {
             Write-Warning "Sweep: audit failed for $t : $($_.Exception.Message)"
         }

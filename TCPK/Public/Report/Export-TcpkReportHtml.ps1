@@ -518,7 +518,11 @@ $($cveRows -join "`n")
                 }
                 default {
                     $headCount = 'not run'
-                    $emptyNote = "<b>CVE matching was not run.</b> -OnlineCve was not set, so no shipped component was matched against OSV or NVD, and TCPK ships no offline CVE data. Zero CVE findings in this report is not a clean result. Re-run with -OnlineCve (needs network; only public package and CPE identifiers are sent)."
+                    # With -CveLookup the state came from the audit, and 'not-run' there means
+                    # -Offline. A direct caller that passed no lookup result gets no such claim.
+                    $whyNotRun = 'No CVE lookup result was passed to this report'
+                    if ($CveLookup) { $whyNotRun = 'It was skipped because -Offline was set' }
+                    $emptyNote = "<b>CVE matching was not run.</b> $whyNotRun, so no shipped component was matched against OSV or NVD, and TCPK ships no offline CVE data. Zero CVE findings in this report is not a clean result. Re-run the audit without -Offline (needs network; only public package and CPE identifiers are sent)."
                 }
             }
             $cveHtml = @"

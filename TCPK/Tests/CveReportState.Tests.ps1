@@ -3,10 +3,10 @@
 #   a) zero inventory is its own state, not "lookup did not complete ... network failure"
 #   b) an NVD failure keeps the run from reading as complete or "matched live"
 #   c) a KEV fetch failure warns, marks the session and is not cached
-#   d) without -OnlineCve the report and the console say CVE matching was not run
+#   d) with -Offline the report and the console say CVE matching was skipped because of -Offline
 #   e) the SBOM's tcpk:cve-lookup is the state the HTML report shows
 #   f) a version-based lead (Node.js read from an Electron exe) is not stated as a fact
-#   g) a run answered from the OSV cache is complete, not "did NOT complete"
+#   g) a run whose OSV records came from the cache (list live) is complete, not "did NOT complete"
 #   h) end to end through Invoke-TcpkAudit: SBOM = HTML, CVE gaps reach the coverage finding
 #
 # Offline. Invoke-RestMethod is mocked in module scope, as OsvCacheIntegrity.Tests.ps1 does.
@@ -82,8 +82,9 @@ BeforeAll {
         if ($p.Count) { "$($p[0].value)" } else { $null }
     }
 
-    # Run Invoke-TcpkAudit -OnlineCve on a one-file tree with Get-TcpkCveMatches replaced by
-    # $Engine (it sets the session the way the real engine does and returns the matches).
+    # Run Invoke-TcpkAudit (CVE lookup on by default; -Offline when asked) on a one-file tree with
+    # Get-TcpkCveMatches replaced by $Engine (it sets the session the way the real engine does
+    # and returns the matches).
     # No network: every other online call is mocked. Returns console text and the artifacts.
     function Invoke-TcpkTestCveAudit {
         param([Parameter(Mandatory)][scriptblock]$Engine, [switch]$Offline)
@@ -100,7 +101,7 @@ BeforeAll {
             Mock Invoke-RestMethod { throw 'network must not be used (test)' }
             Mock Invoke-WebRequest { throw 'network must not be used (test)' }
             $p = @{ Target = $tgt; OutDir = $out; Acknowledge = $true; NoAutoProcess = $true; ScanProfile = 'Quick' }
-            if (-not $offline) { $p['OnlineCve'] = $true }
+            if ($offline) { $p['Offline'] = $true }
             Invoke-TcpkAudit @p 6>&1 3>&1 2>$null | Out-String
         }
         $html = [IO.File]::ReadAllText((Join-Path $out 'index.html'))
@@ -120,7 +121,7 @@ AfterAll {
 
 Describe 'CVE lookup state from the session' {
 
-    It 'is not-run when -OnlineCve was not set, whatever the session holds' {
+    It 'is not-run when the audit ran with -Offline, whatever the session holds' {
         InModuleScope TCPK {
             Reset-TcpkOsvSession
             (Get-TcpkOsvSession).Inventory = 5
@@ -217,19 +218,28 @@ Describe 'a) zero inventory is not a network failure' {
         $sec | Should -Not -Match 'No known vulnerabilities'
     }
 
-    It 'components answered entirely from the OSV cache count as inventory and read complete' {
+    It 'components whose advisory records all come from the OSV cache count as inventory and read complete' {
+        # The advisory list is always asked for live; only the record (same 'modified') is reused.
+        # TEST-OSV-9001 is a synthetic id.
         $r = InModuleScope TCPK {
             Reset-TcpkOsvSession
-            Mock Invoke-RestMethod { throw 'network must not be used (test)' }
-            Mock Get-TcpkOsvCache { @{ 'npm|lodash|4.17.15' = [pscustomobject]@{ fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); matches = @() } } }
+            Mock Invoke-RestMethod -ParameterFilter { $Method -eq 'Post' } {
+                [pscustomobject]@{ results = @([pscustomobject]@{ vulns = @([pscustomobject]@{ id = 'TEST-OSV-9001'; modified = '2026-11-20T10:00:00Z' }) }) }
+            }
+            Mock Invoke-RestMethod { throw 'record fetch must not be used (test)' }
+            Mock Get-TcpkOsvCache { @{ Lists = @{}; Details = @{ 'TEST-OSV-9001' = [pscustomobject]@{ modified = '2026-11-20T10:00:00Z'
+                fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); record = [pscustomobject]@{ id = 'TEST-OSV-9001'; summary = 'Synthetic test advisory' } } } } }
             Mock Save-TcpkOsvCache { }
-            $null = @(Get-TcpkOsvMatches -Components @(@{ Name = 'lodash'; Version = '4.17.15' }) -Ecosystem 'npm')
-            Should -Invoke Invoke-RestMethod -Times 0 -Exactly
-            Get-TcpkCveLookupSummary -Requested $true
+            $m = @(Get-TcpkOsvMatches -Components @(@{ Name = 'lodash'; Version = '4.17.15' }) -Ecosystem 'npm')
+            Should -Invoke Invoke-RestMethod -ParameterFilter { $Method -eq 'Post' } -Times 1 -Exactly
+            Should -Invoke Invoke-RestMethod -ParameterFilter { $Method -ne 'Post' } -Times 0 -Exactly
+            [pscustomobject]@{ Count = $m.Count; Lookup = (Get-TcpkCveLookupSummary -Requested $true) }
         }
-        $r.Inventory | Should -Be 1
-        $r.OsvComponents | Should -Be 1
-        $r.State | Should -Be 'complete' -Because 'a warm cache is a checked component, not an unknown'
+        $r.Count | Should -Be 1
+        $r.Lookup.Inventory | Should -Be 1
+        $r.Lookup.OsvComponents | Should -Be 1
+        $r.Lookup.OsvCached | Should -Be 1
+        $r.Lookup.State | Should -Be 'complete' -Because 'a record confirmed current by the live list is a checked component, not an unknown'
     }
 }
 
@@ -392,20 +402,25 @@ Describe 'c) KEV failure is loud and not cached' {
     }
 }
 
-Describe 'd) -OnlineCve off says CVE matching was not run' {
+Describe 'd) -Offline says CVE matching was not run' {
 
     It 'the report says it was not run and names the switch' {
         $lookup = InModuleScope TCPK { Reset-TcpkOsvSession; Get-TcpkCveLookupSummary -Requested $false }
         $sec = Get-TcpkTestCveSection -Lookup $lookup -Checked $false -Attempted $false
         $sec | Should -Match 'CVE matching was not run'
-        $sec | Should -Match '-OnlineCve was not set'
+        $sec | Should -Match 'skipped because -Offline was set'
+        $sec | Should -Match 'Re-run the audit without -Offline'
         $sec | Should -Match 'not a clean result'
         $sec | Should -Match '\(not run\)'
+        $sec | Should -Not -Match 'OnlineCve'
     }
 
     It 'a caller with no -CveLookup gets the same not-run text from the two flags' {
         $sec = Get-TcpkTestCveSection -Lookup $null -Checked $false -Attempted $false
         $sec | Should -Match 'CVE matching was not run'
+        # Nothing told the report that -Offline was set, so it does not say so.
+        $sec | Should -Not -Match '-Offline was set'
+        $sec | Should -Match 'without -Offline'
     }
 
     It 'a caller that passes no CVE flags at all gets not run, not a live-match claim' {
@@ -439,26 +454,32 @@ Describe 'd) -OnlineCve off says CVE matching was not run' {
         $sec | Should -Match 'usable name and version'
     }
 
-    It 'Invoke-TcpkAudit prints a not-run line when -OnlineCve is off, and the switch stays opt-in' {
+    It 'Invoke-TcpkAudit prints a not-run line with -Offline, and the lookup is on by default' {
         $tokens = $null; $errs = $null
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:auditPs1, [ref]$tokens, [ref]$errs)
         $ifs = @($ast.FindAll({ param($n)
             $n -is [System.Management.Automation.Language.IfStatementAst] -and
-            $n.Clauses[0].Item1.Extent.Text.Trim() -eq '$OnlineCve' -and $n.ElseClause }, $true))
+            $n.Clauses[0].Item1.Extent.Text.Trim() -eq '$cveOnline' -and $n.ElseClause }, $true))
         $ifs.Count | Should -BeGreaterThan 0
         $said = $false
         foreach ($i in $ifs) {
             foreach ($c in $i.ElseClause.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Write-Information' }, $true)) {
                 # Names the switch and says how to run the check, as the HTML does.
-                if ($c.Extent.Text -match 'NOT run' -and $c.Extent.Text -match 'Re-run with -OnlineCve') { $said = $true }
+                if ($c.Extent.Text -match 'NOT run' -and $c.Extent.Text -match 'skipped because -Offline was set' -and
+                    $c.Extent.Text -match 'Re-run without -Offline') { $said = $true }
             }
         }
         $said | Should -BeTrue
-        $p = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ParameterAst] -and $n.Name.VariablePath.UserPath -eq 'OnlineCve' }, $true))
-        $p.Count | Should -Be 1
-        $p[0].StaticType.Name | Should -Be 'SwitchParameter'
-        $p[0].DefaultValue | Should -BeNullOrEmpty -Because '-OnlineCve stays opt-in'
-        (Get-Content -LiteralPath $script:auditPs1 -Raw) | Should -Not -Match 'on top of the offline catalog'
+        foreach ($name in 'Offline', 'OnlineCve', 'RefreshCve') {
+            $p = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ParameterAst] -and $n.Name.VariablePath.UserPath -eq $name }.GetNewClosure(), $true))
+            $p.Count | Should -Be 1 -Because "-$name is declared once"
+            $p[0].StaticType.Name | Should -Be 'SwitchParameter'
+            $p[0].DefaultValue | Should -BeNullOrEmpty -Because "-$name is off unless passed"
+        }
+        $src = Get-Content -LiteralPath $script:auditPs1 -Raw
+        $src | Should -Match '\$cveOnline = -not \$Offline'
+        $src | Should -Not -Match 'on top of the offline catalog'
+        $src | Should -Not -Match 'if \(\$OnlineCve\)'
     }
 }
 
@@ -503,7 +524,8 @@ Describe 'e) the SBOM states the same CVE lookup state as the report' {
         $b1 = Get-TcpkTestSbom -Lookup $notRun
         Get-TcpkTestSbomProp $b1 'tcpk:cve-lookup' | Should -Be 'not-run'
         Get-TcpkTestSbomProp $b1 'tcpk:cve-lookup-note' | Should -Match 'NOT verified clean'
-        Get-TcpkTestSbomProp $b1 'tcpk:cve-lookup-note' | Should -Match 'Re-run the audit with -OnlineCve'
+        Get-TcpkTestSbomProp $b1 'tcpk:cve-lookup-note' | Should -Match 'skipped because -Offline was set'
+        Get-TcpkTestSbomProp $b1 'tcpk:cve-lookup-note' | Should -Match 'Re-run the audit without -Offline'
         $b2 = Get-TcpkTestSbom -Lookup $none
         Get-TcpkTestSbomProp $b2 'tcpk:cve-lookup' | Should -Be 'no-components'
         Get-TcpkTestSbomProp $b2 'tcpk:cve-lookup-note' | Should -Match 'NOT verified clean'
@@ -576,20 +598,29 @@ Describe 'f) a version-based lead is labelled as a lead' {
     }
 }
 
-Describe 'g) a run answered from the OSV cache is complete' {
+Describe 'g) a run whose OSV records came from the cache is complete' {
 
-    It 'the OSV gate is true when every OSV component came from a fresh cache entry' {
+    It 'the OSV gate is true when the live list was answered and the records came from the cache' {
+        # electron 38.0.0: the live list has no advisory. lodash: one advisory whose record is
+        # reused from the cache (same 'modified'). TEST-OSV-9002 is a synthetic id.
         $r = InModuleScope TCPK {
             Reset-TcpkOsvSession
-            Mock Invoke-RestMethod { throw 'network must not be used (test)' }
-            Mock Get-TcpkOsvCache { @{ 'npm|electron|38.0.0' = [pscustomobject]@{ fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); matches = @() } } }
+            Mock Invoke-RestMethod -ParameterFilter { $Method -eq 'Post' } {
+                $q = @(($Body | ConvertFrom-Json).queries)
+                [pscustomobject]@{ results = @($q | ForEach-Object {
+                    if ("$($_.package.name)" -eq 'lodash') { [pscustomobject]@{ vulns = @([pscustomobject]@{ id = 'TEST-OSV-9002'; modified = '2026-11-20T10:00:00Z' }) } }
+                    else { [pscustomobject]@{} } }) }
+            }
+            Mock Invoke-RestMethod { throw 'record fetch must not be used (test)' }
+            Mock Get-TcpkOsvCache { @{ Lists = @{}; Details = @{ 'TEST-OSV-9002' = [pscustomobject]@{ modified = '2026-11-20T10:00:00Z'
+                fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); record = [pscustomobject]@{ id = 'TEST-OSV-9002'; summary = 'Synthetic test advisory' } } } } }
             Mock Save-TcpkOsvCache { }
-            $null = @(Get-TcpkOsvMatches -Components @(@{ Name = 'electron'; Version = '38.0.0' }) -Ecosystem 'npm')
-            Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+            $m = @(Get-TcpkOsvMatches -Components @(@{ Name = 'electron'; Version = '38.0.0' }, @{ Name = 'lodash'; Version = '4.17.15' }) -Ecosystem 'npm')
+            Should -Invoke Invoke-RestMethod -ParameterFilter { $Method -ne 'Post' } -Times 0 -Exactly
             $f = New-TcpkFinding -Module 'static' -RuleId 'electron.outdated-runtime' -Severity 'MEDIUM' -Confidence 'Inferred' `
-                    -Title 'old electron' -Description 'Bundled electron@38.0.0 is behind. Run with -OnlineCve to enumerate advisories.'
+                    -Title 'old electron' -Description 'Bundled electron@38.0.0 is behind. Run the audit without -Offline to list the specific advisories.'
             [pscustomobject]@{ Gate = (Test-TcpkOsvRunComplete); Cached = (Get-TcpkCveLookupSummary -Requested $true).OsvCached
-                               Text = (Update-TcpkRuntimeCveText -Finding $f -CveMatches @() -OnlineCve $true).Description }
+                               Text = (Update-TcpkRuntimeCveText -Finding $f -CveMatches $m -OnlineCve $true).Description }
         }
         $r.Gate | Should -BeTrue
         $r.Cached | Should -Be 1
@@ -707,12 +738,57 @@ Describe 'h) end to end through Invoke-TcpkAudit' {
         $r.Console | Should -Not -Match 'live match'
     }
 
-    It 'without -OnlineCve: SBOM says not-run with a note, HTML says not run' {
-        $r = Invoke-TcpkTestCveAudit -Offline -Engine { throw 'the engine must not run without -OnlineCve (test)' }
+    It 'with -Offline: SBOM says not-run with a note, HTML says not run' {
+        $r = Invoke-TcpkTestCveAudit -Offline -Engine { throw 'the engine must not run with -Offline (test)' }
         Get-TcpkTestSbomProp $r.Sbom 'tcpk:cve-lookup' | Should -Be 'not-run'
         Get-TcpkTestSbomProp $r.Sbom 'tcpk:cve-lookup-note' | Should -Match 'NOT verified clean'
         $r.CveHtml | Should -Match '\(not run\)'
-        $r.Console | Should -Match 'Re-run with -OnlineCve'
+        $r.Console | Should -Match 'Re-run without -Offline'
+        $r.Console | Should -Not -Match 'Online CVE lookup failed'
+    }
+
+    It 'a match with no fixed version: the fix and evidence say so, never "to  or later" or "fixed in "' {
+        # CVE-2024-4741 lists OpenSSL 3.3 only as the exact entry ...:openssl:3.3.0 (NVD answer of
+        # 2026-12-02), so its row has no FixedVersion. CVE-2024-4603 (fixed in 3.3.1) is the guard.
+        $r = Invoke-TcpkTestCveAudit -Engine {
+            $s = Get-TcpkOsvSession
+            $s.Inventory = 2; $s.Attempted = $true
+            Add-TcpkNvdSessionQuery
+            foreach ($x in @(@{ Cve = 'CVE-2024-4741'; Fixed = '' }, @{ Cve = 'CVE-2024-4603'; Fixed = '3.3.1' })) {
+                [pscustomobject]@{
+                    Cve = $x.Cve; CveAlias = $x.Cve; Aliases = @()
+                    Package = 'openssl'; ShippedVersion = '3.3.0'; FixedVersion = $x.Fixed
+                    Status = 'Vulnerable'; Confidence = 'Confirmed'; Severity = 'HIGH'; Area = 'native-cve'
+                    Cwe = @(); Title = "openssl 3.3.0: $($x.Cve)"; Summary = 'row (test)'
+                    Kev = $false; References = @("https://nvd.nist.gov/vuln/detail/$($x.Cve)"); Exploit = $null
+                    File = 'libcrypto-3-x64.dll'; Source = 'NVD'
+                }
+            }
+            # An OSV lead with no fix event (synthetic advisory id).
+            [pscustomobject]@{
+                Cve = 'TEST-OSV-9701'; CveAlias = ''; Aliases = @()
+                Package = 'demo-lib'; ShippedVersion = '1.0.0'; FixedVersion = ''
+                Status = 'Vulnerable'; Confidence = 'Inferred'; Severity = 'MEDIUM'; Area = 'npm'
+                Cwe = @(); Title = 'demo-lib 1.0.0: TEST-OSV-9701'; Summary = 'lead (test)'
+                Kev = $false; References = @('https://osv.dev/vulnerability/TEST-OSV-9701'); Exploit = $null
+                File = 'package.json'; Source = 'osv.dev'
+            }
+        }
+        $nf = @($r.Findings | Where-Object { $_.RuleId -eq 'cve.CVE-2024-4741' })
+        $nf.Count | Should -Be 1
+        $nf[0].Fix | Should -Match '^Upgrade openssl to the latest supported release \(NVD names no fixed release for this version\)\. Ref: https://nvd\.nist\.gov/'
+        $nf[0].Evidence | Should -Match '^shipped 3\.3\.0; NVD names no fixed release for this version'
+        $lf = @($r.Findings | Where-Object { $_.RuleId -eq 'cve.TEST-OSV-9701' })
+        $lf.Count | Should -Be 1
+        $lf[0].Fix | Should -Match '^Version-based lead: confirm the shipped demo-lib version first\. If it is affected, upgrade demo-lib to the latest supported release \(the advisory names no fixed version\)\.'
+        $lf[0].Evidence | Should -Match '^shipped 1\.0\.0; the advisory names no fixed version; version-based lead'
+        foreach ($t in @($nf[0].Fix, $nf[0].Evidence, $lf[0].Fix, $lf[0].Evidence)) {
+            "$t" | Should -Not -Match 'to\s+or later'
+            "$t" | Should -Not -Match 'fixed in\s*(;|$)'
+        }
+        $gf = @($r.Findings | Where-Object { $_.RuleId -eq 'cve.CVE-2024-4603' })
+        $gf[0].Fix | Should -Match '^Upgrade openssl to 3\.3\.1 or later \(ideally the latest supported release\)\. Ref: '
+        $gf[0].Evidence | Should -Match '^shipped 3\.3\.0; fixed in 3\.3\.1'
     }
 }
 

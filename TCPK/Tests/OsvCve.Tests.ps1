@@ -1,7 +1,7 @@
 #requires -Version 5.1
 # Pester 5: online CVE via OSV. Tests the PURE OSV->match mapper (no network) and that CVE
 # matching is ONLINE-ONLY -- Get-TcpkCveMatches always queries live (no offline catalog, no
-# -OnlineCve switch), while the audit gates the whole online CVE step behind -OnlineCve.
+# -OnlineCve switch), while the audit runs the online CVE step unless -Offline is set.
 
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
@@ -46,7 +46,10 @@ Describe 'CVE matching is online-only' {
     It 'Get-TcpkCveMatches is online-only -- no -OnlineCve switch (always queries live, no offline catalog)' {
         (Get-Command Get-TcpkCveMatches).Parameters.Keys | Should -Not -Contain 'OnlineCve'
     }
-    It 'Invoke-TcpkAudit gates the online CVE step behind -OnlineCve' {
-        (Get-Command Invoke-TcpkAudit).Parameters.Keys | Should -Contain 'OnlineCve'
+    It 'Invoke-TcpkAudit skips the online CVE step only with -Offline, and still accepts -OnlineCve' {
+        $p = (Get-Command Invoke-TcpkAudit).Parameters
+        $p.Keys | Should -Contain 'Offline'
+        $p['Offline'].SwitchParameter | Should -BeTrue
+        $p.Keys | Should -Contain 'OnlineCve'
     }
 }

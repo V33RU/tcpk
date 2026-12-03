@@ -22,7 +22,7 @@ Describe 'Invoke-TcpkAudit -ScanProfile' {
     }
     It 'Quick skips the slow OS-integration checks but still completes + writes intel.html' {
         $od = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-profq-" + [guid]::NewGuid().ToString('N'))
-        Invoke-TcpkAudit -Target $script:fx -OutDir $od -Acknowledge -ScanProfile Quick 6>$null 5>$null 4>$null 3>$null | Out-Null
+        Invoke-TcpkAudit -Target $script:fx -OutDir $od -Acknowledge -ScanProfile Quick -Offline 6>$null 5>$null 4>$null 3>$null | Out-Null
         $log = & (Get-Module TCPK) { Get-TcpkRunLog }
         $skipped = @($log | Where-Object { "$($_.message)" -match 'skipped \(Quick' })
         $skipped.Count | Should -BeGreaterThan 5

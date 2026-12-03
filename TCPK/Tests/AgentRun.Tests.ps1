@@ -58,3 +58,26 @@ Describe 'The -Acknowledge gate skips the audit' {
         @($r.Transcript | Where-Object { $_.Message -match 'SKIPPED' }).Count | Should -BeGreaterThan 0
     }
 }
+
+# The audit's CVE lookup is online by default (OSV, NVD, CISA KEV). AgentRun had no way to turn
+# it off and its help still said a run without an LLM was offline.
+Describe 'Invoke-TcpkAgentRun forwards -Offline to the audit' {
+    It '-Offline reaches Invoke-TcpkAudit, and a plain run leaves the lookup on' {
+        InModuleScope TCPK {
+            Mock Get-TcpkAppIdentity { [pscustomobject]@{ Name='App'; AppType='thick'; Runtime='.NET'; Managed=$true; IsElectron=$false } }
+            Mock Invoke-TcpkAudit { @((New-TcpkFinding -Module T -RuleId 'test.lead' -Severity LOW -Title 'l' -Confidence 'Inferred')) }
+            $null = Invoke-TcpkAgentRun -Target 'X' -Acknowledge -Offline 6>$null
+            Should -Invoke Invoke-TcpkAudit -Times 1 -Exactly -Scope It -ParameterFilter { [bool]$Offline }
+            $null = Invoke-TcpkAgentRun -Target 'X' -Acknowledge 6>$null
+            Should -Invoke Invoke-TcpkAudit -Times 1 -Exactly -Scope It -ParameterFilter { -not [bool]$Offline }
+        }
+    }
+    It 'the help no longer calls a run without an LLM offline, and documents -Offline' {
+        $h = Get-Help Invoke-TcpkAgentRun -Full
+        $desc = (@($h.description) | ForEach-Object { "$($_.Text)" }) -join ' '
+        $desc | Should -Not -Match 'deterministic and offline'
+        $desc | Should -Match 'unless -Offline is set'
+        $p = Get-Help Invoke-TcpkAgentRun -Parameter Offline
+        ((@($p.description) | ForEach-Object { "$($_.Text)" }) -join ' ') | Should -Match 'CVE lookup'
+    }
+}

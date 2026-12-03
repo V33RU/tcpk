@@ -79,7 +79,7 @@ Describe 'F2: coverage manifest' {
         Set-Content -LiteralPath (Join-Path $fx 'app.js') -Value 'const u="http://x.insecure.test/a";' -Encoding ASCII
         $od = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-covod-" + [guid]::NewGuid().ToString('N'))
         try {
-            Invoke-TcpkAudit -Target $fx -OutDir $od -Acknowledge -NoAutoProcess 6>$null 5>$null 4>$null 3>$null | Out-Null
+            Invoke-TcpkAudit -Target $fx -OutDir $od -Acknowledge -NoAutoProcess -Offline 6>$null 5>$null 4>$null 3>$null | Out-Null
             $cov = Join-Path $od 'coverage.json'
             Test-Path $cov | Should -BeTrue
             $j = Get-Content $cov -Raw | ConvertFrom-Json
@@ -129,36 +129,43 @@ Describe 'F5: OSV CVE cache' {
             (Get-TcpkOsvCacheKey -Ecosystem 'npm' -Name 'Electron' -Version '1.2.3') | Should -Be 'npm|electron|1.2.3'
         }
     }
-    It 'round-trips the cache to disk' {
+    It 'round-trips the cache to disk under the work root' {
         InModuleScope TCPK {
-            $old = $env:LOCALAPPDATA
-            $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-la-" + [guid]::NewGuid().ToString('N'))
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-wr-" + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $tmp -Force | Out-Null
-            $env:LOCALAPPDATA = $tmp
+            Set-TcpkWorkRoot -Path $tmp
             try {
-                Save-TcpkOsvCache -Cache @{ 'npm|foo|1.0' = [pscustomobject]@{ fetchedUtc = 'x'; matches = @() } }
+                $now = [DateTimeOffset]::UtcNow.ToString('o')
+                # TEST-OSV-0001 is a synthetic advisory id.
+                Save-TcpkOsvCache -Cache @{
+                    Details = @{ 'TEST-OSV-0001' = [pscustomobject]@{ modified = '2026-11-01T00:00:00Z'; fetchedUtc = $now; record = [pscustomobject]@{ id = 'TEST-OSV-0001' } } }
+                    Lists   = @{ 'npm|foo|1.0' = [pscustomobject]@{ fetchedUtc = $now; vulns = @([pscustomobject]@{ id = 'TEST-OSV-0001'; modified = '2026-11-01T00:00:00Z' }) } }
+                }
                 $back = Get-TcpkOsvCache
-                $back.ContainsKey('npm|foo|1.0') | Should -BeTrue
-                Test-Path (Get-TcpkOsvCachePath) | Should -BeTrue
+                $back.Lists.ContainsKey('npm|foo|1.0') | Should -BeTrue
+                $back.Details.ContainsKey('TEST-OSV-0001') | Should -BeTrue
+                Test-Path -LiteralPath (Join-Path (Join-Path $tmp 'vulndb') 'osv-cache.json') | Should -BeTrue
             } finally {
-                $env:LOCALAPPDATA = $old
+                Set-TcpkWorkRoot -Path ''
                 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
     }
-    It 'serves a fresh cache entry WITHOUT calling the network core' {
+    It 'always asks the network core for the list, handing it the cached records' {
         InModuleScope TCPK {
-            Mock Get-TcpkOsvCache { @{ 'npm|testpkg|9.9.9' = [pscustomobject]@{ fetchedUtc = ([DateTimeOffset]::UtcNow.ToString('o')); matches = @([pscustomobject]@{ Cve = 'CVE-TEST-1'; Package = 'testpkg'; ShippedVersion = '9.9.9' }) } } }
+            Mock Get-TcpkOsvCache { @{ Lists = @{}; Details = @{ 'TEST-OSV-0002' = [pscustomobject]@{ modified = '2026-11-01T00:00:00Z'
+                fetchedUtc = ([DateTimeOffset]::UtcNow.ToString('o')); record = [pscustomobject]@{ id = 'TEST-OSV-0002' } } } } }
             Mock Save-TcpkOsvCache { }
-            Mock Get-TcpkOsvQueryNet { throw 'NETWORK SHOULD NOT BE CALLED' }
-            $r = Get-TcpkOsvMatches -Components @(@{ Name = 'testpkg'; Version = '9.9.9' }) -Ecosystem 'npm'
-            @($r).Count | Should -BeGreaterThan 0
-            "$(@($r)[0].Cve)" | Should -Be 'CVE-TEST-1'
-            Should -Invoke Get-TcpkOsvQueryNet -Times 0 -Scope It
+            Mock Get-TcpkOsvQueryNet { @() }
+            $null = Get-TcpkOsvMatches -Components @(@{ Name = 'testpkg'; Version = '9.9.9' }) -Ecosystem 'npm'
+            Should -Invoke Get-TcpkOsvQueryNet -Times 1 -Exactly -Scope It -ParameterFilter { $DetailCache.Contains('TEST-OSV-0002') }
         }
     }
     It 'falls back to empty (no throw) when the network core returns nothing' {
         InModuleScope TCPK {
+            # The cache is mocked so the test does not create a vulndb folder in the tool folder.
+            Mock Get-TcpkOsvCache { @{} }
+            Mock Save-TcpkOsvCache { }
             Mock Get-TcpkOsvQueryNet { @() }
             $r = Get-TcpkOsvMatches -Components @(@{ Name = 'uncached-xyz'; Version = '0.0.1' }) -Ecosystem 'npm' -NoCache
             @($r).Count | Should -Be 0
@@ -168,17 +175,20 @@ Describe 'F5: OSV CVE cache' {
 
 Describe 'F5b: outdated-runtime CVE text reconciliation' {
     BeforeAll {
-        $script:hintDesc = "The embedded Chromium is behind stable. Run with -OnlineCve to enumerate the specific advisories (OSV electron@41.2.0), or check electronjs.org/releases."
+        $script:hintDesc = "The embedded Chromium is behind stable. Run the audit without -Offline to list the specific advisories (OSV electron@41.2.0), or check electronjs.org/releases."
     }
-    It 'offline (no -OnlineCve, no matches): keeps the Run with -OnlineCve hint' {
+    It '-Offline (lookup skipped, no matches): says it was skipped because -Offline was set' {
         InModuleScope TCPK -Parameters @{ d = $script:hintDesc } {
             param($d)
             $f = New-TcpkFinding -Module static -RuleId 'electron.outdated-runtime' -Severity MEDIUM -Confidence Inferred -Title 't' -Description $d
             $out = Update-TcpkRuntimeCveText -Finding $f -CveMatches @() -OnlineCve $false
-            "$($out.Description)" | Should -Match 'Run with -OnlineCve'
+            "$($out.Description)" | Should -Not -Match 'Run the audit without -Offline'
+            "$($out.Description)" | Should -Match 'skipped because -Offline was set'
+            "$($out.Description)" | Should -Match 'Re-run without -Offline'
+            "$($out.Evidence)"    | Should -Match 'skipped because -Offline was set'
         }
     }
-    It 'OnlineCve ran but OSV empty: removes the hint and says it was queried' {
+    It 'lookup ran but OSV empty: removes the hint and says it was queried' {
         InModuleScope TCPK -Parameters @{ d = $script:hintDesc } {
             param($d)
             # "queried, none" is only claimed when the OSV run actually COMPLETED
@@ -187,13 +197,13 @@ Describe 'F5b: outdated-runtime CVE text reconciliation' {
             (Get-TcpkOsvSession).Attempted = $true
             $f = New-TcpkFinding -Module static -RuleId 'electron.outdated-runtime' -Severity MEDIUM -Confidence Inferred -Title 't' -Description $d
             $out = Update-TcpkRuntimeCveText -Finding $f -CveMatches @() -OnlineCve $true
-            "$($out.Description)" | Should -Not -Match 'Run with -OnlineCve'
+            "$($out.Description)" | Should -Not -Match 'Run the audit without -Offline'
             "$($out.Description)" | Should -Match 'OSV was queried'
             # the version string must NOT be mangled by the replacement
             "$($out.Description)" | Should -Match 'electronjs\.org/releases'
         }
     }
-    It 'OnlineCve ran with advisories: lists the CVE IDs and does not mangle the version' {
+    It 'lookup ran with advisories: lists the CVE IDs and does not mangle the version' {
         InModuleScope TCPK -Parameters @{ d = $script:hintDesc } {
             param($d)
             $f = New-TcpkFinding -Module static -RuleId 'electron.outdated-runtime' -Severity MEDIUM -Confidence Inferred -Title 't' -Description $d
@@ -202,7 +212,7 @@ Describe 'F5b: outdated-runtime CVE text reconciliation' {
                 [pscustomobject]@{ Package = 'electron'; Cve = 'GHSA-aaaa-bbbb-cccc' }
             )
             $out = Update-TcpkRuntimeCveText -Finding $f -CveMatches $cm -OnlineCve $true
-            "$($out.Description)" | Should -Not -Match 'Run with -OnlineCve'
+            "$($out.Description)" | Should -Not -Match 'Run the audit without -Offline'
             "$($out.Description)" | Should -Match 'CVE-2025-0001'
             "$($out.Description)" | Should -Match 'GHSA-aaaa-bbbb-cccc'
             "$($out.Evidence)"    | Should -Match 'CVE-2025-0001'
