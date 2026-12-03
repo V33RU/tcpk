@@ -47,6 +47,27 @@ function Invoke-TcpkAudit {
     Permit -EnableLlm to use a CLOUD LLM provider, sending decompiled IL off-box.
     Only use this when the engagement allows the target's code to leave the machine.
 
+.PARAMETER Offline
+    Skip the online CVE lookup. By default the audit matches the shipped components against
+    OSV (package ecosystems), NVD (native libraries and runtimes, by CPE) and the CISA KEV
+    list, sending only public package and CPE identifiers (name + version), never findings,
+    secrets, file contents or the target name. Use -Offline on a host without internet
+    access. TCPK ships no offline CVE data, so an -Offline run performs no CVE matching at
+    all, and the console, the HTML report and the SBOM say it was skipped because -Offline
+    was set.
+
+.PARAMETER OnlineCve
+    Accepted for scripts written before CVE matching became the default. -OnlineCve (true)
+    has no effect: the lookup runs unless -Offline is set. An explicit -OnlineCve:$false is
+    the old way to keep CVE matching off and is still honoured: the lookup is skipped as with
+    -Offline, and a warning says to use -Offline instead. When -OnlineCve and -Offline are
+    both passed, -Offline wins and a warning says so.
+
+.PARAMETER RefreshCve
+    Fetch every OSV advisory record again instead of reusing a cached record whose
+    'modified' date the live advisory list confirmed. Passed to Get-TcpkCveMatches
+    -RefreshCve. No effect with -Offline.
+
 .EXAMPLE
     Invoke-TcpkAudit -Target 'C:\Path\To\App.msix' -OutDir .\out\App -Acknowledge
 
@@ -83,12 +104,17 @@ function Invoke-TcpkAudit {
         # already produced. 0 disables the budget, which is the old unbounded behaviour and
         # is only sensible when you know the target is small.
         [ValidateRange(0, 86400)][int]$CheckBudgetSec = 300,
-        # OPT-IN online CVE matching. Default OFF keeps the audit fully offline, and then NO CVE
-        # matching runs at all: TCPK ships no offline CVE data, and the report and console say
-        # so. When set, shipped package identifiers (name+version) go to OSV (api.osv.dev),
-        # native libraries and runtimes go to NVD by CPE, and matches are checked against the
-        # CISA KEV list. No findings/secrets/target name leave the box -- only public identifiers.
+        # Online CVE matching runs by default: shipped package identifiers (name+version) go to
+        # OSV (api.osv.dev), native libraries and runtimes go to NVD by CPE, and matches are
+        # checked against the CISA KEV list. No findings/secrets/target name leave the box,
+        # only public identifiers. -Offline skips the step, and then NO CVE matching runs at
+        # all: TCPK ships no offline CVE data, and the report and console say so.
+        [switch]$Offline,
+        # The old opt-in switch, kept so existing scripts still bind. True has no effect and
+        # -Offline wins over it; an explicit -OnlineCve:$false still turns the lookup off.
         [switch]$OnlineCve,
+        # Re-fetch every OSV advisory record instead of reusing a cached one (Get-TcpkCveMatches).
+        [switch]$RefreshCve,
         # Auto-attach: when -ProcessName is NOT supplied, TCPK tries to find the target's own
         # running process (install-dir exe intersected with the running process list) so the
         # live-process (Bucket E) checks fire automatically. -NoAutoProcess disables that; an
@@ -118,6 +144,18 @@ function Invoke-TcpkAudit {
     # --- preflight ---
     if (-not (Test-Path -LiteralPath $Target)) {
         throw "Target not found: $Target"
+    }
+
+    # CVE matching runs unless -Offline is set. Everything below reads $cveOnline, never the
+    # two switches. -OnlineCve is accepted for old scripts: true changes nothing, and an
+    # explicit -OnlineCve:$false (as in -OnlineCve:$useNet) was the opt-out before the lookup
+    # became the default, so it still keeps identifiers on the box.
+    $cveOnline = -not $Offline
+    if ($Offline -and $OnlineCve) {
+        Write-Warning '-OnlineCve and -Offline were both set: -Offline wins, CVE matching is skipped.'
+    } elseif (-not $Offline -and $PSBoundParameters.ContainsKey('OnlineCve') -and -not $OnlineCve) {
+        Write-Warning '-OnlineCve:$false is read as -Offline: CVE matching is skipped and nothing is sent to OSV, NVD or CISA KEV. Use -Offline instead; -OnlineCve is deprecated.'
+        $cveOnline = $false
     }
 
     # Authorization gate
@@ -159,6 +197,9 @@ function Invoke-TcpkAudit {
         foreach ($k in $PSBoundParameters.Keys) { if ($k -ne 'Elevate') { $fwd[$k] = $PSBoundParameters[$k] } }
         $fwd['OutDir'] = $OutDir
         $fwd['Acknowledge'] = $true
+        # Forward the CVE decision as -Offline. Only present switches are written below, so an
+        # -OnlineCve:$false would be dropped and the elevated child would run the lookup.
+        if (-not $cveOnline) { $fwd['Offline'] = $true; $fwd.Remove('OnlineCve') }
         $manifest = Join-Path $script:TcpkRoot 'TCPK.psd1'
         # Build a self-contained launcher (.ps1) -- avoids all -Command quoting pitfalls.
         $sb = New-Object System.Text.StringBuilder
@@ -1048,21 +1089,31 @@ function Invoke-TcpkAudit {
         Write-TcpkLog -Level INFO -Component 'attribution' -Message "$demoted demoted to INFO by attribution filter" | Out-Null
     }
 
-    # --- CVE exposure: LIVE online lookup (OSV for NuGet/Electron, NVD for native). There is no
-    #     offline catalog -- CVE matching runs only with -OnlineCve (needs network). Without it the
-    #     step is skipped and the report states CVE data was not collected (never a false "clean"). ---
+    # --- CVE exposure: LIVE online lookup (OSV for package ecosystems, NVD for native libraries
+    #     and runtimes, CISA KEV). It runs by default and needs network. TCPK ships no CVE data,
+    #     so with -Offline the step is skipped and the report states CVE data was not collected
+    #     (never a false "clean"). ---
     $cveMatches = @()
     $cveLookup = $null
     # Test-TcpkScanCoverage already ran. CVE gaps registered from here on are compared to this.
     $cveSkipsBefore = 0; $kevFailsBefore = 0
     try { $cveSkipsBefore = [int](Get-TcpkScanStats).CveLookupFailedCount } catch { }
     try { $kevFailsBefore = [int](Get-TcpkOsvSession).KevFailures } catch { }
-    if ($OnlineCve) {
+    if ($cveOnline) {
         $vulnCount = 0
         $leadCount = 0
         $cveDropped = 0
         try {
-            $cveMatches = @(Get-TcpkCveMatches -Path $expanded)
+            $cveArgs = @{ Path = $expanded }
+            if ($RefreshCve) { $cveArgs['RefreshCve'] = $true }
+            # The bundles carved above hold components the install folder does not show (a
+            # single-file app's deps.json and runtime pack, a frozen app's python3NN.dll). Hand
+            # the carves over so they are looked up without being carved a second time.
+            $cveArgs['SingleFileRoot'] = "$sfRoot"
+            $pyCarve = ''
+            if ($pyRoot -and (Test-Path -LiteralPath $pyRoot)) { $pyCarve = Split-Path -Parent $pyRoot }
+            $cveArgs['FrozenPythonRoot'] = $pyCarve
+            $cveMatches = @(Get-TcpkCveMatches @cveArgs)
             # KEV read failed: a match without the KEV flag has an unknown KEV status.
             $kevUnknown = $false
             try { $kevUnknown = [bool](Get-TcpkOsvSession).KevFailed } catch { }
@@ -1093,22 +1144,43 @@ function Invoke-TcpkAudit {
                 # still emitted, but the fix and the counts must not state it as a fact.
                 $isLead = "$($m.Confidence)" -like 'Inferred*'
                 $ref = "$(@($m.References)[0])"
-                $fix = "Upgrade $($m.Package) to $($m.FixedVersion) or later (ideally the latest supported release). Ref: $ref"
-                if ($isLead -and "$($m.Package)" -match '^(?i)node(\.js)?$') {
+                # An exact-version or versionEndIncluding NVD entry, or an OSV range with no fix
+                # event, names no fixed version; the text says so instead of "to  or later".
+                $fixedV = "$($m.FixedVersion)".Trim()
+                $noFix = 'the advisory names no fixed version'
+                if ("$($m.Source)" -eq 'NVD') { $noFix = 'NVD names no fixed release for this version' }
+                $upTo = "the latest supported release ($noFix)"
+                if ($fixedV) { $upTo = "$fixedV or later (ideally the latest supported release)" }
+                $fix = "Upgrade $($m.Package) to $upTo. Ref: $ref"
+                if ($isLead -and "$($m.Package)" -ieq 'chrome' -and "$($m.Title)" -match '^Chromium ') {
+                    # Chromium inside Electron or CEF: one lead row for all of its NVD CVEs.
+                    $rt = 'Chromium-based runtime'
+                    if ("$($m.Title)" -match '\(in Electron') { $rt = 'Electron' }
+                    elseif ("$($m.Title)" -match '\(in CEF\)') { $rt = 'CEF' }
+                    $onto = "its latest release ($noFix)"
+                    if ($fixedV) { $onto = "a release built on Chromium $fixedV or later" }
+                    $fix = "Upgrade the bundled $rt to $onto. " +
+                           "The Chromium version string is a lead: the $rt release can backport Chromium fixes without changing it, " +
+                           "so check the release notes of the shipped $rt release before treating these CVEs as affected. Ref: $ref"
+                } elseif ($isLead -and "$($m.Package)" -match '^(?i)node(\.js)?$') {
                     # Node.js bundled in a runtime cannot be upgraded on its own.
                     $rt = 'Chromium-based runtime'
                     if ("$($m.Title)" -match '\(in Electron\)') { $rt = 'Electron' }
-                    $fix = "Upgrade the bundled $rt to a release that ships Node.js $($m.FixedVersion) or later. " +
+                    $onto = "its latest release ($noFix)"
+                    if ($fixedV) { $onto = "a release that ships Node.js $fixedV or later" }
+                    $fix = "Upgrade the bundled $rt to $onto. " +
                            "The Node.js version string is a lead: the $rt release can backport Node.js fixes without changing it, " +
                            "so check the release notes of the shipped $rt release for $($m.Cve) before treating it as affected. Ref: $ref"
                 } elseif ($isLead) {
-                    $fix = "Version-based lead: confirm the shipped $($m.Package) version first. If it is affected, upgrade $($m.Package) to $($m.FixedVersion) or later (ideally the latest supported release). Ref: $ref"
+                    $fix = "Version-based lead: confirm the shipped $($m.Package) version first. If it is affected, upgrade $($m.Package) to $upTo. Ref: $ref"
                 }
-                $ev = "shipped $($m.ShippedVersion); fixed in $($m.FixedVersion)"
+                $ev = "shipped $($m.ShippedVersion); $noFix"
+                if ($fixedV) { $ev = "shipped $($m.ShippedVersion); fixed in $fixedV" }
                 if ($isLead) {
                     $ev += '; version-based lead'
                     # Get-TcpkVerifyHint keys its recipe on this: the host exe's FileVersion says nothing about the Node.js inside.
                     if ("$($m.Package)" -match '^(?i)node(\.js)?$') { $ev += ' (Node.js version string read from the runtime executable)' }
+                    elseif ("$($m.Package)" -ieq 'chrome' -and "$($m.Title)" -match '^Chromium ') { $ev += " (Chromium version string read from the runtime binary; $(@($m.Aliases).Count) NVD CVE(s) grouped in this lead)" }
                 }
                 if ($kevUnknown -and -not $m.Kev) { $ev += '; CISA KEV: unknown (the KEV list could not be read this run)' }
 
@@ -1154,9 +1226,11 @@ function Invoke-TcpkAudit {
                     Write-TcpkLog -Level WARN -Component 'cve.match' -Message "lookup incomplete; $cveCounts; $cveDropped dropped" | Out-Null
                 }
                 default {
+                    # OsvCached counts advisory RECORDS reused after this run's live list showed
+                    # them unchanged, not components: every OSV list was queried live.
                     $cached = ''
-                    if ($cveLookup.OsvCached -gt 0) { $cached = ", $($cveLookup.OsvCached) answered from the CVE cache" }
-                    Write-Information -MessageData "  Online CVE: lookup complete ($($cveLookup.Inventory) component(s): $($cveLookup.OsvComponents) OSV$cached, $($cveLookup.NvdQueried) NVD). $cveCounts" -InformationAction Continue
+                    if ($cveLookup.OsvCached -gt 0) { $cached = " OSV lists queried live for every component; $($cveLookup.OsvCached) advisory record(s) reused from the CVE cache (unchanged since the last fetch)." }
+                    Write-Information -MessageData "  Online CVE: lookup complete ($($cveLookup.Inventory) component(s): $($cveLookup.OsvComponents) OSV, $($cveLookup.NvdQueried) NVD).$cached $cveCounts" -InformationAction Continue
                     Write-TcpkLog -Level SUCCESS -Component 'cve.match' -Message "lookup complete; $cveCounts; $cveDropped dropped" | Out-Null
                 }
             }
@@ -1198,19 +1272,19 @@ function Invoke-TcpkAudit {
             Write-TcpkLog -Level ERROR -Component 'nativelib.currency' -Message $_.Exception.Message | Out-Null
         }
     } else {
-        Write-Information -MessageData '  CVE matching: NOT run (-OnlineCve not set). No shipped component was matched against any CVE source, so zero CVE findings is not a clean result. Re-run with -OnlineCve (needs network).' -InformationAction Continue
-        Write-TcpkLog -Level INFO -Component 'cve.match' -Message 'CVE lookup skipped (online CVE not enabled -- no offline catalog)' | Out-Null
+        Write-Information -MessageData '  CVE matching: NOT run, skipped because -Offline was set. No shipped component was matched against any CVE source, so zero CVE findings is not a clean result. Re-run without -Offline (needs network).' -InformationAction Continue
+        Write-TcpkLog -Level INFO -Component 'cve.match' -Message 'CVE lookup skipped because -Offline was set (TCPK ships no offline CVE data)' | Out-Null
         try { $cveLookup = Get-TcpkCveLookupSummary -Requested $false } catch { $cveLookup = $null }
     }
 
     # Make the electron.outdated-runtime finding REPORT WHAT THE OSV CHECK ACTUALLY DID (advisories
-    # found / queried-but-empty / offline) instead of always showing the static "Run with -OnlineCve"
-    # hint -- see Update-TcpkRuntimeCveText. Best-effort; never breaks the audit.
+    # found / queried-but-empty / incomplete / skipped by -Offline) instead of the static hint
+    # Test-TcpkElectron writes -- see Update-TcpkRuntimeCveText. Best-effort; never breaks the audit.
     try {
         $ort = $all | Where-Object { "$($_.RuleId)" -eq 'electron.outdated-runtime' } | Select-Object -First 1
         if ($ort) {
-            Update-TcpkRuntimeCveText -Finding $ort -CveMatches $cveMatches -OnlineCve ([bool]$OnlineCve) | Out-Null
-            Write-TcpkLog -Level INFO -Component 'cve.electron-wire' -Message "outdated-runtime text reconciled with OSV result (online=$([bool]$OnlineCve))" | Out-Null
+            Update-TcpkRuntimeCveText -Finding $ort -CveMatches $cveMatches -OnlineCve $cveOnline | Out-Null
+            Write-TcpkLog -Level INFO -Component 'cve.electron-wire' -Message "outdated-runtime text reconciled with OSV result (online=$cveOnline)" | Out-Null
         }
     } catch { }
 
@@ -1393,19 +1467,19 @@ function Invoke-TcpkAudit {
     catch { Write-TcpkLog -Level ERROR -Component 'signing.json' -Message $_.Exception.Message | Out-Null }
 
     # CveChecked gates the report's "matched live against OSV" wording. It must reflect whether
-    # the lookup SUCCEEDED, not whether -OnlineCve was passed: the switch only says the user asked.
+    # the lookup SUCCEEDED, not whether it was attempted: $cveOnline only says it was not skipped.
     # Complete means OSV answered, NVD had no failures and at least one component was identified;
     # zero components gets its own state instead of reading as a network failure.
     # $cveLookup was taken right after the CVE step and also went to the SBOM.
     $cveComplete = $false
     try {
-        if (-not $cveLookup) { $cveLookup = Get-TcpkCveLookupSummary -Requested ([bool]$OnlineCve) }
+        if (-not $cveLookup) { $cveLookup = Get-TcpkCveLookupSummary -Requested $cveOnline }
         $cveComplete = ($cveLookup.State -eq 'complete')
     } catch {
-        # The report then falls back to "incomplete" (or "not run" without -OnlineCve).
+        # The report then falls back to "incomplete" (or "not run" with -Offline).
         Write-Warning "Could not read the CVE lookup state ($($_.Exception.Message)); the report will not claim a completed lookup."
     }
-    $all | Export-TcpkReportHtml -OutFile $htmlPath -Target $Target -Profile $targetProfile -Scope $scope -CveMatches $cveMatches -Hardening $hardening -Signing $signing -Sbom $sbom -CveChecked $cveComplete -CveAttempted ([bool]$OnlineCve) -CveLookup $cveLookup
+    $all | Export-TcpkReportHtml -OutFile $htmlPath -Target $Target -Profile $targetProfile -Scope $scope -CveMatches $cveMatches -Hardening $hardening -Signing $signing -Sbom $sbom -CveChecked $cveComplete -CveAttempted $cveOnline -CveLookup $cveLookup
     # Markdown deliverable (plain-text, client-facing) alongside the HTML.
     try {
         $all | Export-TcpkReportMarkdown -OutFile (Join-Path $OutDir 'report.md') -Target $Target -Profile $targetProfile | Out-Null
@@ -1444,7 +1518,7 @@ function Invoke-TcpkAudit {
         if ($script:TcpkAutoProcess -and $script:TcpkAutoProcess.ProcId) { $attachedPid = $script:TcpkAutoProcess.ProcId }
         elseif ($ProcessName) { try { $attachedPid = (Get-Process -Name $ProcessName -ErrorAction SilentlyContinue | Select-Object -First 1).Id } catch { } }
         Save-TcpkCoverage -Dir $OutDir -Elevated $isElevated -ProcessAttached "$ProcessName" `
-            -AttachedPid $attachedPid -OnlineCve ([bool]$OnlineCve) -ScanProfile $ScanProfile `
+            -AttachedPid $attachedPid -OnlineCve $cveOnline -ScanProfile $ScanProfile `
             -GeneratedAt ((Get-Date).ToString('o')) | Out-Null
         Write-Information -MessageData ("  " + (Get-TcpkCoverageSummaryLine)) -InformationAction Continue
         Write-TcpkLog -Level INFO -Component 'coverage' -Message (Get-TcpkCoverageSummaryLine) | Out-Null

@@ -247,9 +247,10 @@ $btnPause.Add_Click({
 })
 
 # Online CVE toggle -- on the main scan-options row so it is visible on every screen (not buried
-# in the SBOM tab). Checked by default: live CVE via OSV (NuGet/Electron) + NVD/CPE (native libs).
-# Unchecking it makes the run fully air-gapped. Note TCPK ships no offline CVE data, so an
-# unchecked run performs NO CVE matching at all rather than falling back to a local catalog.
+# in the SBOM tab). Checked by default, which is also the audit's default: live CVE via OSV
+# (package ecosystems) + NVD/CPE (native libs) + CISA KEV. Unchecking it passes -Offline, for a
+# host without internet. Note TCPK ships no offline CVE data, so an unchecked run performs NO CVE
+# matching at all rather than falling back to a local catalog.
 $chkOnlineCve = New-Object System.Windows.Forms.CheckBox
 $chkOnlineCve.Text = "Online CVE"; $chkOnlineCve.ForeColor = [System.Drawing.Color]::White
 $chkOnlineCve.Location = New-Object System.Drawing.Point(700, 41)
@@ -257,7 +258,7 @@ $chkOnlineCve.Size = New-Object System.Drawing.Size(112, 22)
 $chkOnlineCve.Checked = $true
 $topPanel.Controls.Add($chkOnlineCve)
 $ttOnlineCve = New-Object System.Windows.Forms.ToolTip
-$ttOnlineCve.SetToolTip($chkOnlineCve, "Live CVE lookup: OSV (NuGet/Electron) + NVD/CPE (native libs: OpenSSL/zlib/sqlite). Sends only package/CPE name+version to those services. Unchecked = NO CVE matching is performed; TCPK ships no offline CVE database.")
+$ttOnlineCve.SetToolTip($chkOnlineCve, "Live CVE lookup, on by default: OSV (package ecosystems) + NVD/CPE (native libs: OpenSSL/zlib/sqlite) + CISA KEV. Sends only package/CPE name+version to those services. Unchecked = the audit runs with -Offline and NO CVE matching is performed; TCPK ships no offline CVE database.")
 
 # --- AI row (y=108) -----------------------------------------------------------
 $chkAi = New-Object System.Windows.Forms.CheckBox
@@ -877,11 +878,9 @@ $txtSbomFilter = New-Object System.Windows.Forms.TextBox
 $txtSbomFilter.Location = New-Object System.Drawing.Point(76, 25); $txtSbomFilter.Size = New-Object System.Drawing.Size(470, 22)
 $txtSbomFilter.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48); $txtSbomFilter.ForeColor = [System.Drawing.Color]::White
 $txtSbomFilter.Add_TextChanged({ Filter-Sbom })
-# Live-CVE (OSV) toggle. Unticking it means NO CVE matching runs at all (no offline data
-# is shipped). Ticking it makes the NEXT
-# audit ALSO query the OSV API for the shipped NuGet components (sends only package
-# name + version). It lives on this tab because CVE matches surface here, and its state
-# persists for the session -- one tick covers every audit you run.
+# The live-CVE toggle ($chkOnlineCve) is on the main scan-options row, ticked by default.
+# Unticking it runs the audit with -Offline, so NO CVE matching runs at all (no offline data
+# is shipped). Its state persists for the session.
 $sbomHeader.Controls.AddRange(@($sbomHint, $sbomLblF, $txtSbomFilter))
 $tabSbom.Controls.Add($sbomHeader)
 $lvSbom = New-Object System.Windows.Forms.ListView
@@ -2979,6 +2978,13 @@ $btnAsarNpm.Add_Click({
                 unver  = [int]$r.unverified
                 ver    = [int]$r.verifiedPackages
                 capped = [bool]$r.inventoryCapped
+                # $null on an older result shape; $false when OSV did not answer every package.
+                osvOk  = $r.osvComplete
+                osvAns = [int]$r.osvAnswered
+                osvQ   = [int]$r.osvQueried
+                # Packages answered from the saved OSV list, and that list's date.
+                osvStale     = [int]$r.osvStaleServed
+                osvStaleDate = "$($r.osvStaleListDate)"
             }
         } $t (Split-Path -Leaf $t)
         $txtAsarView.Text = "$($out.report)"
@@ -2992,6 +2998,12 @@ $btnAsarNpm.Add_Click({
             # would claim more was recovered from the shipped files than actually was.
             $extra = if ($out.unver -gt 0) { " $($out.unver) more are lockfile declarations, presence not verified." } else { '' }
             $lblAsar.Text = "npm audit INCOMPLETE: only $($out.ver) package(s) recoverable from shipped files (app is bundled).$extra $($out.vulns) vulns found, but most packages were never queried -- see report."
+        } elseif ($null -ne $out.osvOk -and -not $out.osvOk) {
+            # OSV did not answer every package (offline, timeout, HTTP error): not "done". A package
+            # answered from the saved list is checked only up to that list's date.
+            $saved = ''
+            if ([int]$out.osvStale -gt 0) { $saved = " $($out.osvStale) answered from the saved list dated $($out.osvStaleDate), without newer advisories." }
+            $lblAsar.Text = "npm audit INCOMPLETE: OSV answered $($out.osvAns) of $($out.osvQ) package(s) live.$saved $($out.vulns) vulnerabilities in the part answered; the rest are unknown, not clean -- see report."
         } elseif ($out.unver -gt 0) {
             $lblAsar.Text = "npm audit done: $atLeast$($out.pkgs) packages ($($out.unver) from lockfile, presence not verified), $($out.vulns) vulnerabilities, $($out.dep) deprecated."
         } else {
@@ -7964,7 +7976,8 @@ $btnRun.Add_Click({
         PauseSignalPath = $script:PauseFlag
     }
     if ($cmbProfile.SelectedItem) { $params.ScanProfile = "$($cmbProfile.SelectedItem)" }
-    if ($chkOnlineCve.Checked) { $params.OnlineCve = $true }   # opt-in OSV live CVE (sends pkg names to osv.dev)
+    # CVE matching is the audit's default; only an unticked box changes it (-Offline).
+    if (-not $chkOnlineCve.Checked) { $params.Offline = $true }
     if ($txtProc.Text) { $params.ProcessName = $txtProc.Text }
     if ($txtPkg.Text)  { $params.PackageName = $txtPkg.Text }
 

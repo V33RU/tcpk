@@ -107,7 +107,7 @@ Describe 'Get-TcpkAsarNpmAudit (orchestrator, mocked I/O)' {
             # reads app.asar.unpacked, loose node_modules and lockfiles, so "no bundled npm
             # packages" would understate what was actually searched.
             $res.note | Should -Match 'No npm packages found'
-            Assert-MockCalled -ModuleName TCPK Get-TcpkOsvMatches -Times 0
+            Should -Invoke -CommandName Get-TcpkOsvMatches -ModuleName TCPK -Times 0 -Exactly
         } finally {
             Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -129,5 +129,106 @@ Describe 'Get-TcpkAsarNpmAudit (orchestrator, mocked I/O)' {
         } finally {
             Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
         }
+    }
+}
+
+# Each npm audit click is its own run. The GUI tab calls Get-TcpkAsarNpmAudit in its long-lived
+# module, so an OSV host marked down by an offline click used to keep every later click from
+# sending anything for 10 minutes, and the label then read "done ... 0 vulnerabilities".
+# Offline: Invoke-RestMethod is mocked by a fake OSV (querybatch + one record). The advisory id
+# TEST-OSV-0901 is synthetic. The OSV cache goes to a temp work root.
+Describe 'Get-TcpkAsarNpmAudit: OSV host state and an incomplete lookup' {
+    BeforeAll {
+        $script:npmWork = Join-Path ([IO.Path]::GetTempPath()) ('tcpk-npmrun-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $script:npmFx = Join-Path $script:npmWork 'fx'
+        New-Item -ItemType Directory -Path (Join-Path (Join-Path $script:npmFx 'node_modules') 'left-pad') -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path (Join-Path (Join-Path $script:npmFx 'node_modules') 'left-pad') 'package.json'), '{"name":"left-pad","version":"1.1.0"}')
+        $script:guiPath = Join-Path (Split-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) -Parent) 'Start-TCPKGui.ps1'
+    }
+    BeforeEach {
+        InModuleScope TCPK -Parameters @{ w = (Join-Path $script:npmWork ('workroot-' + [guid]::NewGuid().ToString('N').Substring(0, 8))) } {
+            param($w)
+            Set-TcpkWorkRoot -Path $w
+            Reset-TcpkOsvSession
+            $script:TcpkTestNpmOsv = @{ Offline = $false; Calls = 0 }
+        }
+    }
+    AfterAll {
+        InModuleScope TCPK {
+            Set-TcpkWorkRoot -Path ''
+            Reset-TcpkOsvSession
+            Remove-Variable -Name TcpkTestNpmOsv -Scope Script -ErrorAction SilentlyContinue
+        }
+        if ($script:npmWork -and (Test-Path -LiteralPath $script:npmWork)) { Remove-Item -LiteralPath $script:npmWork -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'a click after an offline click queries OSV again' {
+        $r = InModuleScope TCPK -Parameters @{ d = $script:npmFx } {
+            param($d)
+            Mock Invoke-RestMethod {
+                $script:TcpkTestNpmOsv.Calls++
+                if ($script:TcpkTestNpmOsv.Offline) {
+                    throw (New-Object System.Net.WebException('The remote name could not be resolved (test)', [System.Net.WebExceptionStatus]::NameResolutionFailure))
+                }
+                if ("$Uri" -like '*querybatch*') {
+                    return [pscustomobject]@{ results = @([pscustomobject]@{ vulns = @([pscustomobject]@{ id = 'TEST-OSV-0901'; modified = '2026-11-01T10:00:00Z' }) }) }
+                }
+                [pscustomobject]@{ id = 'TEST-OSV-0901'; modified = '2026-11-01T10:00:00Z'; aliases = @(); summary = 'Synthetic test advisory TEST-OSV-0901'
+                    affected = @([pscustomobject]@{ package = [pscustomobject]@{ name = 'left-pad'; ecosystem = 'npm' }
+                        ranges = @([pscustomobject]@{ type = 'SEMVER'; events = @([pscustomobject]@{ introduced = '0' }, [pscustomobject]@{ fixed = '1.3.0' }) }) }) }
+            }
+            Mock Add-TcpkScanSkip { }
+            $script:TcpkTestNpmOsv.Offline = $true
+            $first = Get-TcpkAsarNpmAudit -Path $d -SkipDeprecated 3>$null
+            # Network back, well inside the 10 minute host-down window.
+            $script:TcpkTestNpmOsv.Offline = $false
+            $script:TcpkTestNpmOsv.Calls = 0
+            $second = Get-TcpkAsarNpmAudit -Path $d -SkipDeprecated 3>$null
+            [pscustomobject]@{ First = $first; Second = $second; Calls = $script:TcpkTestNpmOsv.Calls }
+        }
+        @($r.First.vulns).Count | Should -Be 0
+        $r.Calls | Should -Be 2 -Because 'the second click sends the list query and the record fetch'
+        @($r.Second.vulns | ForEach-Object { $_.Cve }) | Should -Be @('TEST-OSV-0901')
+        $r.Second.osvComplete | Should -BeTrue
+        $r.Second.osvAnswered | Should -Be 1
+    }
+
+    It 'a click whose OSV lookup failed is reported incomplete, not clean' {
+        $r = InModuleScope TCPK -Parameters @{ d = $script:npmFx } {
+            param($d)
+            Mock Invoke-RestMethod {
+                throw (New-Object System.Net.WebException('The remote name could not be resolved (test)', [System.Net.WebExceptionStatus]::NameResolutionFailure))
+            }
+            Mock Add-TcpkScanSkip { }
+            $res = Get-TcpkAsarNpmAudit -Path $d -SkipDeprecated 3>$null
+            [pscustomobject]@{ Res = $res; Text = (Format-TcpkNpmAuditReport -Result $res) }
+        }
+        $r.Res.osvComplete | Should -BeFalse
+        $r.Res.osvQueried | Should -Be 1
+        $r.Res.osvAnswered | Should -Be 0
+        $r.Res.osvReason | Should -Match 'could not be resolved'
+        $r.Text | Should -Match 'CVE LOOKUP INCOMPLETE'
+        $r.Text | Should -Match 'OSV answered 0 of 1 package\(s\) live'
+        $r.Text | Should -Match 'UNKNOWN, NOT CLEAN'
+        $r.Text | Should -Not -Match 'none found \(matched live'
+    }
+
+    It 'GUI label for osvOk=<Ok>: <Expect>' -TestCases @(
+        @{ Ok = $false; Expect = 'npm audit INCOMPLETE: OSV answered 0 of 1 package' }
+        @{ Ok = $true;  Expect = 'npm audit done: 1 packages, 0 vulnerabilities' }
+        @{ Ok = $null;  Expect = 'npm audit done: 1 packages, 0 vulnerabilities' }
+    ) {
+        param($Ok, $Expect)
+        $tokens = $null; $errs = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:guiPath, [ref]$tokens, [ref]$errs)
+        $ifs = @($ast.FindAll({ param($n)
+            $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq '$out.blind' }, $true))
+        $ifs.Count | Should -Be 1 -Because 'one statement builds the npm audit status line'
+        # Run that statement as written, against a stand-in result and label.
+        $stmt = [scriptblock]::Create($ifs[0].Extent.Text)
+        $o = [pscustomobject]@{ pkgs = 1; vulns = 0; dep = 0; blind = ''; unver = 0; ver = 1; capped = $false
+                                osvOk = $Ok; osvAns = 0; osvQ = 1 }
+        $text = & { param($o, $s) $out = $o; $atLeast = ''; $lblAsar = [pscustomobject]@{ Text = '' }; . $s; $lblAsar.Text } $o $stmt
+        $text | Should -Match ([regex]::Escape($Expect))
     }
 }

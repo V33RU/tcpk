@@ -246,7 +246,11 @@ function Start-TcpkWebAuditJob {
         if ("$($bodyObj.processName)")       { $params.ProcessName = "$($bodyObj.processName)" }
         if ("$($bodyObj.profile)" -in 'Quick', 'Standard', 'Full') { $params.ScanProfile = "$($bodyObj.profile)" }
         if ($bodyObj.deepRuntime) { $params.EnableDeepRuntime = $true }
-        if ($bodyObj.onlineCve)   { $params.OnlineCve = $true }   # opt-in OSV live CVE (discovery-only)
+        # CVE matching is on by default. Only an explicit onlineCve=false (the unticked SPA
+        # checkbox) turns it off; a missing or null field keeps the default. The string forms
+        # are compared too, because [bool]'false' is $true in PowerShell.
+        $ocProp = $bodyObj.PSObject.Properties['onlineCve']
+        if ($ocProp -and ("$($ocProp.Value)" -in @('false', '0'))) { $params.Offline = $true }
         if ($bodyObj.enableLlm) {
             $params.EnableLlm = $true
             # Apply the chosen provider/model/key to llm-config.json so the audit job (a

@@ -25,7 +25,7 @@ Describe 'Invoke-TcpkAudit refuses an unreadable target loudly' {
             # Capture before filtering: Invoke-TcpkAudit returns the findings array atomically
             # (', $findings'), so piping it straight into Where-Object hands the whole array to
             # $_ as one object and $rows[0].Severity becomes every severity, not the finding's.
-            $all  = Invoke-TcpkAudit -Target $script:empty -Acknowledge -OutDir $out -ScanProfile Quick 3>$null 2>$null
+            $all  = Invoke-TcpkAudit -Target $script:empty -Acknowledge -OutDir $out -ScanProfile Quick -Offline 3>$null 2>$null
             $rows = @($all | Where-Object { $_.RuleId -eq 'scan.target-unreadable' })
             $rows.Count | Should -BeGreaterThan 0
             $rows[0].Severity | Should -Be 'HIGH'
@@ -48,7 +48,7 @@ Describe 'Pre-flight guard does not abort on any path shape' {
         $out = Join-Path ([IO.Path]::GetTempPath()) ('tcpk-out-' + [guid]::NewGuid().ToString('N').Substring(0,8))
         try {
             # If the pre-flight regex threw, this call would throw before returning any findings
-            $rows = @(Invoke-TcpkAudit -Target $winShape -Acknowledge -OutDir $out -ScanProfile Quick 3>$null 2>$null)
+            $rows = @(Invoke-TcpkAudit -Target $winShape -Acknowledge -OutDir $out -ScanProfile Quick -Offline 3>$null 2>$null)
             # Anything returned means the audit completed the pre-flight and reached the check loop
             $rows | Should -Not -BeNullOrEmpty
         } finally {

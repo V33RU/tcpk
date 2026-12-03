@@ -13,6 +13,36 @@
 # skipped: only the base-runtime assemblies are.
 $script:TcpkFxAsmSkip = '^(mscorlib|netstandard|WindowsBase|PresentationCore|PresentationFramework|ReachFramework|System\.Private\..*|System|System\.Core|System\.Xml|System\.Data|System\.Drawing|System\.Windows\.Forms|System\.Runtime|System\.Configuration|System\.ServiceModel|System\.Web|clr.*|coreclr|Microsoft\.CSharp|Microsoft\.VisualBasic|Microsoft\.Win32\..*|Accessibility|UIAutomation.*)$'
 
+# Assembly (and DLL) name -> the NuGet package id(s) that ship it, for packages whose id is not
+# the assembly name. OSV keys NuGet advisories by package id, so a query under the assembly name
+# alone came back empty. Every entry is taken from the nuget.org catalog's file list of that
+# package (lib/<tfm>/<name>.dll), checked 2026-12-02:
+#   SharpZipLib 1.3.2              -> ICSharpCode.SharpZipLib.dll
+#   SSH.NET 2020.0.1, 2025.0.0     -> Renci.SshNet.dll
+#   BouncyCastle 1.8.5, Portable.BouncyCastle 1.8.5, BouncyCastle.NetCore 1.8.5 -> BouncyCastle.Crypto.dll
+# The assembly name is still queried as well. Add an entry only with the same kind of source.
+$script:TcpkNugetAsmAlias = @{
+    'ICSharpCode.SharpZipLib' = @('SharpZipLib')
+    'Renci.SshNet'            = @('SSH.NET')
+    'BouncyCastle.Crypto'     = @('BouncyCastle', 'Portable.BouncyCastle', 'BouncyCastle.NetCore')
+}
+
+# NuGet ids to query for one assembly: the mapped package id(s), then the assembly name itself.
+# Keyed on the assembly name, or the DLL's base name when the assembly name is not in the map.
+function Get-TcpkNugetIdsForAssembly {
+    [CmdletBinding()] param([Parameter(Mandatory)][string]$AssemblyName, [string]$FileName = '')
+    $ids = New-Object System.Collections.Generic.List[string]
+    $key = $null
+    foreach ($k in @($script:TcpkNugetAsmAlias.Keys)) { if ($k -ieq $AssemblyName) { $key = $k; break } }
+    if (-not $key -and $FileName) {
+        $bn = [IO.Path]::GetFileNameWithoutExtension($FileName)
+        foreach ($k in @($script:TcpkNugetAsmAlias.Keys)) { if ($k -ieq $bn) { $key = $k; break } }
+    }
+    if ($key) { foreach ($id in $script:TcpkNugetAsmAlias[$key]) { if (-not $ids.Contains($id)) { $ids.Add($id) } } }
+    if (-not ($ids -icontains $AssemblyName)) { $ids.Add($AssemblyName) }
+    return @($ids.ToArray())
+}
+
 function Get-TcpkManagedNugetComponents {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Dir)
@@ -37,10 +67,15 @@ function Get-TcpkManagedNugetComponents {
         $mm = [regex]::Match("$ver", '^\d+\.\d+(\.\d+)?'); if (-not $mm.Success) { continue }
         $ver = $mm.Value
 
-        $key = "$($name.ToLowerInvariant())|$ver"
-        if ($seen.ContainsKey($key)) { continue }
-        $seen[$key] = $true
-        $out.Add([pscustomobject]@{ Name = $name; Version = $ver; File = $f.Name })
+        # One component per NuGet id that ships this assembly, plus the assembly name. Group
+        # ties them to the one DLL, so the CVE engine reports an advisory once per DLL.
+        $group = "nuget-asm|$($name.ToLowerInvariant())|$ver"
+        foreach ($id in @(Get-TcpkNugetIdsForAssembly -AssemblyName $name -FileName $f.Name)) {
+            $key = "$($id.ToLowerInvariant())|$ver"
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $out.Add([pscustomobject]@{ Name = $id; Version = $ver; File = $f.Name; Assembly = $name; Group = $group })
+        }
     }
     return @($out.ToArray())
 }

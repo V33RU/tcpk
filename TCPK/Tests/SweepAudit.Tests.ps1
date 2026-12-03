@@ -46,7 +46,7 @@ Describe 'Get-TcpkInstallLocations (discovery)' {
 
 Describe 'Invoke-TcpkSweep (multi-target audit + merge)' {
     BeforeAll {
-        $script:res = @(Invoke-TcpkSweep -Target @($script:t1, $script:t2) -OutDir $script:out -Acknowledge 6>$null 3>$null)
+        $script:res = @(Invoke-TcpkSweep -Target @($script:t1, $script:t2) -OutDir $script:out -Acknowledge -Offline 6>$null 3>$null)
     }
 
     It 'audits each target into its own subfolder' {

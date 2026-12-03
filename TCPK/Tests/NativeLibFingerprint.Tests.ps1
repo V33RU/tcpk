@@ -2,7 +2,7 @@
 # Phase 4 (coverage breadth): Test-TcpkAppStack fingerprints bundled native C libraries by their
 # embedded version string (OpenSSL / zlib / SQLite / libpng / libcurl / FreeType). Native deps are
 # a common CVE source NOT reached by managed-IL analysis, so they are surfaced as recon (INFO) with
-# the version, pointing to -OnlineCve / OSV for the actual advisories.
+# the version, pointing to the audit's CVE lookup (on unless -Offline) for the actual advisories.
 
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'

@@ -286,6 +286,9 @@ $script:ToolHandlers = @{
             }
             $params.ScanProfile = "$scanProfile"
         }
+        # CVE matching is on by default (OSV, NVD, CISA KEV). offline=true skips it, for a
+        # host without internet. Get-BoolArg, so the string "false" does not turn it on.
+        if (Get-BoolArg $a 'offline' $false) { $params.Offline = $true }
         Log-Stderr "tcpk_audit start: $target -> $outDir"
         Invoke-TcpkAudit @params *>$null
         Log-Stderr "tcpk_audit done"
@@ -479,7 +482,7 @@ $script:ToolDefs = @(
             method = @{ type = 'string'; description = 'Optional "Namespace.Type::Method". Omit to list sink-bearing methods first.' }
         }; required = @('dll') } },
 
-    [ordered]@{ name = 'tcpk_audit'; description = 'Run the full TCPK audit (static + manifest + OS + creds + network + webview2 + logging + memory + anti-debug + recon + CVE). Writes reports and returns a summary with the outDir. Takes ~1-3 minutes. NOTE: an .msi target is unpacked by RUNNING the installer (msiexec /a), so it additionally requires runInstaller=true.';
+    [ordered]@{ name = 'tcpk_audit'; description = 'Run the full TCPK audit (static + manifest + OS + creds + network + webview2 + logging + memory + anti-debug + recon + CVE). Writes reports and returns a summary with the outDir. Takes ~1-3 minutes. The CVE step is online by default: it sends public package and CPE identifiers (name + version) to OSV, NVD and CISA KEV; pass offline=true to keep the run on this machine. NOTE: an .msi target is unpacked by RUNNING the installer (msiexec /a), so it additionally requires runInstaller=true.';
         inputSchema = [ordered]@{ type = 'object'; properties = [ordered]@{
             target = @{ type = 'string'; description = 'MSIX file or install directory' }
             packageName = @{ type = 'string'; description = 'e.g. YourApp -- enables OS/registry/service checks' }
@@ -487,6 +490,7 @@ $script:ToolDefs = @(
             profile = @{ type = 'string'; enum = @('Quick','Standard','Full'); description = 'Scan depth. Quick runs a fast subset; Standard/Full run everything. Defaults to Full.' }
             outDir = @{ type = 'string'; description = 'Output directory. Must resolve inside the TCPK tool folder; UNC paths are refused.' }
             runInstaller = @{ type = 'boolean'; description = 'Required ONLY for an .msi target. TCPK unpacks an .msi by running it (msiexec /a), which executes the installer''s own custom actions on this machine. Leave unset for any other target type.' }
+            offline = @{ type = 'boolean'; description = 'Skip the online CVE lookup. By default the audit matches the shipped components against OSV, NVD and the CISA KEV list, sending only public package and CPE identifiers. Set true on a host without internet; TCPK ships no offline CVE data, so an offline audit performs no CVE matching.' }
         }; required = @('target') } },
 
     [ordered]@{ name = 'tcpk_get_findings'; description = 'Read findings from a completed audit outDir, ENRICHED through the same intel model the HTML/Excel reports use: each finding carries its computed CVSS v4.0 (proven findings only; an unverified lead says Not scored and gives the score it would get if confirmed), CWE, ATT&CK technique, security category and a how-to-verify hint, plus the confidence ladder (Inferred / Confirmed / Confirmed (IL) / Confirmed (dynamic)). Filter by severity or ruleId.';
@@ -543,7 +547,8 @@ $script:ToolDefs = @(
 # Tool annotations -- MCP clients use these to decide what may run without prompting.
 # TCPK has a clean split: everything here is READ-ONLY analysis of files on disk,
 # EXCEPT tcpk_audit (writes report files) and tcpk_generate_poc (gated, writes PoC
-# artifacts). Only tcpk_cve_match reaches the network (OSV / NVD).
+# artifacts). Two tools reach the network: tcpk_cve_match (OSV / NVD / CISA KEV), and
+# tcpk_audit, whose CVE step queries OSV, NVD and CISA KEV unless offline=true.
 # ---------------------------------------------------------------------------
 $script:ToolWrites      = @('tcpk_audit')
 # tcpk_audit is destructive too, not just a writer: on a .msi target it dispatches to
@@ -552,7 +557,9 @@ $script:ToolWrites      = @('tcpk_audit')
 # is the real safety, but marking destructive here means an MCP client that skips prompts
 # for non-destructive tools still shows one for tcpk_audit.
 $script:ToolDestructive = @('tcpk_audit','tcpk_generate_poc')
-$script:ToolNetwork     = @('tcpk_cve_match')
+# tcpk_audit is open-world by default: its CVE lookup sends package and CPE identifiers to
+# api.osv.dev, services.nvd.nist.gov and cisa.gov unless the caller passes offline=true.
+$script:ToolNetwork     = @('tcpk_cve_match', 'tcpk_audit')
 foreach ($d in $script:ToolDefs) {
     $n = "$($d.name)"
     $isDestructive = [bool]($script:ToolDestructive -contains $n)

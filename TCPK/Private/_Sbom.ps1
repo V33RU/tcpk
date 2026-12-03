@@ -26,6 +26,23 @@ function Get-TcpkDepsRuntimeMap {
     return $map
 }
 
+# CycloneDX vulnerability source for one CVE match: where the match came from, with a URL that
+# holds the record. An OSV match points at its own OSV record (Aliases[0], ConvertFrom-TcpkOsvVuln),
+# also when the id shown is its CVE alias; NVD does not hold GHSA / PYSEC / RUSTSEC / GO ids.
+# An NVD match points at NVD. A match with no Source: NVD for a CVE id, else OSV.
+function Get-TcpkSbomVulnSource {
+    [CmdletBinding()] param([Parameter(Mandatory)]$Match)
+    $id = "$($Match.Cve)".Trim()
+    $src = "$($Match.Source)".Trim()
+    $isCve = $id -match '^(?i)CVE-\d{4}-\d+$'
+    if ($src -eq 'osv.dev' -or ($src -ne 'NVD' -and -not $isCve)) {
+        $own = "$(@($Match.Aliases)[0])".Trim()
+        if (-not $own) { $own = $id }
+        return [ordered]@{ name = 'OSV'; url = "https://osv.dev/vulnerability/$own" }
+    }
+    [ordered]@{ name = 'NVD'; url = "https://nvd.nist.gov/vuln/detail/$id" }
+}
+
 function Get-TcpkSbomComponents {
 <#
 .SYNOPSIS

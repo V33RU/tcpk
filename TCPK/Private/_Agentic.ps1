@@ -1392,7 +1392,7 @@ th,td{padding:7px 11px}
           </div>
           <div class="chkrow">
             <label class="chk"><input type="checkbox" id="deepRuntime"/> deep runtime</label>
-            <label class="chk" title="Live CVE: OSV (NuGet/Electron) + NVD/CPE (native libs). Uncheck = offline catalog only."><input type="checkbox" id="onlineCve" checked/> online CVE (OSV + NVD)</label>
+            <label class="chk" title="Live CVE lookup, on by default: OSV (package ecosystems) + NVD/CPE (native libs) + CISA KEV. Sends only package/CPE name+version. Uncheck = -Offline: no CVE matching runs (TCPK ships no offline CVE data)."><input type="checkbox" id="onlineCve" checked/> online CVE (OSV + NVD)</label>
             <label class="chk"><input type="checkbox" id="enableLlm"/> AI-verify findings with the selected agent</label>
           </div>
           <div class="note" id="agentNote">agent: ollama (local) -- <a onclick="go(1)">configure</a></div>

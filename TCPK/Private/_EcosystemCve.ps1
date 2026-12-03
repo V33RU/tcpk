@@ -4,26 +4,153 @@
 # All are best-effort + fully guarded: a malformed input yields nothing, never an error.
 
 # ---- #4 Java: read Maven coordinates from shipped JARs (META-INF/maven/*/pom.properties) ----
+# A Spring Boot fat jar carries its libraries as jars inside the jar (BOOT-INF/lib), a .war in
+# WEB-INF/lib, and an .ear in lib/ plus its .war/.jar modules. Each library's pom.properties is
+# one archive level down, so the outer archive alone names only the app. Those nested archives
+# are opened in memory, within these bounds. A bound that is hit is recorded in
+# $script:TcpkJarInventorySkips (Get-TcpkCveMatches reports it as a lookup gap), never dropped
+# without a word.
+$script:TcpkJarNestedMaxBytes = 64MB    # one nested archive, uncompressed, held in memory
+$script:TcpkJarNestedMaxCount = 2000    # nested archives read per archive on disk
+$script:TcpkJarNestedMaxDepth = 2       # ear -> war -> jar
+$script:TcpkJarInventorySkips = New-Object 'System.Collections.Generic.List[string]'
+
+# Main section of a META-INF/MANIFEST.MF as name -> value (continuation lines joined).
+function ConvertFrom-TcpkJarManifest {
+    [CmdletBinding()] param([AllowEmptyString()][string]$Text)
+    $h = @{}
+    $cur = $null
+    foreach ($ln in ("$Text" -split "`r?`n")) {
+        if ($ln -eq '') { break }   # end of the main section
+        if ($ln.StartsWith(' ') -and $cur) { $h[$cur] = "$($h[$cur])$($ln.Substring(1))"; continue }
+        $i = $ln.IndexOf(':')
+        if ($i -le 0) { continue }
+        $cur = $ln.Substring(0, $i).Trim()
+        $h[$cur] = $ln.Substring($i + 1).Trim()
+    }
+    $h
+}
+
+# A jar with no pom.properties, named from its manifest and file name. Only when the manifest's
+# Implementation-Vendor-Id gives a groupId and the file is '<artifactId>-<version>.jar' with the
+# version the manifest states. Seen on jars shipped in Ghidra 11.2.1 with no pom.properties:
+# bcprov-jdk15on-1.69.jar (Implementation-Vendor-Id org.bouncycastle, Bundle-Version 1.69) and
+# postgresql-42.6.2.jar (org.postgresql, 42.6.2), each the jar's real Maven coordinate. Anything
+# else gets no coordinate rather than a guess.
+function Get-TcpkJarManifestCoordinate {
+    [CmdletBinding()] param([hashtable]$Manifest, [string]$FileName)
+    if (-not $Manifest) { return $null }
+    $g = "$($Manifest['Implementation-Vendor-Id'])".Trim()
+    if ($g -notmatch '^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)+$') { return $null }
+    $fm = [regex]::Match("$FileName", '^(?<a>[A-Za-z0-9_.\-]+?)-(?<v>\d[0-9A-Za-z.\-_]*)\.jar$', 'IgnoreCase')
+    if (-not $fm.Success) { return $null }
+    $a = $fm.Groups['a'].Value; $v = $fm.Groups['v'].Value
+    foreach ($attr in 'Implementation-Version', 'Bundle-Version') {
+        $mv = "$($Manifest[$attr])".Trim()
+        if (-not $mv) { continue }
+        if ($mv -eq $v -or $mv.StartsWith("$v.") -or $v.StartsWith("$mv.")) {
+            return [pscustomobject]@{ Name = "$g`:$a"; Version = $v
+                Note = "the jar has no pom.properties: groupId $g is the manifest's Implementation-Vendor-Id, artifactId and version are from the file name $FileName, and the manifest's $attr is $mv" }
+        }
+    }
+    return $null
+}
+
+# One archive (on disk or nested): its pom.properties, the manifest fallback, then the archives
+# nested in it on a classpath path.
+function Read-TcpkJarArchive {
+    [CmdletBinding()]
+    param($Zip, [string]$Label, [string]$FileName, [int]$Depth, $Out, $State)
+    $found = $false
+    $mf = $null
+    $nested = New-Object System.Collections.Generic.List[object]
+    $isEar = $FileName -match '(?i)\.ear$'
+    foreach ($e in $Zip.Entries) {
+        $fn = "$($e.FullName)"
+        if ($fn -match '(?i)META-INF/maven/.+/pom\.properties$') {
+            $sr = $null
+            try {
+                $sr = New-Object System.IO.StreamReader($e.Open())
+                $txt = $sr.ReadToEnd()
+                $g = if ($txt -match '(?im)^groupId=(.+)$')    { $matches[1].Trim() } else { '' }
+                $a = if ($txt -match '(?im)^artifactId=(.+)$') { $matches[1].Trim() } else { '' }
+                $v = if ($txt -match '(?im)^version=(.+)$')    { $matches[1].Trim() } else { '' }
+                if ($g -and $a -and $v -match '^\d') {
+                    $Out.Add([pscustomobject]@{ Name = "$g`:$a"; Version = $v; File = $Label; Source = 'pom.properties'; Verified = $true })
+                    $found = $true
+                }
+            } catch { } finally { if ($sr) { $sr.Dispose() } }
+            continue
+        }
+        if ($fn -ieq 'META-INF/MANIFEST.MF') { $mf = $e; continue }
+        # Library paths only: Spring Boot BOOT-INF/lib, a war's WEB-INF/lib (and the fat war's
+        # WEB-INF/lib-provided), lib/ (an ear's library folder, Spring Boot before 1.4), and an
+        # ear's own modules. Any other jar inside an archive is not on its classpath.
+        if ($fn -match '(?i)^(BOOT-INF/lib|WEB-INF/lib|WEB-INF/lib-provided|lib)/[^/]+\.jar$' -or
+            ($isEar -and $fn -match '(?i)^[^/]+\.(jar|war)$')) { $nested.Add($e) }
+    }
+    if (-not $found -and $mf) {
+        $sr = $null
+        try {
+            $sr = New-Object System.IO.StreamReader($mf.Open())
+            $c = Get-TcpkJarManifestCoordinate -Manifest (ConvertFrom-TcpkJarManifest -Text $sr.ReadToEnd()) -FileName $FileName
+            if ($c) { $Out.Add([pscustomobject]@{ Name = $c.Name; Version = $c.Version; File = $Label; Source = 'manifest'; Verified = $false; Note = $c.Note }) }
+        } catch { } finally { if ($sr) { $sr.Dispose() } }
+    }
+    foreach ($ne in $nested) {
+        $nl = "$Label!/$($ne.FullName)"
+        if ($Depth -ge $script:TcpkJarNestedMaxDepth) {
+            $script:TcpkJarInventorySkips.Add("$nl`: nested more than $($script:TcpkJarNestedMaxDepth) archive levels deep, not read")
+            continue
+        }
+        if ($State.Nested -ge $script:TcpkJarNestedMaxCount) {
+            $script:TcpkJarInventorySkips.Add("$Label`: more than $($script:TcpkJarNestedMaxCount) nested archives, the rest were not read")
+            break
+        }
+        if ([int64]$ne.Length -gt $script:TcpkJarNestedMaxBytes) {
+            $script:TcpkJarInventorySkips.Add("$nl`: $([int64]$ne.Length) bytes, over the $([int]($script:TcpkJarNestedMaxBytes / 1MB)) MB limit for a nested archive read in memory, not read")
+            continue
+        }
+        $State.Nested++
+        $ms = $null; $inner = $null; $s = $null
+        try {
+            $ms = New-Object System.IO.MemoryStream ([int][Math]::Max(0, [int64]$ne.Length))
+            $s = $ne.Open()
+            $buf = New-Object byte[] 81920
+            $total = [int64]0
+            while ($true) {
+                $n = $s.Read($buf, 0, $buf.Length)
+                if ($n -le 0) { break }
+                $total += $n
+                # The size in the zip directory can be wrong; the copy itself is bounded too.
+                if ($total -gt $script:TcpkJarNestedMaxBytes) { throw "it expands past the $([int]($script:TcpkJarNestedMaxBytes / 1MB)) MB limit for a nested archive read in memory" }
+                $ms.Write($buf, 0, $n)
+            }
+            $s.Dispose(); $s = $null
+            $ms.Position = 0
+            $inner = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Read)
+            Read-TcpkJarArchive -Zip $inner -Label $nl -FileName ([IO.Path]::GetFileName($ne.FullName)) -Depth ($Depth + 1) -Out $Out -State $State
+        } catch {
+            $script:TcpkJarInventorySkips.Add("$nl`: could not be read ($($_.Exception.Message))")
+        } finally {
+            if ($s) { $s.Dispose() }
+            if ($inner) { $inner.Dispose() }
+            if ($ms) { $ms.Dispose() }
+        }
+    }
+}
+
 function Get-TcpkJarMavenComponents {
     [CmdletBinding()] param([Parameter(Mandatory)][string]$Dir)
+    Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue
     Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    $script:TcpkJarInventorySkips = New-Object 'System.Collections.Generic.List[string]'
     $out = New-Object System.Collections.Generic.List[object]
-    foreach ($jar in (Get-ChildItem -LiteralPath $Dir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.jar', '.war' })) {
+    foreach ($jar in (Get-ChildItem -LiteralPath $Dir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.jar', '.war', '.ear' })) {
         $zip = $null
         try {
             $zip = [System.IO.Compression.ZipFile]::OpenRead($jar.FullName)
-            foreach ($e in $zip.Entries) {
-                if ($e.FullName -notmatch '(?i)META-INF/maven/.+/pom\.properties$') { continue }
-                $sr = $null
-                try {
-                    $sr = New-Object System.IO.StreamReader($e.Open())
-                    $txt = $sr.ReadToEnd()
-                    $g = if ($txt -match '(?im)^groupId=(.+)$')    { $matches[1].Trim() } else { '' }
-                    $a = if ($txt -match '(?im)^artifactId=(.+)$') { $matches[1].Trim() } else { '' }
-                    $v = if ($txt -match '(?im)^version=(.+)$')    { $matches[1].Trim() } else { '' }
-                    if ($g -and $a -and $v -match '^\d') { $out.Add([pscustomobject]@{ Name = "$g`:$a"; Version = $v; File = $jar.Name }) }
-                } catch { } finally { if ($sr) { $sr.Dispose() } }
-            }
+            Read-TcpkJarArchive -Zip $zip -Label $jar.Name -FileName $jar.Name -Depth 0 -Out $out -State @{ Nested = 0 }
         } catch { } finally { if ($zip) { $zip.Dispose() } }
     }
     return @($out.ToArray())
@@ -244,8 +371,11 @@ function Get-TcpkLockfileNpmComponents {
 
     $locks = @()
     try {
+        # A lockfile inside node_modules was published with that package and lists ITS development
+        # tree, not what this app installed, so it is not read.
         $locks = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -in @('package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock') } |
+            Where-Object { $_.Name -in @('package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock') -and
+                           $_.FullName -notmatch '[\\/]node_modules[\\/]' } |
             Select-Object -First 21)
     } catch { }
     # 21 requested, 20 used: if a 21st exists the enumeration was truncated.
@@ -492,6 +622,10 @@ function Get-TcpkAsarNpmAudit {
     # Split-Path -LiteralPath + -Parent is an ambiguous parameter set on PS 5.1; use the .NET call.
     if (Test-Path -LiteralPath $Path -PathType Leaf) { $dir = [System.IO.Path]::GetDirectoryName($Path) }
     if (-not (Test-Path -LiteralPath $dir)) { return [ordered]@{ error = "path not found: $Path" } }
+    # Each call is its own run, like Get-TcpkCveMatches. The GUI npm audit tab calls this in its
+    # long-lived module, so without this a host marked down by an earlier offline click kept
+    # every later click from sending anything to OSV until the mark lapsed.
+    Reset-TcpkCveHostState
     # Three independent sources. The asar alone is not the inventory: native modules are
     # always unpacked to disk, and a webpack/esbuild build leaves no package.json at all.
     $script:TcpkNpmInventoryCapped = $false
@@ -568,7 +702,46 @@ function Get-TcpkAsarNpmAudit {
     }
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
     $vulns = @()
-    try { $vulns = @(Get-TcpkOsvMatches -Components $pkgs -Ecosystem 'npm') } catch { }
+    # How much of the inventory OSV answered live. Only a component with its whole list and
+    # every record from this call counts; one answered from the saved list does not.
+    $osvWhy = ''
+    Reset-TcpkOsvQueryStatus
+    # Packages answered from the saved OSV list (the live list request failed) are counted on
+    # the session, which keeps run-wide totals. Read this call's share: the count is the change,
+    # and the date range is cleared for the call and merged back after it.
+    $sess = $null; $staleBefore = 0; $oldBefore = $null; $newBefore = $null
+    try {
+        $sess = Get-TcpkOsvSession
+        $staleBefore = [int]$sess.OsvStaleServed
+        $oldBefore = $sess.OsvStaleOldest; $newBefore = $sess.OsvStaleNewest
+        $sess.OsvStaleOldest = $null; $sess.OsvStaleNewest = $null
+    } catch { $sess = $null }
+    try { $vulns = @(Get-TcpkOsvMatches -Components $pkgs -Ecosystem 'npm') }
+    catch { $osvWhy = "$($_.Exception.Message)" }
+    $osvStale = 0; $osvStaleDate = ''
+    if ($sess) {
+        try {
+            $osvStale = [int]$sess.OsvStaleServed - $staleBefore
+            if ($osvStale -gt 0) { $osvStaleDate = "$(Format-TcpkOsvStaleDate -Oldest $sess.OsvStaleOldest -Newest $sess.OsvStaleNewest)" }
+            if ($null -ne $oldBefore -and ($null -eq $sess.OsvStaleOldest -or $oldBefore -lt $sess.OsvStaleOldest)) { $sess.OsvStaleOldest = $oldBefore }
+            if ($null -ne $newBefore -and ($null -eq $sess.OsvStaleNewest -or $newBefore -gt $sess.OsvStaleNewest)) { $sess.OsvStaleNewest = $newBefore }
+        } catch { if (-not $osvWhy) { $osvWhy = "saved-list state could not be read: $($_.Exception.Message)" } }
+    }
+    if ($osvStale -lt 0) { $osvStale = 0 }
+    $osvQueried = @($pkgs | Where-Object { "$($_.Name)" -and "$($_.Version)" }).Count
+    $osvAnswered = 0
+    try {
+        $qs = Get-TcpkOsvQueryStatus
+        $osvAnswered = [int]$qs.Answered.Count
+        if (-not $osvWhy) {
+            if ($qs.Reason) { $osvWhy = "$($qs.Reason)" }
+            elseif ($qs.Truncated) { $osvWhy = 'the advisory-detail cap was reached' }
+            elseif ($qs.PageCapNote) { $osvWhy = "$($qs.PageCapNote)" }
+        }
+    } catch { if (-not $osvWhy) { $osvWhy = "$($_.Exception.Message)" } }
+    if ($osvAnswered -gt $osvQueried) { $osvAnswered = $osvQueried }
+    $osvComplete = ($osvAnswered -ge $osvQueried)
+    if (-not $osvComplete -and -not $osvWhy) { $osvWhy = 'some advisory lists or records were not answered' }
 
     # Tag each match with whether its package was read off a shipped file or only declared in
     # a lockfile. Without this the two render identically, and a CVE in a devDependency that
@@ -628,6 +801,15 @@ function Get-TcpkAsarNpmAudit {
         lockfileUsed      = [bool]$lockUsed
         blindspot         = $blind
         shape             = $shape
+        # OSV answered every package live. False: the packages not answered are unknown, not clean.
+        osvComplete       = [bool]$osvComplete
+        osvQueried        = [int]$osvQueried
+        osvAnswered       = [int]$osvAnswered
+        osvReason         = $(if ($osvComplete) { '' } else { "$osvWhy" })
+        # Packages answered from the saved list instead (not counted in osvAnswered): their
+        # advisories stop at the list date.
+        osvStaleServed    = [int]$osvStale
+        osvStaleListDate  = "$osvStaleDate"
     }
 }
 
@@ -693,12 +875,38 @@ function Format-TcpkNpmAuditReport {
         [void]$sb.AppendLine("        of these is a lead to confirm, not a confirmed shipped exposure.")
     }
     [void]$sb.AppendLine('')
+    # OSV did not answer every package. Absent on an older result shape, which reads as answered.
+    $osvGap = ''
+    $osvOk = $null
+    try { $osvOk = $Result.osvComplete } catch { }
+    if ($null -ne $osvOk -and -not [bool]$osvOk) {
+        $q = [int]$Result.osvQueried; $a = [int]$Result.osvAnswered
+        $stale = 0
+        try { $stale = [int]$Result.osvStaleServed } catch { }
+        $osvGap = "OSV answered $a of $q package(s) live"
+        if ("$($Result.osvReason)") { $osvGap += " ($(& $asc $Result.osvReason))" }
+        if ($stale -gt 0) {
+            # Answered from the saved list: checked, but only up to the list date.
+            $dt = "$($Result.osvStaleListDate)"; if (-not $dt) { $dt = 'unknown' }
+            $osvGap += ". $stale package(s) were answered from the saved OSV list dated $dt; advisories published after that date are not included"
+            $rest = $q - $a - $stale
+            if ($rest -gt 0) { $osvGap += ". The other $rest package(s) were not checked: UNKNOWN, NOT CLEAN." }
+            else { $osvGap += '. A result from the saved list is not a current clean result.' }
+        } else {
+            $osvGap += '. The packages not answered were not checked: UNKNOWN, NOT CLEAN.'
+        }
+        [void]$sb.AppendLine('!! CVE LOOKUP INCOMPLETE !!')
+        foreach ($l in (& $wrap $osvGap 78)) { [void]$sb.AppendLine("   $l") }
+        [void]$sb.AppendLine('')
+    }
     $order = @('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')
     $vulns = @($Result.vulns)
     if ($vulns.Count) {
         $counts = [ordered]@{}; foreach ($s in $order) { $counts[$s] = 0 }; $counts['OTHER'] = 0
         foreach ($v in $vulns) { $s = "$($v.Severity)".ToUpper(); if ($counts.Contains($s)) { $counts[$s]++ } else { $counts['OTHER']++ } }
-        [void]$sb.AppendLine("VULNERABILITIES ($($vulns.Count))")
+        # The count of an incomplete lookup is a floor; say so on the heading itself.
+        if ($osvGap) { [void]$sb.AppendLine("VULNERABILITIES ($($vulns.Count), INCOMPLETE LOOKUP: see above)") }
+        else { [void]$sb.AppendLine("VULNERABILITIES ($($vulns.Count))") }
         $sorted = @($vulns | Sort-Object @{ E = { $i = [array]::IndexOf($order, "$($_.Severity)".ToUpper()); if ($i -lt 0) { 9 } else { $i } } })
         $lockVulns = 0
         foreach ($v in $sorted) {
@@ -720,6 +928,8 @@ function Format-TcpkNpmAuditReport {
         if ($lockVulns -gt 0) {
             [void]$sb.AppendLine("  of these, $($vulns.Count - $lockVulns) are in packages read off shipped files and $lockVulns are lockfile declarations.")
         }
+    } elseif ($osvGap) {
+        [void]$sb.AppendLine('VULNERABILITIES: none found in the part OSV answered. The rest is unknown, see above.')
     } else {
         [void]$sb.AppendLine('VULNERABILITIES: none found (matched live against OSV / GHSA).')
     }
@@ -740,7 +950,11 @@ function Format-TcpkNpmAuditReport {
         [void]$sb.AppendLine("  (deprecated status checked for $($Result.deprecatedChecked) package names)")
     }
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('CVEs matched live against OSV (npm / GHSA), for the packages listed above only.')
+    if ($osvGap) {
+        [void]$sb.AppendLine('The CVE lookup against OSV (npm / GHSA) did not complete: see CVE LOOKUP INCOMPLETE above.')
+    } else {
+        [void]$sb.AppendLine('CVEs matched live against OSV (npm / GHSA), for the packages listed above only.')
+    }
     [void]$sb.AppendLine('Inventory sources: package.json inside app.asar, app.asar.unpacked and loose')
     [void]$sb.AppendLine('node_modules on disk, and a lockfile when too little was recoverable from files.')
     [void]$sb.AppendLine('A full audit also covers native + .NET components and more sources.')

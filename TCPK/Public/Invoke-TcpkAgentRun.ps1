@@ -20,7 +20,9 @@ function Invoke-TcpkAgentRun {
 
     The no-hallucination contract holds end to end: the deterministic audit finds and the confirmers
     prove; the agent only plans, triages, and narrates. With no LLM configured it is fully
-    deterministic and offline (stage 4 uses the IL confirmer only).
+    deterministic (stage 4 uses the IL confirmer only). The audit stage runs the online CVE lookup
+    like Invoke-TcpkAudit does: public package and CPE identifiers (name + version) go to OSV, NVD
+    and the CISA KEV list unless -Offline is set. With -Offline the CVE step sends nothing.
 
     Report files in OutDir reflect the deterministic audit (stage 3). The agent's triage decisions
     (stage 4) are in the returned object and, when -OutDir is given, in agent-triage.json beside them.
@@ -45,12 +47,20 @@ function Invoke-TcpkAgentRun {
 .PARAMETER OutDir
     Where Invoke-TcpkAudit writes its reports; agent-triage.json is written here too.
 
+.PARAMETER Offline
+    Forwarded to Invoke-TcpkAudit: skip the online CVE lookup (OSV, NVD, CISA KEV). TCPK ships no
+    offline CVE data, so the run then performs no CVE matching, and the reports say so.
+
 .OUTPUTS
     [pscustomobject] Target, Goal, Profile, Plan, RunSummary, Triage, Risk, Transcript, Findings, OutDir
 
 .EXAMPLE
     Invoke-TcpkAgentRun -Target 'C:\Apps\Thick' -Acknowledge
-    # deterministic, offline: recon -> plan -> audit -> IL-triage -> risk
+    # deterministic: recon -> plan -> audit (with the online CVE lookup) -> IL-triage -> risk
+
+.EXAMPLE
+    Invoke-TcpkAgentRun -Target 'C:\Apps\Thick' -Acknowledge -Offline
+    # deterministic, no CVE lookup and no LLM: no identifiers go to OSV, NVD or CISA KEV
 
 .EXAMPLE
     $r = Invoke-TcpkAgentRun -Target 'C:\Apps\Thick' -Acknowledge -EnableLlm
@@ -64,7 +74,8 @@ function Invoke-TcpkAgentRun {
         [switch]$Acknowledge,
         [switch]$EnableLlm,
         [int]$Votes = 3,
-        [string]$OutDir
+        [string]$OutDir,
+        [switch]$Offline
     )
 
     $transcript = New-Object 'System.Collections.Generic.List[object]'
@@ -107,6 +118,8 @@ function Invoke-TcpkAgentRun {
     }
     $auditArgs = @{ Target = $Target; Acknowledge = $true }
     if ($OutDir) { $auditArgs['OutDir'] = $OutDir }
+    # The audit's CVE lookup is online by default; -Offline is the only way to keep it local.
+    if ($Offline) { $auditArgs['Offline'] = $true }
     $findings = @(Invoke-TcpkAudit @auditArgs)
     $split0 = Get-TcpkAssuranceSplit -Findings $findings
     $runSummary = [pscustomobject]@{

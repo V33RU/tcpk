@@ -148,7 +148,10 @@ function Test-TcpkElectron {
     # The embedded Chromium version is NOT in any deps.json -- it is a string in the main exe.
     # Extract it and flag an outdated bundle (Chromium ships security fixes EVERY major, so a
     # build several majors behind is missing many High/Critical renderer-RCE fixes). The exact
-    # advisories come from the OSV electron@<ver> lookup in Get-TcpkCveMatches (-OnlineCve).
+    # advisories come from Get-TcpkCveMatches, which the audit runs unless -Offline is set: OSV
+    # electron@<ver> for Electron's own advisories, and NVD google:chrome for the embedded
+    # Chromium (one lead, since Electron backports Chromium fixes). The OSV electron records do
+    # not repeat the Chromium CVEs.
     $rv = Get-TcpkRuntimeVersions -Path $dir
     if ($rv) {
         $verEvid = "Electron=$($rv.Electron); Chromium=$($rv.Chromium); Node=$($rv.Node)"
@@ -156,7 +159,7 @@ function Test-TcpkElectron {
             -Severity 'INFO' -Confidence 'Confirmed' `
             -Title "Bundled runtime: Electron $($rv.Electron), Chromium $($rv.Chromium), Node $($rv.Node)" `
             -File $rv.File -Evidence $verEvid `
-            -Description 'Detected the embedded Electron/Chromium/Node version from the main binary. The embedded Chromium is the primary CVE surface for an Electron app; see electron.outdated-runtime and run with -OnlineCve for the matching advisories.'
+            -Description 'Detected the embedded Electron/Chromium/Node version from the main binary. The embedded Chromium is the primary CVE surface for an Electron app; see electron.outdated-runtime. The audit lists the OSV electron advisories, and the NVD CVEs of the embedded Chromium as one lead, unless it was run with -Offline.'
 
         $bl = $null
         try { $bl = Get-Content -LiteralPath (Join-Path $script:TcpkRoot 'Data\runtime-baseline.json') -Raw | ConvertFrom-Json } catch { }
@@ -182,7 +185,7 @@ function Test-TcpkElectron {
                     -File $rv.File `
                     -Evidence "$verEvid | baseline asOf=$($bl.asOf): electron latest=$($bl.electron.latestStable), chromium latest=$($bl.chromium.latestStable)" `
                     -Cwe @('CWE-1104','CWE-1395') `
-                    -Description ("The app bundles its own Chromium/Node runtime, and $why As of the TCPK baseline ($($bl.asOf)), this build is behind current stable, so it is likely missing Chromium/V8 and Node security fixes released since -- several of which are typically remote code execution in the renderer (most relevant when the app loads remote or attacker-influenced web content). Run with -OnlineCve to enumerate the specific advisories (OSV electron@$($rv.Electron)), or check electronjs.org/releases.") `
+                    -Description ("The app bundles its own Chromium/Node runtime, and $why As of the TCPK baseline ($($bl.asOf)), this build is behind current stable, so it is likely missing Chromium/V8 and Node security fixes released since -- several of which are typically remote code execution in the renderer (most relevant when the app loads remote or attacker-influenced web content). Run the audit without -Offline to list the specific advisories (OSV electron@$($rv.Electron), and the NVD CVEs of Chromium $($rv.Chromium) as one lead), or check electronjs.org/releases.") `
                     -Fix 'Upgrade the bundled Electron to the latest supported release (it carries the patched Chromium + Node) and rebuild; track Electron security releases.'
             }
         }

@@ -123,9 +123,11 @@ Describe 'tools/list' {
         ($tools | Where-Object { $_.name -eq 'tcpk_generate_poc' }).annotations.readOnlyHint | Should -BeFalse
         ($tools | Where-Object { $_.name -eq 'tcpk_decompile' }).annotations.readOnlyHint | Should -BeTrue
     }
-    It 'flags only the CVE tool as reaching the network' {
-        $net = @($script:R['2'].result.tools | Where-Object { $_.annotations.openWorldHint } | ForEach-Object { $_.name })
-        $net | Should -Be @('tcpk_cve_match')
+    It 'flags the CVE tool and the audit (online CVE lookup by default) as reaching the network' {
+        $net = @($script:R['2'].result.tools | Where-Object { $_.annotations.openWorldHint } | ForEach-Object { $_.name } | Sort-Object)
+        # tcpk_audit sends package and CPE identifiers to OSV, NVD and CISA KEV unless offline=true,
+        # so a client that skips prompts for closed-world tools must still ask before it runs.
+        $net | Should -Be @('tcpk_audit', 'tcpk_cve_match')
     }
 }
 

@@ -167,6 +167,32 @@ function Get-TcpkRuntimeVersions {
     [pscustomobject]@{ Electron = $electron; Chromium = $chrome; Node = $node; File = $exe.FullName }
 }
 
+# Chromium version of a CEF (Chromium Embedded Framework) app. CEF keeps Chromium in libcef.dll,
+# not in the host exe, so Get-TcpkRuntimeVersions (largest exe only) finds no Chrome/ marker.
+# libcef carries the CEF version string, which ends in the Chromium version:
+# '75.0.3+g699a922+chromium-75.0.3770.80' (read from a real CEF 75 libcef.so; it has no
+# 'Chrome/x.y.z.w' literal). That libcef.dll on Windows carries the same string is inferred from
+# the shared cef_version.h, not read from a Windows build. Returns @{ Chromium; File } for the
+# first libcef.dll that has the string, else $null.
+function Get-TcpkCefChromiumVersion {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $dir = $Path
+    try { if (-not (Get-Item -LiteralPath $Path).PSIsContainer) { $dir = Split-Path -Parent $Path } } catch { return $null }
+    $libs = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter 'libcef.dll' -ErrorAction SilentlyContinue)
+    foreach ($lib in $libs) {
+        $state = @{ Stop = $false; Chrome = '' }
+        Invoke-TcpkOnFileText -Path $lib.FullName -State $state -Utf8Only -OnText {
+            param($Text, $Src, $S)
+            if (-not $Text -or $S.Chrome) { return }
+            $m = [regex]::Match($Text, '\+chromium-(\d+\.\d+\.\d+\.\d+)')
+            if ($m.Success) { $S.Chrome = $m.Groups[1].Value; $S.Stop = $true }
+        }
+        if ($state.Chrome) { return [pscustomobject]@{ Chromium = $state.Chrome; File = $lib.FullName } }
+    }
+    return $null
+}
+
 # Integer major version from a dotted version string ('146.0.7680.179' -> 146). $null if unparseable.
 function Get-TcpkVersionMajor {
     [CmdletBinding()] param([string]$Version)

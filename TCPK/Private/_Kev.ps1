@@ -17,17 +17,28 @@ function Get-TcpkKevSet {
     # Only a non-empty set counts as cached.
     if (-not $Force -and $null -ne $script:TcpkKevCache -and $script:TcpkKevCache.Count -gt 0) { return , $script:TcpkKevCache }
     $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    # The KEV host failed at connection level earlier in this run (Get-TcpkCveHostDown,
+    # _Osv.ps1): record the gap without waiting out another timeout.
+    $down = Get-TcpkCveHostDown -Name 'kev'
+    if ($down) {
+        Register-TcpkKevFailure -Reason "not fetched after a CISA KEV connection failure or timeout earlier in this run ($down)"
+        return , $set
+    }
     $why = ''
     try {
         $old = $ProgressPreference
         $ProgressPreference = 'SilentlyContinue'
-        try { $resp = Invoke-RestMethod -Uri $script:TcpkKevUri -TimeoutSec 25 -ErrorAction Stop }
+        try {
+            $resp = Invoke-RestMethod -Uri $script:TcpkKevUri -TimeoutSec 25 -ErrorAction Stop
+            Set-TcpkCveHostAnswered -Name 'kev'
+        }
         finally { $ProgressPreference = $old }
         foreach ($v in @($resp.vulnerabilities)) { if ($v.cveID) { [void]$set.Add("$($v.cveID)".Trim()) } }
         # HTTP 200 with no rows is a proxy page or a changed feed, not an empty catalog.
         if ($set.Count -eq 0) { $why = 'the feed returned no CVE entries' }
     } catch {
         $why = "$($_.Exception.Message)"
+        $null = Register-TcpkCveHostFailure -Name 'kev' -Failure $_ -Reason $why
     }
     if ($why) {
         Register-TcpkKevFailure -Reason $why

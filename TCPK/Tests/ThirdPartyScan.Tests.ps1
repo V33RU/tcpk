@@ -284,7 +284,7 @@ Describe 'Third-party package scanning (-IncludeThirdParty)' {
             Copy-Item -LiteralPath $mdb -Destination $tgt
 
             $on = Join-Path $script:work 'audit-on'
-            Invoke-TcpkAudit -Target $tgt -OutDir $on -Acknowledge -NoAutoProcess -IncludeThirdParty 6>$null 5>$null 4>$null 3>$null | Out-Null
+            Invoke-TcpkAudit -Target $tgt -OutDir $on -Acknowledge -NoAutoProcess -IncludeThirdParty -Offline 6>$null 5>$null 4>$null 3>$null | Out-Null
             Invoke-InModule { [bool]$script:TcpkIncludeThirdParty } | Should -BeFalse
             $rows = @(Invoke-InModule { param($p) Read-TcpkFindingsJson -Path $p } @((Join-Path $on 'findings.json')))
             $weak = @($rows | Where-Object { $_.RuleId -eq 'crypto.weak-hash' -and $_.Origin -eq 'Mono.Cecil.Mdb' })
@@ -296,7 +296,7 @@ Describe 'Third-party package scanning (-IncludeThirdParty)' {
             @($rows | Where-Object { $_.Origin -and $_.Confidence -eq 'Confirmed (IL)' }).Count | Should -Be 0
 
             $off = Join-Path $script:work 'audit-off'
-            Invoke-TcpkAudit -Target $tgt -OutDir $off -Acknowledge -NoAutoProcess 6>$null 5>$null 4>$null 3>$null | Out-Null
+            Invoke-TcpkAudit -Target $tgt -OutDir $off -Acknowledge -NoAutoProcess -Offline 6>$null 5>$null 4>$null 3>$null | Out-Null
             $rowsOff = @(Invoke-InModule { param($p) Read-TcpkFindingsJson -Path $p } @((Join-Path $off 'findings.json')))
             @($rowsOff | Where-Object { $_.RuleId -eq 'crypto.weak-hash' }).Count | Should -Be 0
             @($rowsOff | Where-Object { @($_.AdjustmentLog) -match '^3P: ' }).Count | Should -Be 0
@@ -325,7 +325,7 @@ Describe 'Third-party package scanning (-IncludeThirdParty)' {
         It 'triage after an -IncludeThirdParty audit holds the package leads; the same IL in vendor code is promoted' {
             if (-not $script:cecil) { Set-ItResult -Skipped -Because 'Mono.Cecil not available'; return }
             $od = Join-Path $script:work 'audit-pkg-il'
-            $out = Invoke-TcpkAudit -Target $script:pkgIlDir -OutDir $od -Acknowledge -NoAutoProcess -IncludeThirdParty 6>$null 5>$null 4>$null 3>$null
+            $out = Invoke-TcpkAudit -Target $script:pkgIlDir -OutDir $od -Acknowledge -NoAutoProcess -IncludeThirdParty -Offline 6>$null 5>$null 4>$null 3>$null
             $r = @($out)
             Invoke-InModule { [bool]$script:TcpkIncludeThirdParty } | Should -BeFalse
             $leads = @($r | Where-Object { Invoke-InModule { param($x) Test-TcpkThirdPartyLead $x } @($_) })

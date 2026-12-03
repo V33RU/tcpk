@@ -879,14 +879,15 @@ Describe 'i) one advisory for several components, and cache entries from an olde
     It 'reports both packages of a self-contained deps.json and caches neither as checked-none' {
         # GHSA-cvvh-rhrc-wg4q lists the runtime pack and System.Security.Cryptography.Xml.
         $dir = New-TcpkTestDir 'shared-advisory'
-        $lad = New-TcpkTestDir 'shared-advisory-lad'
+        $root = New-TcpkTestDir 'shared-advisory-root'
         [IO.File]::WriteAllText((Join-Path $dir 'app.deps.json'),
             '{"libraries":{"runtimepack.Microsoft.NETCore.App.Runtime.linux-x64/10.0.3":{"type":"runtimepack","serviceable":false,"sha512":""},' +
             '"System.Security.Cryptography.Xml/10.0.3":{"type":"package","serviceable":true,"sha512":""}}}', [Text.Encoding]::ASCII)
-        $r = InModuleScope TCPK -Parameters @{ dir = $dir; lad = $lad } {
-            param($dir, $lad)
+        $r = InModuleScope TCPK -Parameters @{ dir = $dir; root = $root } {
+            param($dir, $root)
             Reset-TcpkOsvSession
-            $old = $env:LOCALAPPDATA; $env:LOCALAPPDATA = $lad
+            # The cache lives under the work root; point it at the temp folder for this test.
+            Set-TcpkWorkRoot -Path $root
             try {
                 # OSV answers only the names it knows: no 'runtimepack.' prefix.
                 Mock Invoke-RestMethod -ParameterFilter { $Method -eq 'Post' } {
@@ -902,23 +903,27 @@ Describe 'i) one advisory for several components, and cache entries from an olde
                 $m = @(Get-TcpkCveMatches -Path $dir)
                 [pscustomobject]@{ Matches = $m; State = (Get-TcpkCveLookupSummary -Requested $true).State
                                    Cache = (Get-Content -LiteralPath (Get-TcpkOsvCachePath) -Raw | ConvertFrom-Json) }
-            } finally { $env:LOCALAPPDATA = $old }
+            } finally { Set-TcpkWorkRoot -Path '' }
         }
         $rows = @($r.Matches | ForEach-Object { "$($_.Package)|$($_.ShippedVersion)|$($_.FixedVersion)" } | Sort-Object)
         $rows | Should -Be @('Microsoft.NETCore.App.Runtime.linux-x64|10.0.3|10.0.10', 'System.Security.Cryptography.Xml|10.0.3|10.0.10')
         $r.State | Should -Be 'complete'
-        @($r.Cache.PSObject.Properties).Count | Should -Be 2
-        foreach ($p in $r.Cache.PSObject.Properties) { @($p.Value.matches).Count | Should -Be 1 -Because "$($p.Name) was answered with GHSA-cvvh" }
+        # Each component's saved list names the advisory, so neither reads as checked-none.
+        @($r.Cache.lists.PSObject.Properties).Count | Should -Be 2
+        foreach ($p in $r.Cache.lists.PSObject.Properties) {
+            @($p.Value.vulns | ForEach-Object { "$($_.id)" }) | Should -Be @('GHSA-cvvh-rhrc-wg4q') -Because "$($p.Name) was answered with GHSA-cvvh"
+        }
+        $r.Cache.details.'GHSA-cvvh-rhrc-wg4q'.record.id | Should -Be 'GHSA-cvvh-rhrc-wg4q'
     }
-    It 'does not serve a cache entry from an older mapper (<Name>)' -ForEach @(
+    It 'drops an entry of the old per-component match cache and answers live (<Name>)' -ForEach @(
         @{ Name = 'no schema field, first-fixed match'; Schema = $null; Old = 'match' }
         @{ Name = 'no schema field, checked-none';      Schema = $null; Old = 'none' }
         @{ Name = 'older schema value';                 Schema = 1;     Old = 'match' }
+        @{ Name = 'schema 2, the last match cache';     Schema = 2;     Old = 'match' }
     ) {
-        $lad = New-TcpkTestDir ('cache-old-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-        New-Item -ItemType Directory -Path (Join-Path $lad 'TCPK') -Force | Out-Null
-        # What the mapper before this change stored for electron 44.7.0 and GHSA-jr5w: the record's
-        # first 'fixed' event, no CveAlias, no Aliases, the old File label. Six days old, inside the TTL.
+        $root = New-TcpkTestDir ('cache-old-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        # What the old match cache stored for electron 44.7.0 and GHSA-jr5w: the record's first
+        # 'fixed' event, no CveAlias, no Aliases, the old File label. Six days old, inside its TTL.
         $oldMatch = [pscustomobject][ordered]@{ Cve = 'CVE-2026-115570'; Package = 'electron'; ShippedVersion = '44.7.0'; FixedVersion = '45.0.0-beta.6'
             Status = 'Vulnerable'; Confidence = 'Confirmed (OSV)'; Severity = 'HIGH'; Area = 'Dependency (OSV)'; Cwe = @()
             Title = "$($script:fx.jr5w.summary)"; Summary = "$($script:fx.jr5w.summary)"; Kev = $false
@@ -927,12 +932,13 @@ Describe 'i) one advisory for several components, and cache entries from an olde
         if ($Old -eq 'match') { $entry['matches'] = @($oldMatch) }
         if ($null -ne $Schema) { $entry['schema'] = $Schema }
         $json = [pscustomobject]@{ 'npm|electron|44.7.0' = [pscustomobject]$entry } | ConvertTo-Json -Depth 8
-        [IO.File]::WriteAllText((Join-Path $lad 'TCPK/cve-cache.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
-        $r = InModuleScope TCPK -Parameters @{ lad = $lad } {
-            param($lad)
+        $r = InModuleScope TCPK -Parameters @{ root = $root; json = $json } {
+            param($root, $json)
             Reset-TcpkOsvSession
-            $old = $env:LOCALAPPDATA; $env:LOCALAPPDATA = $lad
+            Set-TcpkWorkRoot -Path $root
             try {
+                # The old shape, written where the cache now lives.
+                [IO.File]::WriteAllText((Get-TcpkOsvCachePath), $json, (New-Object System.Text.UTF8Encoding($false)))
                 $script:TcpkTestPosts = 0
                 Mock Invoke-RestMethod -ParameterFilter { $Method -eq 'Post' } {
                     $script:TcpkTestPosts++
@@ -941,37 +947,42 @@ Describe 'i) one advisory for several components, and cache entries from an olde
                 Mock Invoke-RestMethod { $script:TcpkTestFx.jr5w }
                 $m = @(Get-TcpkOsvMatches -Components @(@{ Name = 'electron'; Version = '44.7.0'; File = 'MyApp.exe' }) -Ecosystem 'npm')
                 [pscustomobject]@{ Matches = $m; Posts = $script:TcpkTestPosts; Schema = $script:TcpkOsvCacheSchema
-                                   Saved = (Get-Content -LiteralPath (Get-TcpkOsvCachePath) -Raw | ConvertFrom-Json).'npm|electron|44.7.0' }
-            } finally { $env:LOCALAPPDATA = $old }
+                                   Saved = (Get-Content -LiteralPath (Get-TcpkOsvCachePath) -Raw | ConvertFrom-Json) }
+            } finally { Set-TcpkWorkRoot -Path '' }
         }
-        $r.Posts | Should -Be 1 -Because 'an entry written by an older mapper is a miss'
+        $r.Posts | Should -Be 1
         $r.Matches.Count | Should -Be 1
         $r.Matches[0].FixedVersion | Should -Be '44.9.1'
         $r.Matches[0].CveAlias     | Should -Be 'CVE-2026-115570'
+        $r.Matches[0].File         | Should -Be 'MyApp.exe'
         "$($r.Saved.schema)"       | Should -Be "$($r.Schema)"
-        @($r.Saved.matches).Count  | Should -Be 1
-        @($r.Saved.matches)[0].FixedVersion | Should -Be '44.9.1'
+        @($r.Saved.PSObject.Properties.Name) | Should -Not -Contain 'npm|electron|44.7.0' -Because 'the old entry is dropped, not carried over'
+        @($r.Saved.lists.'npm|electron|44.7.0'.vulns)[0].id | Should -Be 'GHSA-jr5w-w6x2-84p9'
+        $r.Saved.details.'GHSA-jr5w-w6x2-84p9'.record.id    | Should -Be 'GHSA-jr5w-w6x2-84p9'
     }
-    It 'serves an entry this version saved, with no network call' {
-        $lad = New-TcpkTestDir 'cache-current'
-        $r = InModuleScope TCPK -Parameters @{ lad = $lad } {
-            param($lad)
+    It 'reuses the record this version saved: the list is live, the record is not fetched again' {
+        $root = New-TcpkTestDir 'cache-current'
+        $r = InModuleScope TCPK -Parameters @{ root = $root } {
+            param($root)
             Reset-TcpkOsvSession
-            $old = $env:LOCALAPPDATA; $env:LOCALAPPDATA = $lad
+            Set-TcpkWorkRoot -Path $root
             try {
                 $script:TcpkTestPosts = 0
+                $script:TcpkTestUris = New-Object 'System.Collections.Generic.List[string]'
+                # The fixture has no 'modified'; the list gives one (test value), as OSV's list does.
                 Mock Invoke-RestMethod -ParameterFilter { $Method -eq 'Post' } {
                     $script:TcpkTestPosts++
-                    [pscustomobject]@{ results = @([pscustomobject]@{ vulns = @([pscustomobject]@{ id = 'GHSA-jr5w-w6x2-84p9' }) }) }
+                    [pscustomobject]@{ results = @([pscustomobject]@{ vulns = @([pscustomobject]@{ id = 'GHSA-jr5w-w6x2-84p9'; modified = '2026-11-30T00:00:00Z' }) }) }
                 }
-                Mock Invoke-RestMethod { $script:TcpkTestFx.jr5w }
+                Mock Invoke-RestMethod { $script:TcpkTestUris.Add("$Uri"); $script:TcpkTestFx.jr5w }
                 $c = @(@{ Name = 'electron'; Version = '44.7.0'; File = 'MyApp.exe' })
                 $first = @(Get-TcpkOsvMatches -Components $c -Ecosystem 'npm')
                 $second = @(Get-TcpkOsvMatches -Components $c -Ecosystem 'npm')
-                [pscustomobject]@{ First = $first; Second = $second; Posts = $script:TcpkTestPosts }
-            } finally { $env:LOCALAPPDATA = $old }
+                [pscustomobject]@{ First = $first; Second = $second; Posts = $script:TcpkTestPosts; Gets = $script:TcpkTestUris.Count }
+            } finally { Set-TcpkWorkRoot -Path '' }
         }
-        $r.Posts | Should -Be 1
+        $r.Posts | Should -Be 2 -Because 'the advisory list is asked for on every run'
+        $r.Gets  | Should -Be 1 -Because "the record's 'modified' did not change"
         $r.Second.Count | Should -Be 1
         $r.Second[0].FixedVersion | Should -Be '44.9.1'
         $r.Second[0].CveAlias     | Should -Be 'CVE-2026-115570'
