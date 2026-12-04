@@ -10,6 +10,7 @@
   Authorized testing only.
 
   [![Black Hat Arsenal India 2026](https://img.shields.io/badge/Black%20Hat%20Arsenal-India%202026-black)](https://www.blackhat-india.com/arsenal-schedule)
+  [![Black Hat Arsenal Asia 2027](https://img.shields.io/badge/Black%20Hat%20Arsenal-Asia%202027-black)](https://blackhat.com/asia/arsenal/schedule/?track%5B%5D=vulnerability-assessment#tcpk-evidence-based-vulnerability-assessment-for-windows-thick-client-applications-57826)
   [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
   ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078d6)
   ![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
@@ -140,11 +141,6 @@ hooks) install separately: see [docs/INSTALL.md](docs/INSTALL.md). The static au
 ## Extending
 
 Add a detection without writing PowerShell: drop a JSON rule into `TCPK/Data/rules/`. See [docs/EXTENDING.md](docs/EXTENDING.md) for the schema and worked examples.
-
-## Conferences
-
-- Black Hat Arsenal India 2026
-- Black Hat Asia Arsenal 2027
 
 ## Resources
 
