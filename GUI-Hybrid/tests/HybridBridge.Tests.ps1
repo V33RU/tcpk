@@ -1,0 +1,1071 @@
+#requires -Version 5.1
+#
+# Tests for the hybrid GUI host side: the message bridge (HybridBridge.ps1) and the scan
+# runner (HybridScan.ps1). Neither needs WebView2 or WinForms, so this runs on Windows
+# PowerShell 5.1, PowerShell 7, and on the Linux test host.
+#
+# The page renders finding text through textContent; that half of the <script> round trip
+# is render.test.js, run from WebUi.Tests.ps1.
+#
+# Two tests start a real worker with Start-Job against a fake TCPK module in TestDrive, so
+# the job script, the tagging, Receive-Job and the cancel path are exercised end to end.
+
+Describe 'TCPK hybrid GUI bridge and scan runner' {
+
+    BeforeAll {
+        $script:TestsDir = Split-Path -Parent $PSCommandPath
+        $script:GuiDir   = Split-Path -Parent $script:TestsDir
+        $script:RepoDir  = Split-Path -Parent $script:GuiDir
+        . (Join-Path $script:GuiDir 'HybridBridge.ps1')
+        . (Join-Path $script:GuiDir 'HybridScan.ps1')
+
+        $script:Origin = 'https://tcpk.local/index.html'
+        $script:Xss = '<script>alert(1)</script><img src=x onerror=alert(2)>'
+        $script:BridgeLog = New-Object System.Collections.Generic.List[string]
+        # NB: the Log scriptblock runs inside Invoke-HybridMessage, whose own parameter is
+        # also called $Log; a bare $log here would resolve to that. Hence $script:.
+        $script:LogSink = { param($line) $script:BridgeLog.Add([string]$line) }
+
+        $script:Send = {
+            param([string]$Json, $Handlers, $Context, [string]$Source = $script:Origin)
+            $script:BridgeLog.Clear()
+            $r = Invoke-HybridMessage -Json $Json -Source $Source -Handlers $Handlers -Log $script:LogSink -Context $Context
+            if ($null -eq $r) { return $null }
+            # Through the real serialiser and back, as the page would see it.
+            return (ConvertTo-HybridJson $r | ConvertFrom-Json)
+        }
+
+        # A tool folder with two runs, built from scratch for each Describe run.
+        $script:NewTool = {
+            param([string]$Name)
+            $root = Join-Path $TestDrive $Name
+            $out = [IO.Path]::Combine($root, 'work', 'out')
+            [void][IO.Directory]::CreateDirectory($out)
+            return $root
+        }
+        $script:NewRun = {
+            param([string]$Root, [string]$Run, $Findings, [string[]]$Extra = @())
+            $dir = [IO.Path]::Combine($Root, 'work', 'out', $Run)
+            [void][IO.Directory]::CreateDirectory($dir)
+            if ($null -ne $Findings) {
+                $json = ConvertTo-Json -InputObject @($Findings) -Depth 6
+                [IO.File]::WriteAllText([IO.Path]::Combine($dir, 'findings.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
+            }
+            foreach ($x in $Extra) { [IO.File]::WriteAllText([IO.Path]::Combine($dir, $x), 'report') }
+            return $dir
+        }
+        $script:XssFinding = [pscustomobject]@{
+            Module = 'Test-TcpkFake'; RuleId = 'fake.rule'; Severity = 'HIGH'; Confidence = 'Inferred'
+            Title = $script:Xss; Description = $script:Xss; File = $script:Xss; Evidence = $script:Xss
+            Affected = @('a.dll'); Cwe = @('CWE-79'); Impact = 'i'; Fix = 'f'; AttributionBasis = 'b'
+            Origin = 'o'; Subject = 's'
+        }
+    }
+
+    Context 'command allowlist' {
+        It 'rejects an unknown command: error reply, handler not called, one log line' {
+            $script:Called = 0
+            $h = @{ getFindings = { param($a, $c) $script:Called++; @{} }; nope = { param($a, $c) $script:Called++; @{} } }
+            $r = & $script:Send '{"id":"r1","cmd":"nope","args":{}}' $h $null
+            $r.type | Should -BeExactly 'error'
+            $r.id | Should -BeExactly 'r1'
+            $r.data.message | Should -BeExactly 'unknown command'
+            $script:Called | Should -Be 0
+            $script:BridgeLog.Count | Should -Be 1
+            $script:BridgeLog[0] | Should -Match "unknown command 'nope'"
+        }
+
+        It 'matches command names case-sensitively' {
+            $r = & $script:Send '{"id":"r2","cmd":"GETFINDINGS"}' @{} $null
+            $r.data.message | Should -BeExactly 'unknown command'
+        }
+
+        It 'sanitises and truncates the command name in the log line' {
+            $long = ('A' * 100) + '\r\nINJECTED'
+            $r = & $script:Send ('{"id":"r3","cmd":"' + $long + '"}') @{} $null
+            $r.data.message | Should -BeExactly 'unknown command'
+            $script:BridgeLog.Count | Should -Be 1
+            $script:BridgeLog[0] | Should -Not -Match "[\r\n]"
+            $script:BridgeLog[0] | Should -Not -Match 'INJECTED'
+        }
+
+        It 'has a handler for every allowlisted command and nothing else' {
+            $names = @(Get-HybridCommandNames)
+            $names | Should -Be @('cancelScan', 'exportReport', 'getFinding', 'getFindings', 'openOutputFolder', 'pauseScan', 'pickTarget', 'startScan')
+            @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
+        }
+
+        It 'runs the handler for a valid message and returns its data' {
+            $h = @{ pauseScan = { param($a, $c) [ordered]@{ paused = $a['paused'] } } }
+            $r = & $script:Send '{"id":"ok-1","cmd":"pauseScan","args":{"paused":true}}' $h $null
+            $r.type | Should -BeExactly 'result'
+            $r.id | Should -BeExactly 'ok-1'
+            $r.data.paused | Should -BeTrue
+        }
+
+        It 'turns a handler exception into an error reply' {
+            $h = @{ cancelScan = { param($a, $c) throw 'no scan is running' } }
+            $r = & $script:Send '{"id":"e1","cmd":"cancelScan"}' $h $null
+            $r.type | Should -BeExactly 'error'
+            $r.data.message | Should -BeExactly 'no scan is running'
+        }
+    }
+
+    Context 'message validation' {
+        BeforeAll {
+            $script:Fake = @{}
+            foreach ($n in @(Get-HybridCommandNames)) { $script:Fake[$n] = { param($a, $c) $script:Called++; [ordered]@{ ok = $true } } }
+        }
+        BeforeEach { $script:Called = 0 }
+
+        It 'refuses malformed JSON without echoing it' {
+            $r = & $script:Send '{"id":"m1","cmd":"getFindings",' $script:Fake $null
+            $r.type | Should -BeExactly 'error'
+            $r.data.message | Should -BeExactly 'malformed JSON'
+            $r.id | Should -BeExactly 'm1'
+            $script:Called | Should -Be 0
+        }
+
+        It 'refuses a message that is not a JSON object' {
+            foreach ($j in @('[{"id":"m2","cmd":"getFindings"}]', '"text"', '42', 'null')) {
+                $r = & $script:Send $j $script:Fake $null
+                $r.type | Should -BeExactly 'error'
+            }
+            $script:Called | Should -Be 0
+        }
+
+        It 'refuses a bad id: <_>' -ForEach @(
+            '{"id":"has space","cmd":"getFindings"}'
+            '{"id":"","cmd":"getFindings"}'
+            '{"id":5,"cmd":"getFindings"}'
+            '{"cmd":"getFindings"}'
+            '{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cmd":"getFindings"}'
+            '{"id":"x<y","cmd":"getFindings"}'
+            '{"id":"abc\n","cmd":"getFindings"}'
+            '{"id":"abc\r\n","cmd":"getFindings"}'
+        ) {
+            $r = & $script:Send $_ $script:Fake $null
+            $r.type | Should -BeExactly 'error'
+            $r.data.message | Should -BeExactly 'bad id'
+            $r.id | Should -BeNullOrEmpty
+            $script:Called | Should -Be 0
+        }
+
+        It 'refuses non-object args: <_>' -ForEach @(
+            '{"id":"a1","cmd":"getFindings","args":[1,2]}'
+            '{"id":"a1","cmd":"getFindings","args":"run"}'
+            '{"id":"a1","cmd":"getFindings","args":7}'
+            '{"id":"a1","cmd":"getFindings","args":true}'
+        ) {
+            $r = & $script:Send $_ $script:Fake $null
+            $r.type | Should -BeExactly 'error'
+            $r.data.message | Should -BeExactly 'args must be a JSON object'
+            $script:Called | Should -Be 0
+        }
+
+        It 'refuses an unknown argument key and does not echo it' {
+            $r = & $script:Send '{"id":"k1","cmd":"getFindings","args":{"run":"x","evil<b>":1}}' $script:Fake $null
+            $r.type | Should -BeExactly 'error'
+            $r.data.message | Should -BeExactly 'unknown argument'
+            $r.data.message | Should -Not -Match 'evil'
+            $script:Called | Should -Be 0
+        }
+
+        It 'refuses an argument key that differs only in case' {
+            $r = & $script:Send '{"id":"k2","cmd":"pauseScan","args":{"Paused":true}}' $script:Fake $null
+            $r.data.message | Should -BeExactly 'unknown argument'
+        }
+
+        It 'refuses an unknown top-level key' {
+            $r = & $script:Send '{"id":"k3","cmd":"getFindings","extra":1}' $script:Fake $null
+            $r.type | Should -BeExactly 'error'
+            $script:Called | Should -Be 0
+        }
+
+        It 'refuses an oversize message before parsing it' {
+            $pad = 'x' * 70000
+            $r = & $script:Send ('{"id":"big1","cmd":"getFindings","args":{"run":"' + $pad + '"}}') $script:Fake $null
+            $r.type | Should -BeExactly 'error'
+            $r.data.message | Should -BeExactly 'message too large'
+            $r.id | Should -BeExactly 'big1'
+            $script:Called | Should -Be 0
+        }
+
+        It 'drops a message from the wrong source: <_>' -ForEach @(
+            'https://evil.example/'
+            'https://tcpk.local.evil/x'
+            'http://tcpk.local/index.html'
+            'file:///C:/x.html'
+            ''
+        ) {
+            $r = & $script:Send '{"id":"s1","cmd":"getFindings"}' $script:Fake $null $_
+            $r | Should -BeNullOrEmpty
+            $script:Called | Should -Be 0
+            $script:BridgeLog.Count | Should -Be 1
+            $script:BridgeLog[0] | Should -Match 'dropped message'
+        }
+
+        It 'type-checks each argument: <j>' -ForEach @(
+            @{ j = '{"id":"t1","cmd":"pickTarget","args":{"kind":"drive"}}' }
+            @{ j = '{"id":"t1","cmd":"pickTarget","args":{"kind":"Folder"}}' }
+            @{ j = '{"id":"t1","cmd":"pickTarget"}' }
+            @{ j = '{"id":"t1","cmd":"pauseScan","args":{"paused":"true"}}' }
+            @{ j = '{"id":"t1","cmd":"getFinding","args":{"index":-1}}' }
+            @{ j = '{"id":"t1","cmd":"getFinding","args":{"index":1.5}}' }
+            @{ j = '{"id":"t1","cmd":"getFinding","args":{"index":"1"}}' }
+            @{ j = '{"id":"t1","cmd":"getFinding","args":{"index":99999999999}}' }
+            @{ j = '{"id":"t1","cmd":"startScan","args":{"target":"C:\\x","profile":"quick"}}' }
+            @{ j = '{"id":"t1","cmd":"startScan","args":{"target":"C:\\x","onlineCve":1}}' }
+            @{ j = '{"id":"t1","cmd":"startScan","args":{"target":"C:\\x","processName":"a;b"}}' }
+            @{ j = '{"id":"t1","cmd":"startScan","args":{"target":"C:\\x","processName":"app\n"}}' }
+            @{ j = '{"id":"t1","cmd":"getFindings","args":{"run":"abc\n"}}' }
+            @{ j = '{"id":"t1","cmd":"getFinding","args":{"index":0,"run":"good_1\n"}}' }
+            @{ j = '{"id":"t1","cmd":"startScan","args":{"target":5}}' }
+            @{ j = '{"id":"t1","cmd":"exportReport","args":{"format":"pdf"}}' }
+        ) {
+            $r = & $script:Send $j $script:Fake $null
+            $r.type | Should -BeExactly 'error'
+            $r.id | Should -BeExactly 't1'
+            $script:Called | Should -Be 0
+        }
+
+        It 'anchors the allowlist patterns at the very end (a trailing line feed does not pass)' {
+            foreach ($n in @('IdPattern', 'RunPattern', 'ProcessNamePattern')) {
+                'abc' | Should -Match (Get-HybridConstant $n)
+                "abc`n" | Should -Not -Match (Get-HybridConstant $n)
+            }
+            Get-HybridRunNameProblem "good_1`n" | Should -Not -BeNullOrEmpty
+        }
+
+        It 'fills defaults for startScan' {
+            $m = ConvertFrom-HybridMessage -Json '{"id":"d1","cmd":"startScan","args":{"target":"C:\\x"}}'
+            $m.Args['profile'] | Should -BeExactly 'Standard'
+            $m.Args['onlineCve'] | Should -BeTrue
+            $m.Args.ContainsKey('processName') | Should -BeFalse
+        }
+
+        It 'accepts args that are absent or null' {
+            (ConvertFrom-HybridMessage -Json '{"id":"n1","cmd":"cancelScan"}').Cmd | Should -BeExactly 'cancelScan'
+            (ConvertFrom-HybridMessage -Json '{"id":"n1","cmd":"cancelScan","args":null}').Cmd | Should -BeExactly 'cancelScan'
+        }
+    }
+
+    Context 'target path validation' {
+        It 'rejects <_>' -ForEach @(
+            '\\host\share\x'
+            '//host/share/x'
+            '\\?\C:\x'
+            '\\.\pipe\x'
+            '/\host\x'
+            '\/host\x'
+            'relative\folder'
+            'C:relative'
+            'C:\x:stream'
+            'C:\x\file.txt:hidden:$DATA'
+            'C:\x\a*b'
+            'C:\x\a"b'
+            'C:\x\a|b'
+            'C:\x\NUL'
+            'C:\x\con.txt'
+            'C:\COM1\x'
+            ''
+            '   '
+        ) {
+            { Assert-HybridTargetPath $_ } | Should -Throw
+        }
+
+        It 'rejects a missing path' {
+            { Assert-HybridTargetPath (Join-Path $TestDrive 'no-such-folder') } | Should -Throw '*not found*'
+        }
+
+        It 'rejects a path with a control character' {
+            { Assert-HybridTargetPath ($TestDrive + [char]9 + 'x') } | Should -Throw '*control*'
+            { Assert-HybridTargetPath ($TestDrive + [char]10) } | Should -Throw '*control*'
+        }
+
+        It 'rejects a path longer than 4096 characters' {
+            { Assert-HybridTargetPath ($TestDrive + ('a' * 5000)) } | Should -Throw '*too long*'
+        }
+
+        It 'rejects a non-string target' {
+            { Assert-HybridTargetPath 5 } | Should -Throw
+            { Assert-HybridTargetPath $null } | Should -Throw
+        }
+
+        It 'never puts the path in the reason' {
+            $msg = $null
+            try { Assert-HybridTargetPath '\\attacker.example\share\secret' } catch { $msg = $_.Exception.Message }
+            $msg | Should -Not -BeNullOrEmpty
+            $msg | Should -Not -Match 'attacker'
+        }
+
+        It 'accepts an existing folder and returns its full path' {
+            $d = Join-Path $TestDrive 'app folder'
+            [void][IO.Directory]::CreateDirectory($d)
+            Assert-HybridTargetPath $d | Should -BeExactly ([IO.Path]::GetFullPath($d))
+        }
+
+        It 'accepts an existing file' {
+            $f = Join-Path $TestDrive 'app.exe'
+            [IO.File]::WriteAllText($f, 'MZ')
+            Assert-HybridTargetPath $f | Should -BeExactly ([IO.Path]::GetFullPath($f))
+        }
+
+        It 'flags every two-separator prefix as UNC or device' {
+            foreach ($p in @('\\a', '//a', '/\a', '\/a')) { Test-HybridUncOrDevice $p | Should -BeTrue }
+            foreach ($p in @('C:\a', '/a', 'a', '')) { Test-HybridUncOrDevice $p | Should -BeFalse }
+        }
+    }
+
+    Context 'run folder confinement' {
+        BeforeAll {
+            $script:RunRoot = & $script:NewTool 'confine'
+            [void](& $script:NewRun $script:RunRoot 'good_2026-12-11_10-00-00' @($script:XssFinding))
+            [IO.File]::WriteAllText([IO.Path]::Combine($script:RunRoot, 'work', 'out', 'plainfile'), 'x')
+            [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($script:RunRoot, 'work', 'outside'))
+        }
+
+        It 'resolves a run directly inside work\out' {
+            $d = Resolve-HybridRunDir -Root $script:RunRoot -Run 'good_2026-12-11_10-00-00'
+            $d | Should -BeExactly ([IO.Path]::GetFullPath([IO.Path]::Combine($script:RunRoot, 'work', 'out', 'good_2026-12-11_10-00-00')))
+        }
+
+        It 'refuses run name <_>' -ForEach @(
+            '..'
+            '.'
+            'a..b'
+            '..\outside'
+            '../outside'
+            'a\b'
+            'a/b'
+            'C:\Windows'
+            '/etc'
+            'x:y'
+            ''
+            'bad<name>'
+        ) {
+            { Resolve-HybridRunDir -Root $script:RunRoot -Run $_ } | Should -Throw
+        }
+
+        It 'refuses a run that does not exist or is a file' {
+            { Resolve-HybridRunDir -Root $script:RunRoot -Run 'missing_run' } | Should -Throw
+            { Resolve-HybridRunDir -Root $script:RunRoot -Run 'plainfile' } | Should -Throw
+        }
+
+        It 'refuses traversal through the bridge without calling the handler body' {
+            $ctx = New-HybridContext -Root $script:RunRoot
+            $r = & $script:Send '{"id":"tr1","cmd":"getFindings","args":{"run":".."}}' (Get-HybridHandlerTable) $ctx
+            $r.type | Should -BeExactly 'error'
+            $r.data.message | Should -Not -Match 'outside'
+        }
+
+        It 'builds run folder names that pass the run pattern' {
+            Get-HybridRunLeaf 'C:\Program Files (x86)\Some App' | Should -Match (Get-HybridConstant 'RunPattern')
+            Get-HybridRunLeaf '/opt/app..name/' | Should -BeExactly 'app.name'
+            Get-HybridRunLeaf 'C:\' | Should -Not -BeNullOrEmpty
+            Get-HybridRunLeaf '' | Should -BeExactly 'audit'
+        }
+    }
+
+    Context 'finding text reaches the page unchanged as data' {
+        BeforeAll {
+            $script:XRoot = & $script:NewTool 'xss'
+            [void](& $script:NewRun $script:XRoot 'xss_2026-12-11_10-00-00' @($script:XssFinding) @('index.html', 'report.sarif'))
+            $script:XCtx = New-HybridContext -Root $script:XRoot
+        }
+
+        It 'round-trips <script> through getFindings' {
+            $r = & $script:Send '{"id":"x1","cmd":"getFindings","args":{"run":"xss_2026-12-11_10-00-00"}}' (Get-HybridHandlerTable) $script:XCtx
+            $r.type | Should -BeExactly 'result'
+            $r.data.complete | Should -BeTrue
+            @($r.data.findings).Count | Should -Be 1
+            $r.data.findings[0].title | Should -BeExactly $script:Xss
+            $r.data.findings[0].file | Should -BeExactly $script:Xss
+            $r.data.findings[0].evidence | Should -BeExactly $script:Xss
+            $r.data.findings[0].index | Should -Be 0
+        }
+
+        It 'round-trips <script> through getFinding' {
+            $r = & $script:Send '{"id":"x2","cmd":"getFinding","args":{"index":0,"run":"xss_2026-12-11_10-00-00"}}' (Get-HybridHandlerTable) $script:XCtx
+            $r.type | Should -BeExactly 'result'
+            foreach ($k in @('title', 'description', 'file', 'evidence')) { $r.data.finding.$k | Should -BeExactly $script:Xss }
+        }
+
+        It 'keeps a one-element list as a JSON array' {
+            $j = ConvertTo-HybridJson ([ordered]@{ findings = @([ordered]@{ category = @('one') }) ; none = @() })
+            $j | Should -BeExactly '{"findings":[{"category":["one"]}],"none":[]}'
+        }
+
+        It 'serialises nulls, booleans, numbers and nested objects' {
+            $j = ConvertTo-HybridJson (New-HybridReply -Id 'q1' -Data ([ordered]@{ a = $null; b = $true; c = 7.5; d = [pscustomobject]@{ e = 'f' } }))
+            $j | Should -BeExactly '{"id":"q1","type":"result","data":{"a":null,"b":true,"c":7.5,"d":{"e":"f"}}}'
+        }
+    }
+
+    Context 'findings, details and recent runs' {
+        BeforeAll {
+            $script:FRoot = & $script:NewTool 'findings'
+            $rows = @(
+                [pscustomobject]@{ RuleId = 'rule.high'; Severity = 'HIGH'; Confidence = 'Confirmed'; Title = 't1'; File = 'C:\a\b.dll'; Evidence = @('e1', 'e2'); Affected = 'single.dll'; Cwe = @('CWE-1'); Origin = 'Test-A' }
+                [pscustomobject]@{ RuleId = 'boom'; Severity = 'MEDIUM'; Confidence = 'Inferred'; Title = 't2' }
+                [pscustomobject]@{ RuleId = 'rule.info'; Severity = 'INFO'; Confidence = 'Unverified'; Title = 't3' }
+            )
+            $script:FDir = & $script:NewRun $script:FRoot 'b_2026-12-11_10-00-02' $rows @('index.html', 'report.md')
+            [void](& $script:NewRun $script:FRoot 'a_2026-12-11_10-00-01' @($rows[0]))
+            [void](& $script:NewRun $script:FRoot 'noresult_2026-12-11_10-00-03' $null)
+            [void](& $script:NewRun $script:FRoot 'bad(name)_2026' @($rows[0]))
+            [IO.File]::SetLastWriteTimeUtc([IO.Path]::Combine($script:FRoot, 'work', 'out', 'a_2026-12-11_10-00-01', 'findings.json'), [datetime]::UtcNow.AddHours(-2))
+            [IO.File]::SetLastWriteTimeUtc([IO.Path]::Combine($script:FDir, 'findings.json'), [datetime]::UtcNow.AddHours(-1))
+
+            # Stand-in for the engine module: the three functions are private (not exported),
+            # so they are only reachable through the module scope, like the real ones.
+            $script:FakeModule = New-Module -Name 'FakeTcpkEnrich' -ScriptBlock {
+                function Get-TcpkCategoryList { param([AllowEmptyString()][string]$RuleId) if ($RuleId -eq 'boom') { throw 'category failed' }; @('area-x', 'da-y') }
+                function Get-TcpkCvssVector {
+                    param($Finding)
+                    if ("$($Finding.Severity)" -eq 'INFO') { return [pscustomobject]@{ Score = $null; Rating = 'None'; Vector = ''; Display = 'N/A (informational)'; Assurance = 'Proven' } }
+                    [pscustomobject]@{ Score = 7.5; Rating = 'High'; Vector = 'CVSS:3.1/AV:L/AC:L'; Display = '7.5 High'; Assurance = 'Lead' }
+                }
+                function Get-TcpkVerifyHint { param([string]$RuleId, [string]$File, [string]$Evidence) "verify $RuleId in $File" }
+                Export-ModuleMember -Function @()
+            }
+        }
+
+        It 'lists runs that hold a findings.json, newest first, valid names only' {
+            # The function returns the array as one object (comma operator), so no @() here.
+            $runs = Get-HybridRecentRuns -Root $script:FRoot
+            $runs | Should -Be @('b_2026-12-11_10-00-02', 'a_2026-12-11_10-00-01')
+        }
+
+        It 'returns run null and no findings when nothing is loaded' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $r = & $script:Send '{"id":"g0","cmd":"getFindings"}' (Get-HybridHandlerTable) $ctx
+            $r.type | Should -BeExactly 'result'
+            $r.data.run | Should -BeNullOrEmpty
+            @($r.data.findings).Count | Should -Be 0
+            @($r.data.recentRuns).Count | Should -Be 2
+        }
+
+        It 'uses the last run when no run is named' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['LastRun'] = 'b_2026-12-11_10-00-02'
+            $r = & $script:Send '{"id":"g1","cmd":"getFindings"}' (Get-HybridHandlerTable) $ctx
+            $r.data.run | Should -BeExactly 'b_2026-12-11_10-00-02'
+            @($r.data.findings).Count | Should -Be 3
+            $r.data.reports.html | Should -BeTrue
+            $r.data.reports.excel | Should -BeFalse
+        }
+
+        It 'reports complete false for a run without findings.json' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $r = & $script:Send '{"id":"g2","cmd":"getFindings","args":{"run":"noresult_2026-12-11_10-00-03"}}' (Get-HybridHandlerTable) $ctx
+            $r.data.complete | Should -BeFalse
+            @($r.data.findings).Count | Should -Be 0
+        }
+
+        It 'enriches through the module scope, each value on its own' {
+            $s = Get-HybridFindings -RunDir $script:FDir -Module $script:FakeModule -Cache @{}
+            $s.Count | Should -Be 3
+            @($s[0]['category']) | Should -Be @('area-x', 'da-y')
+            $s[0]['cvss'] | Should -Be 7.5
+            @($s[1]['category']).Count | Should -Be 0          # category threw, CVSS still there
+            $s[1]['cvss'] | Should -Be 7.5
+            $s[2]['cvss'] | Should -BeNullOrEmpty             # INFO has no score
+        }
+
+        It 'puts evidence in the summary row, joined and capped, so search can cover it' {
+            $s = Get-HybridFindings -RunDir $script:FDir -Module $null -Cache @{}
+            $s[0]['evidence'] | Should -BeExactly "e1`ne2"
+            $s[1]['evidence'] | Should -BeExactly ''
+            $long = New-HybridFindingSummary -Finding ([pscustomobject]@{ RuleId = 'r'; Evidence = ('x' * 5000) + 'TAIL' }) -Index 0 -Enrich $null
+            $long['evidence'].Length | Should -Be 4004
+            $long['evidence'] | Should -Not -Match 'TAIL'
+            @($long.Keys) | Should -Be @('index', 'severity', 'confidence', 'ruleId', 'title', 'file', 'evidence', 'category', 'cvss', 'origin')
+        }
+
+        It 'builds the detail object with CVSS and the verification hint' {
+            $d = Get-HybridFindingDetail -RunDir $script:FDir -Index 0 -Module $script:FakeModule -Cache @{}
+            $d['ruleId'] | Should -BeExactly 'rule.high'
+            $d['evidence'] | Should -BeExactly "e1`ne2"
+            @($d['affected']) | Should -Be @('single.dll')
+            @($d['cwe']) | Should -Be @('CWE-1')
+            $d['cvss']['score'] | Should -Be 7.5
+            $d['cvss']['assurance'] | Should -BeExactly 'Lead'
+            $d['verifyHint'] | Should -BeExactly 'verify rule.high in C:\a\b.dll'
+            $j = ConvertTo-HybridJson $d
+            $j | Should -Match '"affected":\["single.dll"\]'
+        }
+
+        It 'leaves enrichment null without the module' {
+            $d = Get-HybridFindingDetail -RunDir $script:FDir -Index 0 -Module $null -Cache @{}
+            $d['cvss'] | Should -BeNullOrEmpty
+            $d['verifyHint'] | Should -BeNullOrEmpty
+            @($d['category']).Count | Should -Be 0
+        }
+
+        It 'refuses an index past the end' {
+            { Get-HybridFindingDetail -RunDir $script:FDir -Index 3 -Module $null -Cache @{} } | Should -Throw '*no finding*'
+        }
+
+        It 'exports a generated report through the save dialog and refuses a missing one' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['LastRun'] = 'b_2026-12-11_10-00-02'
+            $dest = Join-Path $TestDrive 'exported.md'
+            $ctx['SaveFile'] = { param($dir, $name, $format) $script:SaveArgs = @($dir, $name, $format); return (Join-Path $TestDrive 'exported.md') }
+            $r = & $script:Send '{"id":"x1","cmd":"exportReport","args":{"format":"markdown"}}' (Get-HybridHandlerTable) $ctx
+            $r.type | Should -BeExactly 'result'
+            $r.data.saved | Should -BeExactly ([IO.Path]::GetFullPath($dest))
+            [IO.File]::Exists($dest) | Should -BeTrue
+            $script:SaveArgs[1] | Should -BeExactly 'report.md'
+            $r = & $script:Send '{"id":"x2","cmd":"exportReport","args":{"format":"excel"}}' (Get-HybridHandlerTable) $ctx
+            $r.type | Should -BeExactly 'error'
+            $r.data.message | Should -Match 'not generated'
+        }
+
+        It 'returns saved null when the dialog is cancelled' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['LastRun'] = 'b_2026-12-11_10-00-02'
+            $ctx['SaveFile'] = { param($dir, $name, $format) return $null }
+            $r = & $script:Send '{"id":"x3","cmd":"exportReport","args":{"format":"html"}}' (Get-HybridHandlerTable) $ctx
+            $r.type | Should -BeExactly 'result'
+            $r.data.saved | Should -BeNullOrEmpty
+        }
+
+        It 'passes the run folder to the folder opener' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['OpenFolder'] = { param($dir) $script:Opened = $dir }
+            $r = & $script:Send '{"id":"o1","cmd":"openOutputFolder","args":{"run":"a_2026-12-11_10-00-01"}}' (Get-HybridHandlerTable) $ctx
+            $r.data.opened | Should -BeTrue
+            $script:Opened | Should -BeExactly ([IO.Path]::GetFullPath([IO.Path]::Combine($script:FRoot, 'work', 'out', 'a_2026-12-11_10-00-01')))
+        }
+
+        It 'returns path null when the picker is cancelled' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['PickPath'] = { param($kind) $script:PickedKind = $kind; return $null }
+            $r = & $script:Send '{"id":"p1","cmd":"pickTarget","args":{"kind":"folder"}}' (Get-HybridHandlerTable) $ctx
+            $r.type | Should -BeExactly 'result'
+            $r.data.path | Should -BeNullOrEmpty
+            $script:PickedKind | Should -BeExactly 'folder'
+        }
+    }
+
+    Context 'progress parsing' {
+        BeforeAll {
+            # The three result shapes, rendered from the real format strings in the audit.
+            $auditSrc = [IO.File]::ReadAllText([IO.Path]::Combine($script:RepoDir, 'TCPK', 'Public', 'Invoke-TcpkAudit.ps1'))
+            $script:FmtFind = [regex]::Match($auditSrc, '"(\s*\{0,-\d+\} \{1,\d+\} findings[^"]*)"').Groups[1].Value
+            $script:FmtFail = [regex]::Match($auditSrc, '"(\s*\{0,-\d+\}\s+FAILED after[^"]*)"').Groups[1].Value
+            $script:FmtSkip = [regex]::Match($auditSrc, '"(\s*\{0,-\d+\}\s+skipped \(Quick profile\))"').Groups[1].Value
+            $reparse = [IO.File]::ReadAllText([IO.Path]::Combine($script:RepoDir, 'TCPK', 'Private', '_Reparse.ps1'))
+            $script:FmtBeat = [regex]::Match($reparse, '\$msg = "(\{0,-\d+\} \{1,\d+\}s  \{2\}\{3\})"').Groups[1].Value
+            $script:NewScan = { New-HybridScanState -Run 'r_1' -OutDir (Join-Path $TestDrive 'r_1') -Target 'C:\app' -Total 10 }
+            $script:Types = { param($ev) @($ev | ForEach-Object { $_['type'] }) }
+        }
+
+        It 'found the emitter formats in the engine source' {
+            $script:FmtFind | Should -Not -BeNullOrEmpty
+            $script:FmtFail | Should -Not -BeNullOrEmpty
+            $script:FmtSkip | Should -Not -BeNullOrEmpty
+            $script:FmtBeat | Should -Not -BeNullOrEmpty
+        }
+
+        It 'counts all three completed-check shapes' {
+            $s = & $script:NewScan
+            $lines = @(
+                ($script:FmtFind -f 'Test-TcpkSecrets', 3, 'C1 H2', '412ms')
+                ($script:FmtFind -f 'Test-TcpkReflectionLoading (bundle)', 0, '', '35ms')
+                ($script:FmtFail -f 'Test-TcpkKernelDrivers', '3.1s', 'Access is denied')
+                ($script:FmtSkip -f 'Test-TcpkRegistryAcl')
+            )
+            foreach ($l in $lines) {
+                $ev = @(Read-HybridLogLine -Line ("LOG`t" + $l) -Scan $s)
+                (& $script:Types $ev) | Should -Contain 'progress'
+            }
+            $s.Done | Should -Be 4
+            $s.Percent | Should -Be ([int][Math]::Round(88.0 * 4 / 10))
+        }
+
+        It 'does not count <_>' -ForEach @(
+            '  [warn] cim: Win32_Service failed after 30s: timed out'
+            '  [error] strings: extract failed after 12s on C:\app\big.dll -- aborted'
+            '  Get-TcpkSigningMatrix                   stopped at the 30s budget (partial)'
+            "  [PAUSED] audit held before 'Test-TcpkSecrets' -- make your changes, then click Resume."
+            '[TCPK] Target C:\app returned 812 files'
+            '[job error] 3 findings were lost'
+        ) {
+            $s = & $script:NewScan
+            [void](Read-HybridLogLine -Line ("LOG`t" + $_) -Scan $s)
+            $s.Done | Should -Be 0
+        }
+
+        It 'turns a heartbeat into a slow event' {
+            $s = & $script:NewScan
+            $beat = '  [heartbeat] ' + ($script:FmtBeat -f 'Test-TcpkStrings', 120, '412/638', '  current: xul.dll (130 MB)')
+            $ev = @(Read-HybridLogLine -Line ("LOG`t" + $beat) -Scan $s)
+            $slow = @($ev | Where-Object { $_['type'] -eq 'slow' })
+            $slow.Count | Should -Be 1
+            $slow[0]['data']['check'] | Should -BeExactly 'Test-TcpkStrings'
+            $slow[0]['data']['seconds'] | Should -Be 120
+            $slow[0]['data']['progress'] | Should -BeExactly '412/638'
+            $slow[0]['data']['file'] | Should -BeExactly 'xul.dll (130 MB)'
+            $s.Done | Should -Be 0
+        }
+
+        It 'does not count a heartbeat whose file name looks like a check line: <_>' -ForEach @(
+            'setup 2 findings fix.dll (130 MB)'
+            'Setup skipped (x86).log (12 MB)'
+            'Patch FAILED after update.msi (40 MB)'
+        ) {
+            $s = & $script:NewScan
+            $beat = '  [heartbeat] ' + ($script:FmtBeat -f 'Test-TcpkStrings', 120, '412/638', ('  current: ' + $_))
+            $ev = @(Read-HybridLogLine -Line ("LOG`t" + $beat) -Scan $s)
+            (& $script:Types $ev) | Should -Be @('log', 'slow')
+            $s.Done | Should -Be 0
+            $s.Percent | Should -Be 0
+            @($ev | Where-Object { $_['type'] -eq 'slow' })[0]['data']['file'] | Should -BeExactly $_
+        }
+
+        It 'reads a heartbeat without a current file' {
+            $beat = '  [heartbeat] ' + ($script:FmtBeat -f 'sbom', 15, '7', '')
+            $hb = ConvertFrom-HybridHeartbeat $beat
+            $hb['check'] | Should -BeExactly 'sbom'
+            $hb['file'] | Should -BeNullOrEmpty
+        }
+
+        It 'turns an FND line into a finding event and counts it' {
+            $s = & $script:NewScan
+            $ev = @(Read-HybridLogLine -Line ("FND`tHIGH`tInferred`trule.x`t" + $script:Xss) -Scan $s)
+            $ev.Count | Should -Be 1
+            $ev[0]['type'] | Should -BeExactly 'finding'
+            $ev[0]['data']['severity'] | Should -BeExactly 'HIGH'
+            $ev[0]['data']['ruleId'] | Should -BeExactly 'rule.x'
+            $ev[0]['data']['title'] | Should -BeExactly $script:Xss
+            $s.Counts['HIGH'] | Should -Be 1
+            $s.Streamed | Should -Be 1
+        }
+
+        It 'ignores a short FND line' {
+            $s = & $script:NewScan
+            @(Read-HybridLogLine -Line "FND`tHIGH`tx" -Scan $s).Count | Should -Be 0
+        }
+
+        It 'moves through running, pausing, paused and running again' {
+            $s = & $script:NewScan
+            $s['PauseFlag'] = Join-Path $TestDrive 'pause-test.flag'
+            $ev = @(Read-HybridLogLine -Line "WPID`t4242" -Scan $s)
+            $s.WorkerPid | Should -Be 4242
+            $ev[0]['data']['state'] | Should -BeExactly 'running'
+
+            $ev = @(Set-HybridScanPaused -Scan $s -Paused $true)
+            $ev[0]['data']['state'] | Should -BeExactly 'pausing'
+            [IO.File]::Exists($s.PauseFlag) | Should -BeTrue
+
+            $ev = @(Read-HybridLogLine -Line "LOG`t  [PAUSED] audit held before 'Test-TcpkSecrets' -- make your changes, then click Resume." -Scan $s)
+            @($ev | Where-Object { $_['type'] -eq 'state' })[0]['data']['state'] | Should -BeExactly 'paused'
+
+            $ev = @(Set-HybridScanPaused -Scan $s -Paused $false)
+            $ev[0]['data']['state'] | Should -BeExactly 'running'
+            [IO.File]::Exists($s.PauseFlag) | Should -BeFalse
+
+            # The audit's own [RESUMED] line arrives later and changes nothing.
+            $ev = @(Read-HybridLogLine -Line "LOG`t  [RESUMED] continuing audit." -Scan $s)
+            @($ev | Where-Object { $_['type'] -eq 'state' }).Count | Should -Be 0
+        }
+
+        It 'refuses a pause once the post-check phase has started' {
+            $s = & $script:NewScan
+            $s['PauseFlag'] = Join-Path $TestDrive 'pause-post.flag'
+            $s['State'] = 'running'
+            [void](Read-HybridLogLine -Line "LOG`tTriaging via Resolve-TcpkFindings..." -Scan $s)
+            { Set-HybridScanPaused -Scan $s -Paused $true } | Should -Throw '*cannot pause*'
+            [IO.File]::Exists($s.PauseFlag) | Should -BeFalse
+            $s.State | Should -BeExactly 'running'
+            # Resume stays allowed.
+            @(Set-HybridScanPaused -Scan $s -Paused $false).Count | Should -Be 0
+        }
+
+        It 'refuses pauseScan in the post phase through the bridge' {
+            $ctx = New-HybridContext -Root (& $script:NewTool 'postpause')
+            $s = & $script:NewScan
+            $s['PauseFlag'] = Join-Path $TestDrive 'pause-post2.flag'
+            $s['State'] = 'running'
+            $s['Phase'] = 'post'
+            $ctx['Scan'] = $s
+            $r = & $script:Send '{"id":"pp1","cmd":"pauseScan","args":{"paused":true}}' (Get-HybridHandlerTable) $ctx
+            $r.type | Should -BeExactly 'error'
+            $r.data.message | Should -Match 'cannot pause'
+        }
+
+        It 'withdraws a pending pause when the post-check phase starts' {
+            $s = & $script:NewScan
+            $s['PauseFlag'] = Join-Path $TestDrive 'pause-late.flag'
+            $s['State'] = 'running'
+            [void](Set-HybridScanPaused -Scan $s -Paused $true)
+            $s.State | Should -BeExactly 'pausing'
+            [IO.File]::Exists($s.PauseFlag) | Should -BeTrue
+            @(Undo-HybridLatePause -Scan $s).Count | Should -Be 0          # still in the checks phase
+            [void](Read-HybridLogLine -Line "LOG`tTriaging via Resolve-TcpkFindings..." -Scan $s)
+            $ev = @(Undo-HybridLatePause -Scan $s)
+            (& $script:Types $ev) | Should -Be @('log', 'state')
+            $ev[0]['data']['line'] | Should -Match 'pause not taken'
+            $ev[1]['data']['state'] | Should -BeExactly 'running'
+            [IO.File]::Exists($s.PauseFlag) | Should -BeFalse
+            @(Undo-HybridLatePause -Scan $s).Count | Should -Be 0
+        }
+
+        It 'withdraws it from the timer tick' {
+            $s = & $script:NewScan
+            $s['PauseFlag'] = Join-Path $TestDrive 'pause-tick.flag'
+            $s['State'] = 'pausing'
+            $s['Phase'] = 'post'
+            [IO.File]::WriteAllText($s.PauseFlag, 'x')
+            # A stand-in job: Receive-Job refuses it (one '[job error]' log line), State reads Running.
+            $s['Job'] = [pscustomobject]@{ State = 'Running'; ChildJobs = @() }
+            $ev = @(Step-HybridScan -Scan $s)
+            @($ev | Where-Object { $_['type'] -eq 'state' } | ForEach-Object { $_['data']['state'] }) | Should -Be @('running')
+            [IO.File]::Exists($s.PauseFlag) | Should -BeFalse
+            $s.Finished | Should -BeFalse
+        }
+
+        It 'switches to paused and back from the audit lines alone' {
+            $s = & $script:NewScan
+            $s['State'] = 'running'
+            $ev = @(Read-HybridLogLine -Line "LOG`t  [PAUSED] audit held before 'X' -- make your changes, then click Resume." -Scan $s)
+            @($ev | Where-Object { $_['type'] -eq 'state' })[0]['data']['state'] | Should -BeExactly 'paused'
+            $ev = @(Read-HybridLogLine -Line "LOG`t  [RESUMED] continuing audit." -Scan $s)
+            @($ev | Where-Object { $_['type'] -eq 'state' })[0]['data']['state'] | Should -BeExactly 'running'
+        }
+
+        It 'moves to the post phase on milestones and never goes backwards' {
+            $s = & $script:NewScan
+            [void](Read-HybridLogLine -Line "LOG`tTriaging via Resolve-TcpkFindings..." -Scan $s)
+            $s.Phase | Should -BeExactly 'post'
+            $s.Percent | Should -Be 90
+            [void](Read-HybridLogLine -Line "LOG`t[TCPK] Excel written: C:\x\report.xlsx" -Scan $s)
+            $s.Percent | Should -Be 97
+            [void](Read-HybridLogLine -Line ("LOG`t" + ($script:FmtFind -f 'Test-TcpkLate', 1, 'L1', '1ms')) -Scan $s)
+            $s.Percent | Should -Be 97
+        }
+
+        It 'gives no ETA before three checks and none in the post phase' {
+            $t0 = [datetime]'2026-12-11T10:00:00'
+            $s = New-HybridScanState -Run 'r' -OutDir 'x' -Total 10 -Now $t0
+            $s['Done'] = 2
+            (New-HybridProgressEvent -Scan $s -Now $t0.AddSeconds(20))['data']['etaSec'] | Should -BeNullOrEmpty
+            $s['Done'] = 4
+            $p = (New-HybridProgressEvent -Scan $s -Now $t0.AddSeconds(40))['data']
+            $p['elapsedSec'] | Should -Be 40
+            $p['etaSec'] | Should -Be 60
+            $s['Phase'] = 'post'
+            (New-HybridProgressEvent -Scan $s -Now $t0.AddSeconds(40))['data']['etaSec'] | Should -BeNullOrEmpty
+        }
+
+        It 'caps log events per tick and folds progress into one event' {
+            $s = & $script:NewScan
+            $lines = New-Object System.Collections.Generic.List[string]
+            for ($i = 0; $i -lt 450; $i++) { $lines.Add("LOG`tline $i") }
+            $lines.Add("LOG`t" + ($script:FmtFind -f 'Test-TcpkA', 1, 'H1', '1ms'))
+            $ev = @(ConvertFrom-HybridJobLines -Scan $s -Lines $lines.ToArray() -MaxLogEvents 400)
+            $logs = @($ev | Where-Object { $_['type'] -eq 'log' })
+            $logs.Count | Should -Be 401
+            $logs[-1]['data']['line'] | Should -BeExactly '... 51 more lines, see run.log'
+            @($ev | Where-Object { $_['type'] -eq 'progress' }).Count | Should -Be 0
+            $s.ProgressDirty | Should -BeTrue
+            $s.Done | Should -Be 1
+        }
+
+        It 'reads the current check from the newest progress record and empties the collection' {
+            $col = New-Object 'System.Management.Automation.PSDataCollection[System.Management.Automation.ProgressRecord]'
+            $r1 = New-Object System.Management.Automation.ProgressRecord(1, 'TCPK audit', 'running Test-TcpkFirst ...')
+            $r2 = New-Object System.Management.Automation.ProgressRecord(1, 'TCPK audit', 'building sbom.inventory ...')
+            $r3 = New-Object System.Management.Automation.ProgressRecord(77, 'Strings', '412/638')
+            $col.Add($r1); $col.Add($r2); $col.Add($r3)
+            $job = [pscustomobject]@{ ChildJobs = @([pscustomobject]@{ Progress = $col }) }
+            Read-HybridJobProgress -Job $job | Should -BeExactly 'sbom.inventory'
+            $col.Count | Should -Be 0
+            Read-HybridJobProgress -Job $job | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'check total' {
+        BeforeAll {
+            $script:AuditFixture = Join-Path $TestDrive 'Invoke-TcpkAudit.ps1'
+            $fixture = @(
+                '    function _RunCheck([string]$Name, [scriptblock]$Block) { }'
+                "    _RunCheck 'Test-A'           { Test-A -Path `$expanded }"
+                "    _RunCheck 'Test-B'           { Test-B -Path `$expanded }"
+                "    _RunCheck 'Test-C'           { Test-C -Path `$expanded }"
+                "        _RunCheck 'Test-Ui'      { Test-Ui      -ProcessName `$ProcessName -Path `$expanded }"
+                "        _RunCheck 'Test-Gui'     { Test-Gui     -ProcessName `$ProcessName }"
+                "    else { _RunCheck 'Test-Dump' { Test-Dump    -ProcessName `$ProcessName } }"
+                "    # _RunCheck 'Commented'"
+            )
+            [IO.File]::WriteAllLines($script:AuditFixture, [string[]]$fixture)
+        }
+
+        It 'counts _RunCheck lines and subtracts the runtime ones without a process' {
+            Get-HybridCheckTotal -AuditFile $script:AuditFixture -HasProcessName $true | Should -Be 5
+            Get-HybridCheckTotal -AuditFile $script:AuditFixture -HasProcessName $false | Should -Be 2
+        }
+
+        It 'never goes below 1' {
+            $f = Join-Path $TestDrive 'only-runtime.ps1'
+            [IO.File]::WriteAllLines($f, [string[]]@("  _RunCheck 'A' { A -ProcessName `$ProcessName }", "  else { _RunCheck 'B' { B -ProcessName `$ProcessName } }"))
+            Get-HybridCheckTotal -AuditFile $f -HasProcessName $false | Should -Be 1
+        }
+
+        It 'falls back to 110 for a missing or empty file' {
+            Get-HybridCheckTotal -AuditFile (Join-Path $TestDrive 'nope.ps1') | Should -Be 110
+            $e = Join-Path $TestDrive 'empty.ps1'
+            [IO.File]::WriteAllText($e, '# nothing')
+            Get-HybridCheckTotal -AuditFile $e | Should -Be 110
+        }
+
+        It 'reads a sensible total from the real audit' {
+            $real = [IO.Path]::Combine($script:RepoDir, 'TCPK', 'Public', 'Invoke-TcpkAudit.ps1')
+            $with = Get-HybridCheckTotal -AuditFile $real -HasProcessName $true
+            $without = Get-HybridCheckTotal -AuditFile $real -HasProcessName $false
+            $with | Should -BeGreaterThan 50
+            $without | Should -BeLessThan $with
+        }
+    }
+
+    Context 'worker parameters and job script' {
+        It 'passes only discovery parameters' {
+            $p = New-HybridAuditParams -Target 'C:\app' -OutDir 'C:\o' -PauseFlag 'C:\f' -ScanProfile Quick -OnlineCve $true
+            @($p.Keys | Sort-Object) | Should -Be @('Acknowledge', 'InformationAction', 'OutDir', 'PauseSignalPath', 'ScanProfile', 'Target')
+            $p['Acknowledge'] | Should -BeTrue
+            $p['InformationAction'] | Should -BeExactly 'Continue'
+        }
+
+        It 'adds Offline only when online CVE lookup is off, ProcessName only when given' {
+            $p = New-HybridAuditParams -Target 'C:\app' -OutDir 'C:\o' -PauseFlag 'C:\f' -OnlineCve $false -ProcessName 'app.exe'
+            $p['Offline'] | Should -BeTrue
+            $p['ProcessName'] | Should -BeExactly 'app.exe'
+            $p['ScanProfile'] | Should -BeExactly 'Standard'
+            foreach ($k in @('EnableLlm', 'AllowCloudLlm', 'PackageName', 'PackageFamilyName', 'EnableDeepRuntime', 'Exploit')) { $p.ContainsKey($k) | Should -BeFalse }
+        }
+
+        It 'tags worker output the way the web workbench job does' {
+            $web = [IO.File]::ReadAllText([IO.Path]::Combine($script:RepoDir, 'TCPK', 'Private', '_WebUi.ps1'))
+            $body = [regex]::Match($web, '(?s)function Get-TcpkWebAuditJobScript.*?\n\}').Value
+            $mine = (Get-HybridJobScript).ToString()
+            $tagLines = @($body -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(if|elseif) \(\$_ -is ' })
+            $tagLines.Count | Should -Be 2
+            foreach ($l in $tagLines) { $mine.Contains($l) | Should -BeTrue -Because "the worker must tag like: $l" }
+            $mine | Should -Match 'WPID`t\$PID'
+        }
+
+        It 'starts the worker with the module path and the splat, and refuses a second scan' {
+            $root = & $script:NewTool 'start'
+            $mod = [IO.Path]::Combine($root, 'TCPK')
+            [void][IO.Directory]::CreateDirectory($mod)
+            [IO.File]::WriteAllText([IO.Path]::Combine($mod, 'TCPK.psd1'), '@{}')
+            $target = Join-Path $TestDrive 'Some App (x86)'
+            [void][IO.Directory]::CreateDirectory($target)
+            $ctx = New-HybridContext -Root $root
+            $script:Posted = New-Object System.Collections.Generic.List[object]
+            $ctx['Post'] = { param($ev) $script:Posted.Add($ev) }
+            $ctx['JobStarter'] = { param($sb, $mp, $pp) $script:StartArgs = @($sb, $mp, $pp); [pscustomobject]@{ State = 'Running'; ChildJobs = @() } }
+            $j = '{"id":"s1","cmd":"startScan","args":{"target":' + (ConvertTo-Json -InputObject $target) + ',"profile":"Quick","onlineCve":false}}'
+            $r = & $script:Send $j (Get-HybridHandlerTable) $ctx
+            $r.type | Should -BeExactly 'result'
+            $r.data.run | Should -Match '^Some App _x86__\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$'
+            $r.data.total | Should -Be 110
+            [IO.Directory]::Exists($r.data.outDir) | Should -BeTrue
+            $script:StartArgs[1] | Should -BeExactly ([IO.Path]::Combine($root, 'TCPK', 'TCPK.psd1'))
+            $script:StartArgs[2]['Offline'] | Should -BeTrue
+            $script:StartArgs[2]['ScanProfile'] | Should -BeExactly 'Quick'
+            $script:StartArgs[2]['Target'] | Should -BeExactly ([IO.Path]::GetFullPath($target))
+            $script:StartArgs[2]['PauseSignalPath'] | Should -BeLike "*hybrid-pause-$PID.flag"
+            $script:Posted[0]['data']['state'] | Should -BeExactly 'starting'
+
+            $r2 = & $script:Send $j (Get-HybridHandlerTable) $ctx
+            $r2.type | Should -BeExactly 'error'
+            $r2.data.message | Should -Match 'already running'
+        }
+
+        It 'Start-HybridScan refuses a process name with a trailing line feed itself' {
+            $root = & $script:NewTool 'start-lf'
+            $mod = [IO.Path]::Combine($root, 'TCPK')
+            [void][IO.Directory]::CreateDirectory($mod)
+            [IO.File]::WriteAllText([IO.Path]::Combine($mod, 'TCPK.psd1'), '@{}')
+            $script:LfStarted = $false
+            $starter = { param($sb, $mp, $pp) $script:LfStarted = $true; [pscustomobject]@{ State = 'Running'; ChildJobs = @() } }
+            { Start-HybridScan -Root $root -Target $TestDrive -ProcessName "app`n" -JobStarter $starter } | Should -Throw '*processName*'
+            $script:LfStarted | Should -BeFalse
+        }
+
+        It 'refuses pause and cancel when no scan runs' {
+            $ctx = New-HybridContext -Root (& $script:NewTool 'idle')
+            (& $script:Send '{"id":"p","cmd":"pauseScan","args":{"paused":true}}' (Get-HybridHandlerTable) $ctx).type | Should -BeExactly 'error'
+            (& $script:Send '{"id":"c","cmd":"cancelScan"}' (Get-HybridHandlerTable) $ctx).type | Should -BeExactly 'error'
+        }
+    }
+
+    Context 'worker end to end (Start-Job, fake engine module)' {
+        BeforeAll {
+            $script:E2ERoot = & $script:NewTool 'e2e'
+            $mod = [IO.Path]::Combine($script:E2ERoot, 'TCPK')
+            [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($mod, 'Public'))
+            [IO.File]::WriteAllText([IO.Path]::Combine($mod, 'TCPK.psd1'), "@{ RootModule = 'TCPK.psm1'; ModuleVersion = '0.0.1'; GUID = '4f6d3c2a-1b2c-4d5e-8f90-123456789abc'; FunctionsToExport = @('Invoke-TcpkAudit') }")
+            [IO.File]::WriteAllLines([IO.Path]::Combine($mod, 'Public', 'Invoke-TcpkAudit.ps1'), [string[]]@("  _RunCheck 'Test-TcpkFake' { }", "  _RunCheck 'Test-TcpkOther' { }"))
+            $psm = @'
+function Invoke-TcpkAudit {
+    [CmdletBinding()]
+    param($Target, [switch]$Acknowledge, $OutDir, $PauseSignalPath, $ScanProfile, [switch]$Offline, $ProcessName)
+    $keys = @($PSBoundParameters.Keys | Sort-Object) -join ','
+    [IO.File]::WriteAllText((Join-Path $OutDir 'params.txt'), $keys)
+    Write-Progress -Id 1 -Activity 'TCPK audit' -Status 'running Test-TcpkFake ...'
+    if ($Target -like '*sleepy*') { [Threading.Thread]::Sleep(120000) }
+    Write-Information -MessageData ('  {0,-36} {1,4} findings   {2,-20} {3,8}' -f 'Test-TcpkFake', 1, 'H1', '12ms') -InformationAction Continue
+    Write-Information -MessageData ("TCPKFND`t{0}`t{1}`t{2}`t{3}" -f 'HIGH', 'Inferred', 'fake.rule', '<script>alert(1)</script>')
+    Write-Information -MessageData "LOGX`t10:00:00`tDEBUG`tx`t-1`tdropped trace"
+    Write-Information -MessageData '  [heartbeat] Test-TcpkStrings                 120s  412/638  current: xul.dll (130 MB)' -InformationAction Continue
+    Write-Information -MessageData ('  {0,-36}  skipped (Quick profile)' -f 'Test-TcpkOther') -InformationAction Continue
+    Write-Information -MessageData 'Triaging via Resolve-TcpkFindings...' -InformationAction Continue
+    Write-Warning 'fake engine warning'
+    $f = @([pscustomobject]@{ RuleId = 'fake.rule'; Severity = 'HIGH'; Confidence = 'Inferred'; Title = '<script>alert(1)</script>' })
+    [IO.File]::WriteAllText((Join-Path $OutDir 'findings.json'), (ConvertTo-Json -InputObject $f -Depth 4))
+    Write-Information -MessageData '[TCPK] HTML written: index.html (1 findings)' -InformationAction Continue
+    , $f
+}
+'@
+            [IO.File]::WriteAllText([IO.Path]::Combine($mod, 'TCPK.psm1'), $psm)
+            $script:E2ETarget = Join-Path $TestDrive 'e2e-target'
+            [void][IO.Directory]::CreateDirectory($script:E2ETarget)
+            $script:SleepyTarget = Join-Path $TestDrive 'sleepy-target'
+            [void][IO.Directory]::CreateDirectory($script:SleepyTarget)
+            $script:Pump = {
+                param($Scan, [double]$Seconds, [scriptblock]$Until)
+                $all = New-Object System.Collections.Generic.List[object]
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
+                    foreach ($e in @(Step-HybridScan -Scan $Scan)) { $all.Add($e) }
+                    if (& $Until) { break }
+                    Start-Sleep -Milliseconds 150
+                }
+                return , $all.ToArray()
+            }
+        }
+
+        It 'runs a scan to done and streams log, finding, slow, state and progress events' {
+            $scan = Start-HybridScan -Root $script:E2ERoot -Target $script:E2ETarget -ScanProfile Quick -OnlineCve $false
+            $scan.Total | Should -Be 2
+            $ev = & $script:Pump $scan 90 { $scan.Finished }
+            $scan.Finished | Should -BeTrue
+            $done = @($ev | Where-Object { $_['type'] -eq 'done' })
+            $done.Count | Should -Be 1
+            $done[0]['data']['state'] | Should -BeExactly 'done'
+            $done[0]['data']['findingsCount'] | Should -Be 1
+            $done[0]['data']['counts']['HIGH'] | Should -Be 1
+            $fnd = @($ev | Where-Object { $_['type'] -eq 'finding' })
+            $fnd.Count | Should -Be 1
+            $fnd[0]['data']['title'] | Should -BeExactly '<script>alert(1)</script>'
+            @($ev | Where-Object { $_['type'] -eq 'slow' }).Count | Should -Be 1
+            $logs = @($ev | Where-Object { $_['type'] -eq 'log' } | ForEach-Object { $_['data']['line'] })
+            ($logs -join "`n") | Should -Not -Match 'LOGX|dropped trace'
+            ($logs -join "`n") | Should -Match '\[warning\] fake engine warning'
+            $states = @($ev | Where-Object { $_['type'] -eq 'state' } | ForEach-Object { $_['data']['state'] })
+            $states | Should -Contain 'running'
+            $states[-1] | Should -BeExactly 'done'
+            $scan.Done | Should -Be 2
+            $scan.Percent | Should -Be 100
+            $scan.Job | Should -BeNullOrEmpty
+            [IO.File]::Exists($scan.PauseFlag) | Should -BeFalse
+            [IO.File]::ReadAllText((Join-Path $scan.OutDir 'params.txt')) | Should -BeExactly 'Acknowledge,InformationAction,Offline,OutDir,PauseSignalPath,ScanProfile,Target'
+        }
+
+        It 'cancels a scan stuck in a long .NET call within seconds' {
+            $scan = Start-HybridScan -Root $script:E2ERoot -Target $script:SleepyTarget -ScanProfile Quick
+            [void](& $script:Pump $scan 60 { $scan.WorkerPid -gt 0 })
+            $scan.WorkerPid | Should -BeGreaterThan 0
+            $worker = $scan.WorkerPid
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $ev = @(Stop-HybridScan -Scan $scan)
+            $ev[0]['data']['state'] | Should -BeExactly 'cancelling'
+            $ev2 = & $script:Pump $scan 30 { $scan.Finished }
+            $sw.Stop()
+            $scan.Finished | Should -BeTrue
+            $sw.Elapsed.TotalSeconds | Should -BeLessThan 15
+            $done = @($ev2 | Where-Object { $_['type'] -eq 'done' })
+            $done[0]['data']['state'] | Should -BeExactly 'cancelled'
+            Test-HybridProcessAlive -Id $worker | Should -BeFalse
+            # The job object may not have noticed the dead worker yet; it is parked, not waited on.
+            if ($null -ne $scan.ParkedJob) { $script:ParkedForCleanup = $scan.ParkedJob }
+        }
+    }
+
+    Context 'shipped files' {
+        BeforeAll {
+            $script:OwnFiles = @(
+                [IO.Path]::Combine($script:RepoDir, 'TCPK-Hybrid.bat')
+                [IO.Path]::Combine($script:GuiDir, 'Start-TcpkHybrid.ps1')
+                [IO.Path]::Combine($script:GuiDir, 'HybridBridge.ps1')
+                [IO.Path]::Combine($script:GuiDir, 'HybridScan.ps1')
+                [IO.Path]::Combine($script:GuiDir, 'tests', 'HybridBridge.Tests.ps1')
+                [IO.Path]::Combine($script:GuiDir, 'README.md')
+            )
+        }
+
+        It 'are plain ASCII: <_>' -ForEach @('TCPK-Hybrid.bat', 'Start-TcpkHybrid.ps1', 'HybridBridge.ps1', 'HybridScan.ps1', 'HybridBridge.Tests.ps1', 'README.md') {
+            $name = $_
+            $path = @($script:OwnFiles | Where-Object { [IO.Path]::GetFileName($_) -eq $name })[0]
+            $bytes = [IO.File]::ReadAllBytes($path)
+            @($bytes | Where-Object { $_ -gt 127 }).Count | Should -Be 0
+        }
+
+        It 'never uses Invoke-Expression or Add-Type with source code' {
+            foreach ($f in @($script:OwnFiles | Where-Object { $_ -like '*.ps1' })) {
+                $tok = $null; $err = $null
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$tok, [ref]$err)
+                @($err).Count | Should -Be 0 -Because "$f must parse"
+                $cmds = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
+                foreach ($c in $cmds) {
+                    $name = $c.GetCommandName()
+                    @('Invoke-Expression', 'iex') | Should -Not -Contain $name -Because "$f line $($c.Extent.StartLineNumber)"
+                    if ($name -eq 'Add-Type') { $c.Extent.Text | Should -Match '-AssemblyName|-LiteralPath' }
+                }
+            }
+        }
+
+        It 'starts PowerShell by absolute path in the launcher' {
+            $bat = [IO.File]::ReadAllText([IO.Path]::Combine($script:RepoDir, 'TCPK-Hybrid.bat'))
+            $code = @($bat -split "`r`n" | Where-Object { $_ -notmatch '^::' })
+            ($code -join "`n") | Should -Match '(?m)^set "PSEXE=%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe"$'
+            ($code -join "`n") | Should -Match '"%PSEXE%" -NoLogo -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "%SCRIPT%"'
+            @($code | Where-Object { $_ -match '^\s*(powershell|pwsh)(\.exe)?\s' }).Count | Should -Be 0
+        }
+
+        It 'picks the 64-bit PowerShell when started from a 32-bit program (WOW64)' {
+            $bat = [IO.File]::ReadAllText([IO.Path]::Combine($script:RepoDir, 'TCPK-Hybrid.bat'))
+            $code = (@($bat -split "`r`n" | Where-Object { $_ -notmatch '^::' }) -join "`n")
+            $code | Should -Match '(?m)^if defined PROCESSOR_ARCHITEW6432 set "PSEXE=%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1\.0\\powershell\.exe"$'
+            $code | Should -Match '(?m)^set "PF64=%ProgramFiles%"$'
+            $code | Should -Match '(?m)^if defined ProgramW6432 set "PF64=%ProgramW6432%"$'
+            $code | Should -Match '(?m)^if "%~1"=="7" set "PSEXE=%PF64%\\PowerShell\\7\\pwsh\.exe"$'
+            # The 64-bit choices come after the defaults they override.
+            $code.IndexOf('Sysnative') | Should -BeGreaterThan $code.IndexOf('System32')
+            $code.IndexOf('%PF64%\PowerShell') | Should -BeGreaterThan $code.IndexOf('ProgramW6432%"')
+        }
+
+        It 'the launcher is CRLF throughout' {
+            $b = [IO.File]::ReadAllBytes([IO.Path]::Combine($script:RepoDir, 'TCPK-Hybrid.bat'))
+            $lf = @($b | Where-Object { $_ -eq 10 }).Count
+            $crlf = 0
+            for ($i = 1; $i -lt $b.Length; $i++) { if ($b[$i] -eq 10 -and $b[$i - 1] -eq 13) { $crlf++ } }
+            $crlf | Should -Be $lf
+            $b[-1] | Should -Be 10
+        }
+    }
+
+    AfterAll {
+        if ($script:ParkedForCleanup) {
+            # Only remove it once it has reached a final state; Remove-Job -Force on a job
+            # whose worker was killed can wait for a minute.
+            if (@('Completed', 'Failed', 'Stopped') -contains [string]$script:ParkedForCleanup.State) {
+                Remove-Job -Job $script:ParkedForCleanup -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}

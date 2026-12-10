@@ -1,0 +1,1362 @@
+/*
+ * TCPK Hybrid GUI - views and state.
+ *
+ * The render* functions are pure: data in, DOM nodes out, built only through
+ * TCPKRender.h, so every host value lands in the page as text. start() wires
+ * them to the static page and to the bridge.
+ *
+ * Browser: window.TCPKApp, started at load. Node (tests): module.exports.
+ */
+(function (root, factory) {
+  'use strict';
+  var R = (root && root.TCPKRender) ? root.TCPKRender :
+    (typeof require === 'function' ? require('./render.js') : null);
+  if (!R) { throw new Error('app.js: render.js must load first'); }
+  var api = factory(R);
+  if (typeof module === 'object' && module && module.exports) {
+    module.exports = api;
+  } else {
+    root.TCPKApp = api;
+    if (root.document && root.TCPKBridge) {
+      api.start(root.document, root.TCPKBridge, root);
+    }
+  }
+}(typeof window !== 'undefined' ? window : this, function (R) {
+  'use strict';
+
+  var h = R.h;
+  var str = R.str;
+  var hasOwn = Object.prototype.hasOwnProperty;
+
+  // ---------------------------------------------------------------- constants
+
+  var SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'];
+  var SEV_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
+  var VIEWS = ['target', 'scan', 'triage', 'prove', 'report'];
+  var PROFILES = ['Quick', 'Standard', 'Full'];
+  var PROC_RE = /^[A-Za-z0-9._ -]{1,128}$/;
+  var CTRL_RE = /[\u0000-\u001f\u007f]/;
+  var SCAN_STATES = ['idle', 'starting', 'running', 'pausing', 'paused', 'cancelling', 'cancelled', 'done', 'failed'];
+  var ACTIVE_STATES = ['starting', 'running', 'pausing', 'paused', 'cancelling'];
+  var STATE_LABEL = {
+    idle: 'Idle', starting: 'Starting', running: 'Running', pausing: 'Pausing...',
+    paused: 'Paused', cancelling: 'Cancelling...', cancelled: 'Cancelled',
+    done: 'Done', failed: 'Failed'
+  };
+  var FEED_MAX = 500;
+  var LOG_MAX = 2000;
+  var TABLE_MAX = 2000;
+  var THEME_KEY = 'tcpk-hybrid-theme';
+  var SORT_KEYS = {
+    severity: { field: 'severity', dir: 'desc' },
+    confidence: { field: 'confidence', dir: 'desc' },
+    rule: { field: 'ruleId', dir: 'asc' },
+    title: { field: 'title', dir: 'asc' },
+    file: { field: 'file', dir: 'asc' }
+  };
+  var FORMATS = [
+    { fmt: 'html', label: 'HTML report', file: 'index.html' },
+    { fmt: 'intel', label: 'Intel report', file: 'intel.html' },
+    { fmt: 'markdown', label: 'Markdown', file: 'report.md' },
+    { fmt: 'excel', label: 'Excel', file: 'report.xlsx' },
+    { fmt: 'sarif', label: 'SARIF', file: 'report.sarif' },
+    { fmt: 'json', label: 'Findings JSON', file: 'findings.json' }
+  ];
+  var CONFIRMED_SOURCE = {
+    '(IL)': 'shown by analysis of the compiled IL code',
+    '(dynamic)': 'observed while the target was running',
+    '(exploit)': 'shown by a proof step in an earlier run',
+    '(OSV)': 'the component version matches an OSV advisory',
+    '(NVD)': 'the component version matches an NVD record',
+    '(LLM)': 'judged by an LLM review of the code; check it by hand'
+  };
+
+  // ---------------------------------------------------------------- pure helpers
+
+  function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
+
+  function num(v) { return (typeof v === 'number' && isFinite(v)) ? v : null; }
+
+  function asArray(v) {
+    if (Array.isArray(v)) { return v; }
+    if (v === null || v === undefined || v === '') { return []; }
+    return [v];
+  }
+
+  function toIndex(v) {
+    var n = num(v);
+    return (n !== null && n >= 0 && Math.floor(n) === n) ? n : null;
+  }
+
+  function normSev(s) {
+    var u = str(s).toUpperCase();
+    return hasOwn.call(SEV_RANK, u) ? u : null;
+  }
+
+  // Class names come from a fixed set, never from data.
+  function sevClass(s) {
+    var n = normSev(s);
+    return n ? 'sev sev-' + n.toLowerCase() : 'sev sev-unknown';
+  }
+
+  function sevBadge(s) {
+    return h('span', { className: sevClass(s) }, str(s) || '?');
+  }
+
+  function confRank(c) {
+    var s = str(c);
+    if (/^Confirmed/.test(s)) { return 5; }
+    if (s === 'Inferred') { return 4; }
+    if (/^Uncertain/.test(s)) { return 3; }
+    if (s === 'Unverified') { return 2; }
+    if (/^Likely-FP/.test(s)) { return 1; }
+    if (s === 'Skipped') { return 0; }
+    return -1;
+  }
+
+  function confidenceMeaning(c) {
+    var s = str(c);
+    var m = /^(Confirmed|Likely-FP|Uncertain)\s*(\(.*\))?$/.exec(s);
+    var src = (m && m[2] && hasOwn.call(CONFIRMED_SOURCE, m[2])) ? CONFIRMED_SOURCE[m[2]] : '';
+    if (m && m[1] === 'Confirmed') {
+      return 'Confirmed: the check observed this on the target.' + (src ? ' Source: ' + src + '.' : '');
+    }
+    if (s === 'Inferred') {
+      return 'Inferred: derived from other facts, not observed directly. Check it by hand before you rely on it.';
+    }
+    if (s === 'Unverified') {
+      return 'Unverified: the check could neither confirm nor rule this out.';
+    }
+    if (s === 'Skipped') {
+      return 'Skipped: the check did not run for this item, so nothing was tested.';
+    }
+    if (m && m[1] === 'Likely-FP') {
+      return 'Likely false positive: a later verification stage judged this probably not real.' + (m[2] ? ' Stage: ' + m[2] + '.' : '');
+    }
+    if (m && m[1] === 'Uncertain') {
+      return 'Uncertain: a review stage could not decide either way. Treat it as unverified.';
+    }
+    if (!s) { return 'No grade recorded. Treat it as unverified.'; }
+    return 'Unknown grade. Treat it as unverified.';
+  }
+
+  function fmtDuration(sec) {
+    var n = num(sec);
+    if (n === null || n < 0) { return '-'; }
+    n = Math.floor(n);
+    var hh = Math.floor(n / 3600);
+    var mm = Math.floor((n % 3600) / 60);
+    var ss = n % 60;
+    var two = function (x) { return x < 10 ? '0' + x : String(x); };
+    if (hh > 0) { return hh + ':' + two(mm) + ':' + two(ss); }
+    return mm + ':' + two(ss);
+  }
+
+  function cvssScore(v) {
+    if (isObj(v)) { return num(v.score); }
+    return num(v);
+  }
+
+  function zeroCounts() {
+    return { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 };
+  }
+
+  function countBySeverity(list) {
+    var c = zeroCounts();
+    for (var i = 0; i < list.length; i++) {
+      var s = normSev(list[i] && list[i].severity);
+      if (s) { c[s] += 1; }
+    }
+    return c;
+  }
+
+  // filters: { sev: [], cat: [], conf: [] }; needle lower case; extra = text
+  // from a loaded detail (evidence) when the summary has none.
+  function matchesFilters(f, filters, needle, extra) {
+    if (filters.sev.length && filters.sev.indexOf(normSev(f.severity) || '') < 0) { return false; }
+    if (filters.conf.length && filters.conf.indexOf(str(f.confidence)) < 0) { return false; }
+    if (filters.cat.length) {
+      var cats = asArray(f.category);
+      var hit = false;
+      for (var i = 0; i < cats.length; i++) {
+        if (filters.cat.indexOf(str(cats[i])) >= 0) { hit = true; break; }
+      }
+      if (!hit) { return false; }
+    }
+    if (needle) {
+      var hay = [str(f.title), str(f.ruleId), str(f.file), str(f.evidence), str(extra)].join('\n').toLowerCase();
+      if (hay.indexOf(needle) < 0) { return false; }
+    }
+    return true;
+  }
+
+  function compareBy(key) {
+    var spec = SORT_KEYS[key] || SORT_KEYS.severity;
+    return function (a, b) {
+      if (spec.field === 'severity') {
+        var sa = normSev(a.severity), sb = normSev(b.severity);
+        return (sa ? SEV_RANK[sa] : -1) - (sb ? SEV_RANK[sb] : -1);
+      }
+      if (spec.field === 'confidence') {
+        var d = confRank(a.confidence) - confRank(b.confidence);
+        return d !== 0 ? d : str(a.confidence).localeCompare(str(b.confidence));
+      }
+      return str(a[spec.field]).toLowerCase().localeCompare(str(b[spec.field]).toLowerCase());
+    };
+  }
+
+  // Stable sort; ties keep findings.json order.
+  function sortFindings(list, key, dir) {
+    var cmp = compareBy(key);
+    var sign = dir === 'desc' ? -1 : 1;
+    var copy = list.slice();
+    copy.sort(function (a, b) {
+      var r = cmp(a, b) * sign;
+      if (r !== 0) { return r; }
+      return (toIndex(a.index) || 0) - (toIndex(b.index) || 0);
+    });
+    return copy;
+  }
+
+  function slowText(d) {
+    if (!isObj(d)) { return '-'; }
+    var parts = [];
+    if (str(d.file)) { parts.push(str(d.file)); }
+    if (str(d.check)) { parts.push('in ' + str(d.check)); }
+    var extra = [];
+    if (num(d.seconds) !== null) { extra.push(num(d.seconds) + ' s'); } else if (str(d.seconds)) { extra.push(str(d.seconds) + ' s'); }
+    if (str(d.progress)) { extra.push(str(d.progress)); }
+    var out = parts.join(' ');
+    if (extra.length) { out += (out ? ' ' : '') + '(' + extra.join(', ') + ')'; }
+    return out || '-';
+  }
+
+  function errText(err) {
+    var t = (err && typeof err.message === 'string') ? err.message : str(err);
+    return t.length > 1000 ? t.slice(0, 1000) + '...' : t;
+  }
+
+  // ---------------------------------------------------------------- pure renderers
+
+  function renderFindingRow(f, opts) {
+    opts = opts || {};
+    var idx = toIndex(f.index);
+    var tr = h('tr', {
+      className: opts.selected ? 'frow selected' : 'frow',
+      tabIndex: opts.selected ? 0 : -1,
+      'aria-selected': opts.selected ? 'true' : 'false',
+      'data-index': idx === null ? '' : String(idx)
+    },
+      h('td', { className: 'c-sev' }, sevBadge(f.severity)),
+      h('td', { className: 'c-conf' }, str(f.confidence)),
+      h('td', { className: 'c-rule mono' }, str(f.ruleId)),
+      h('td', { className: 'c-title', title: str(f.title) }, str(f.title)),
+      h('td', { className: 'c-file mono', title: str(f.file) }, str(f.file)));
+    if (typeof opts.onClick === 'function') {
+      tr.addEventListener('click', function () { opts.onClick(idx); });
+    }
+    if (typeof opts.onKeyDown === 'function') {
+      tr.addEventListener('keydown', function (e) { opts.onKeyDown(e, idx); });
+    }
+    return tr;
+  }
+
+  function kv(label, value) {
+    return [h('dt', null, label), h('dd', null, value)];
+  }
+
+  function block(label, value, pre) {
+    var t = str(value);
+    return h('div', { className: 'block' },
+      h('h4', null, label),
+      t ? (pre ? h('pre', { className: 'pre mono' }, t) : h('p', { className: 'para' }, t))
+        : h('p', { className: 'muted' }, 'Not recorded.'));
+  }
+
+  function renderCvss(c) {
+    if (!isObj(c)) { return h('span', { className: 'muted' }, 'Not scored'); }
+    var score = num(c.score);
+    return h('div', { className: 'cvss' },
+      h('div', null, h('strong', null, score !== null ? score.toFixed(1) : (str(c.score) || '-')), ' ', str(c.rating)),
+      str(c.assurance) ? h('div', null, 'Assurance: ' + str(c.assurance)) : null,
+      str(c.vector) ? h('div', null, h('code', { className: 'mono wrap-any' }, str(c.vector))) : null);
+  }
+
+  function renderDetail(d, opts) {
+    opts = opts || {};
+    if (!isObj(d)) { return h('p', { className: 'muted' }, 'No detail.'); }
+    var affected = asArray(d.affected);
+    var cwe = asArray(d.cwe);
+    var cats = asArray(d.category);
+    var proveBtn = null;
+    if (typeof opts.onProve === 'function') {
+      proveBtn = h('button', { type: 'button', className: 'btn' }, 'Manual verification steps');
+      proveBtn.addEventListener('click', function () { opts.onProve(); });
+    }
+    return h('div', { className: 'detail' },
+      h('h3', { className: 'detail-title' }, str(d.title) || '(no title)'),
+      h('dl', { className: 'kv' },
+        kv('Severity', sevBadge(d.severity)),
+        kv('Confidence', str(d.confidence) || '-'),
+        kv('Rule', h('code', { className: 'mono' }, str(d.ruleId))),
+        kv('CWE', cwe.length ? cwe.map(str).join(', ') : '-'),
+        kv('Category', cats.length ? cats.map(str).join(', ') : '-'),
+        kv('CVSS', renderCvss(d.cvss)),
+        kv('File', h('code', { className: 'mono wrap-any' }, str(d.file) || '-')),
+        kv('Module', str(d.module) || '-'),
+        kv('Origin', str(d.origin) || '-'),
+        str(d.subject) ? kv('Subject', str(d.subject)) : null),
+      affected.length ? h('div', { className: 'block' },
+        h('h4', null, 'Affected (' + affected.length + ')'),
+        h('ul', { className: 'affected mono' }, affected.slice(0, 500).map(function (a) { return h('li', null, str(a)); })),
+        affected.length > 500 ? h('p', { className: 'muted' }, (affected.length - 500) + ' more not shown') : null) : null,
+      block('Description', d.description),
+      block('Evidence', d.evidence, true),
+      block('Impact', d.impact),
+      block('Fix', d.fix),
+      block('Attribution basis', d.attributionBasis),
+      proveBtn ? h('div', { className: 'row' }, proveBtn) : null);
+  }
+
+  function renderProve(d, opts) {
+    opts = opts || {};
+    if (!isObj(d)) { return h('p', { className: 'muted' }, 'No finding selected.'); }
+    var hint = str(d.verifyHint);
+    var hintNodes;
+    if (hint) {
+      var pre = h('pre', { className: 'pre mono hint' }, hint);
+      var status = h('span', { className: 'muted', role: 'status' });
+      var copy = h('button', { type: 'button', className: 'btn' }, 'Copy steps');
+      if (typeof opts.onCopy === 'function') {
+        copy.addEventListener('click', function () { opts.onCopy(hint, status, pre); });
+      }
+      hintNodes = [pre, h('div', { className: 'row' }, copy, status)];
+    } else {
+      hintNodes = h('p', { className: 'muted' }, 'No manual verification steps are recorded for this rule.');
+    }
+    return h('div', { className: 'prove' },
+      h('h3', null, str(d.title) || '(no title)'),
+      h('p', null, sevBadge(d.severity), ' ', h('code', { className: 'mono' }, str(d.ruleId)),
+        ' ', h('span', { className: 'mono wrap-any' }, str(d.file))),
+      h('h4', null, 'What the grade means'),
+      h('p', null, h('strong', null, str(d.confidence) || 'No grade'), ' - ', confidenceMeaning(d.confidence)),
+      h('h4', null, 'Attribution basis'),
+      h('p', { className: 'para' }, str(d.attributionBasis) || 'Not recorded.'),
+      h('h4', null, 'Manual verification steps'),
+      hintNodes,
+      h('h4', null, 'Evidence'),
+      str(d.evidence) ? h('pre', { className: 'pre mono' }, str(d.evidence)) : h('p', { className: 'muted' }, 'Not recorded.'));
+  }
+
+  function renderFeedItem(f) {
+    f = isObj(f) ? f : {};
+    return h('li', { className: 'feed-item' },
+      sevBadge(f.severity), ' ',
+      h('span', { className: 'muted' }, str(f.confidence)), ' ',
+      h('code', { className: 'mono' }, str(f.ruleId)), ' ',
+      h('span', { className: 'feed-title' }, str(f.title)));
+  }
+
+  function renderLogLine(line) {
+    return h('div', { className: 'log-line' }, str(line));
+  }
+
+  function renderRecentRun(run, onOpen) {
+    var b = h('button', { type: 'button', className: 'run-link mono' }, str(run));
+    if (typeof onOpen === 'function') {
+      b.addEventListener('click', function () { onOpen(run); });
+    }
+    return h('li', null, b);
+  }
+
+  function renderChip(label, count, pressed, onToggle, kind) {
+    var cls = 'chip' + (kind ? ' ' + kind : '');
+    var b = h('button', { type: 'button', className: cls, 'aria-pressed': pressed ? 'true' : 'false' },
+      str(label), count !== null && count !== undefined ? h('span', { className: 'chip-n' }, String(count)) : null);
+    if (typeof onToggle === 'function') {
+      b.addEventListener('click', function () { onToggle(label); });
+    }
+    return b;
+  }
+
+  function renderCountTiles(counts) {
+    return SEVERITIES.map(function (s) {
+      var n = (counts && num(counts[s]) !== null) ? counts[s] : 0;
+      return h('div', { className: 'tile tile-' + s.toLowerCase() },
+        h('span', { className: 'tile-n' }, String(n)),
+        h('span', { className: 'tile-l' }, s.charAt(0) + s.slice(1).toLowerCase()));
+    });
+  }
+
+  function renderFormatRow(spec, availability, onExport) {
+    var b = h('button', { type: 'button', className: 'btn', 'aria-label': 'Export ' + spec.label }, 'Export');
+    if (typeof onExport === 'function') {
+      b.addEventListener('click', function () { onExport(spec.fmt); });
+    }
+    return h('tr', { 'data-fmt': spec.fmt },
+      h('td', null, spec.label),
+      h('td', { className: 'mono' }, spec.file),
+      h('td', { className: 'wrap-any' }, str(availability)),
+      h('td', null, b));
+  }
+
+  // ---------------------------------------------------------------- app wiring
+
+  function start(doc, bridge, win) {
+    win = win || {};
+
+    function byId(id) {
+      var e = doc.getElementById(id);
+      if (!e) { throw new Error('index.html has no element #' + id); }
+      return e;
+    }
+
+    function now() { return Date.now(); }
+
+    function freshScan() {
+      return {
+        state: 'idle', run: null, outDir: null, target: null,
+        done: 0, total: 0, percent: 0, phase: 'checks', currentCheck: '',
+        elapsed: null, elapsedAt: 0, eta: null,
+        counts: zeroCounts(), feedShown: 0, feedHidden: 0, logLines: 0, logDropped: 0,
+        pauseAsk: null, finished: null
+      };
+    }
+
+    var S = {
+      view: 'target',
+      scan: freshScan(),
+      runs: [],
+      tri: {
+        run: null, outDir: null, complete: false, findings: [], reports: null,
+        sortKey: 'severity', sortDir: 'desc', sev: [], cat: [], conf: [], search: '',
+        selected: null, displayed: [], details: Object.create(null), pending: Object.create(null), detailError: ''
+      },
+      reportStatus: Object.create(null),
+      ticker: null
+    };
+
+    // ------------------------------------------------------------ theme
+
+    function applyTheme(t) {
+      doc.documentElement.setAttribute('data-theme', t);
+      var b = byId('theme-toggle');
+      R.setText(b, t === 'dark' ? 'Light theme' : 'Dark theme');
+      b.setAttribute('aria-label', t === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme');
+    }
+
+    function loadTheme() {
+      try {
+        var v = win.localStorage ? win.localStorage.getItem(THEME_KEY) : null;
+        if (v === 'light' || v === 'dark') { return v; }
+      } catch (e) { /* storage blocked: keep the default */ }
+      return 'dark';
+    }
+
+    function saveTheme(t) {
+      try { if (win.localStorage) { win.localStorage.setItem(THEME_KEY, t); } } catch (e) { /* not fatal */ }
+    }
+
+    // ------------------------------------------------------------ views
+
+    function showView(name, keepFocus) {
+      if (VIEWS.indexOf(name) < 0) { return; }
+      S.view = name;
+      for (var i = 0; i < VIEWS.length; i++) {
+        var v = VIEWS[i];
+        var on = v === name;
+        byId('view-' + v).hidden = !on;
+        var b = byId('nav-' + v);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+        b.tabIndex = on ? 0 : -1;
+        if (on) { b.classList.add('active'); } else { b.classList.remove('active'); }
+      }
+      if (name === 'prove') { renderProveView(); }
+      if (name === 'report') { renderReportView(); }
+      if (!keepFocus) { byId('h-' + name).focus(); }
+    }
+
+    function focusNav(j) {
+      for (var k = 0; k < VIEWS.length; k++) {
+        byId('nav-' + VIEWS[k]).tabIndex = k === j ? 0 : -1;
+      }
+      byId('nav-' + VIEWS[j]).focus();
+    }
+
+    function wireNav() {
+      VIEWS.forEach(function (v, i) {
+        var b = byId('nav-' + v);
+        b.addEventListener('click', function () { showView(v); });
+        b.addEventListener('keydown', function (e) {
+          var k = e.key;
+          if (k === 'ArrowDown' || k === 'ArrowUp') {
+            e.preventDefault();
+            focusNav((i + (k === 'ArrowDown' ? 1 : VIEWS.length - 1)) % VIEWS.length);
+          } else if (k === 'Home') {
+            e.preventDefault(); focusNav(0);
+          } else if (k === 'End') {
+            e.preventDefault(); focusNav(VIEWS.length - 1);
+          } else if (k === 'Enter' || k === ' ' || k === 'Spacebar') {
+            e.preventDefault(); showView(v);
+          }
+        });
+      });
+    }
+
+    function digitOf(e) {
+      if (typeof e.key === 'string' && /^[1-5]$/.test(e.key)) { return parseInt(e.key, 10); }
+      var m = /^(?:Digit|Numpad)([1-5])$/.exec(str(e.code));
+      return m ? parseInt(m[1], 10) : 0;
+    }
+
+    function isTyping(t) {
+      if (!t || typeof t.tagName !== 'string') { return false; }
+      var tag = t.tagName.toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable === true;
+    }
+
+    function onGlobalKey(e) {
+      if (byId('cancel-dialog').open) { return; }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        var n = digitOf(e);
+        if (n >= 1 && n <= 5) {
+          e.preventDefault();
+          showView(VIEWS[n - 1]);
+          return;
+        }
+      }
+      if (e.key === '/' && !e.ctrlKey && !e.altKey && !e.metaKey && S.view === 'triage' && !isTyping(e.target)) {
+        e.preventDefault();
+        byId('search').focus();
+      }
+    }
+
+    // Disabling the focused button would drop keyboard focus to the page body. Move it to
+    // the heading of the open view first, so Tab continues from there.
+    function setDisabled(el, off) {
+      off = !!off;
+      if (off && !el.disabled && doc.activeElement === el) {
+        var head = doc.getElementById('h-' + S.view);
+        if (head && typeof head.focus === 'function') { head.focus(); }
+      }
+      el.disabled = off;
+    }
+
+    // ------------------------------------------------------------ header
+
+    function updateHeader() {
+      var sc = S.scan;
+      var t = STATE_LABEL[sc.state] || 'Idle';
+      if (sc.state === 'running' || sc.state === 'pausing') { t += ' ' + Math.round(sc.percent) + '%'; }
+      R.setText(byId('header-status'), 'Scan: ' + t);
+    }
+
+    // ------------------------------------------------------------ target
+
+    function setTargetError(msg) {
+      var e = byId('target-error');
+      R.setText(e, msg || '');
+      e.hidden = !msg;
+    }
+
+    function pick(kind) {
+      setTargetError('');
+      bridge.request('pickTarget', { kind: kind }).then(function (d) {
+        if (d && typeof d.path === 'string' && d.path) { byId('target-path').value = d.path; }
+        byId('target-path').focus();
+      }, function (err) { setTargetError(errText(err)); });
+    }
+
+    function startScan() {
+      setTargetError('');
+      var target = str(byId('target-path').value).trim();
+      if (!target) {
+        setTargetError('Enter the path of a folder or file, or use Browse.');
+        byId('target-path').focus();
+        return;
+      }
+      if (CTRL_RE.test(target)) { setTargetError('The path contains control characters.'); return; }
+      if (target.length > 4096) { setTargetError('The path is longer than 4096 characters.'); return; }
+      var proc = str(byId('process-name').value).trim();
+      if (proc && !PROC_RE.test(proc)) {
+        setTargetError('Process name: letters, digits, dot, underscore, space and hyphen only, at most 128.');
+        byId('process-name').focus();
+        return;
+      }
+      var profile = str(byId('profile').value);
+      if (PROFILES.indexOf(profile) < 0) { profile = 'Standard'; }
+      var args = { target: target, profile: profile, onlineCve: !!byId('online-cve').checked };
+      if (proc) { args.processName = proc; }
+      setDisabled(byId('btn-start'), true);
+      bridge.request('startScan', args).then(function (d) {
+        var run = (d && typeof d.run === 'string') ? d.run : null;
+        if (!run || run !== S.scan.run) {
+          resetScan(run, d ? d.outDir : null, target);
+        }
+        if (d && num(d.total) !== null && d.total > 0) { S.scan.total = d.total; }
+        if (S.scan.state === 'idle') { S.scan.state = 'starting'; }
+        renderScanAll();
+        showView('scan');
+      }, function (err) {
+        setTargetError(errText(err));
+      }).then(updateButtons, updateButtons);
+    }
+
+    function renderRecent() {
+      var list = byId('recent-runs');
+      R.clear(list);
+      for (var i = 0; i < S.runs.length; i++) {
+        list.appendChild(renderRecentRun(S.runs[i], function (run) {
+          loadRun(run, true, setTargetError);
+        }));
+      }
+      byId('recent-empty').hidden = S.runs.length > 0;
+    }
+
+    // ------------------------------------------------------------ scan
+
+    function isActive() { return ACTIVE_STATES.indexOf(S.scan.state) >= 0; }
+
+    function resetScan(run, outDir, target) {
+      S.scan = freshScan();
+      S.scan.run = typeof run === 'string' ? run : null;
+      S.scan.outDir = typeof outDir === 'string' ? outDir : null;
+      S.scan.target = typeof target === 'string' ? target : null;
+      R.clear(byId('scan-feed'));
+      R.clear(byId('scan-log'));
+      byId('feed-empty').hidden = false;
+      byId('feed-more').hidden = true;
+      byId('log-more').hidden = true;
+      R.setText(byId('log-count'), '0');
+      R.setText(byId('scan-slow'), '-');
+      setScanError('');
+      byId('scan-done').hidden = true;
+      byId('btn-open-triage').hidden = true;
+      renderScanAll();
+    }
+
+    function setScanError(msg) {
+      var e = byId('scan-error');
+      R.setText(e, msg || '');
+      e.hidden = !msg;
+    }
+
+    function renderTiles() {
+      for (var i = 0; i < SEVERITIES.length; i++) {
+        var s = SEVERITIES[i];
+        R.setText(byId('count-' + s.toLowerCase()), String(S.scan.counts[s]));
+      }
+    }
+
+    function shownElapsed() {
+      var sc = S.scan;
+      if (sc.elapsed === null) { return null; }
+      if (sc.state === 'running' || sc.state === 'starting' || sc.state === 'pausing' || sc.state === 'cancelling') {
+        return sc.elapsed + Math.max(0, Math.floor((now() - sc.elapsedAt) / 1000));
+      }
+      return sc.elapsed;
+    }
+
+    function renderProgress() {
+      var sc = S.scan;
+      byId('scan-progress').value = sc.percent;
+      R.setText(byId('scan-count'), sc.done + ' / ' + (sc.total || '?') + ' checks');
+      R.setText(byId('scan-percent'), Math.round(sc.percent) + '%' + (sc.phase === 'post' ? ' (reports)' : ''));
+      R.setText(byId('scan-elapsed'), fmtDuration(shownElapsed()));
+      R.setText(byId('scan-eta'), sc.eta === null ? '-' : fmtDuration(sc.eta));
+      R.setText(byId('scan-current'), sc.currentCheck || '-');
+      updateHeader();
+    }
+
+    function updateScanStatus() {
+      var sc = S.scan;
+      byId('scan-empty').hidden = !(sc.state === 'idle' && !sc.run);
+      byId('scan-panel').hidden = sc.state === 'idle' && !sc.run;
+      R.setText(byId('scan-state'), STATE_LABEL[sc.state] || sc.state);
+      R.setText(byId('scan-target'), sc.target || '-');
+      R.setText(byId('scan-run'), sc.run || '-');
+      updateHeader();
+    }
+
+    function renderScanAll() {
+      renderTiles();
+      renderProgress();
+      updateScanStatus();
+      updateButtons();
+    }
+
+    function updateButtons() {
+      var ok = bridge.available;
+      var st = S.scan.state;
+      setDisabled(byId('btn-start'), !ok || isActive());
+      setDisabled(byId('btn-browse-folder'), !ok);
+      setDisabled(byId('btn-browse-file'), !ok);
+      var pause = byId('btn-pause');
+      var label = 'Pause';
+      var enabled = false;
+      var hint = '';
+      if (S.scan.pauseAsk === true || st === 'pausing') {
+        label = 'Pausing...';
+      } else if (S.scan.pauseAsk === false) {
+        label = 'Resuming...';
+      } else if (st === 'paused') {
+        label = 'Resume'; enabled = true;
+      } else if (st === 'running' && S.scan.phase === 'post') {
+        // The audit holds only at a check boundary; after the last check it cannot pause.
+        hint = 'The checks are done; the audit cannot pause while it writes the reports.';
+      } else if (st === 'running') {
+        enabled = true;
+      }
+      R.setText(pause, label);
+      pause.title = hint;
+      setDisabled(pause, !ok || !enabled);
+      setDisabled(byId('btn-cancel'), !ok || ['starting', 'running', 'pausing', 'paused'].indexOf(st) < 0);
+    }
+
+    function updateTicker() {
+      var want = ['starting', 'running', 'pausing', 'cancelling'].indexOf(S.scan.state) >= 0;
+      if (want && S.ticker === null && typeof win.setInterval === 'function') {
+        S.ticker = win.setInterval(function () {
+          try { R.setText(byId('scan-elapsed'), fmtDuration(shownElapsed())); } catch (e) { /* page gone */ }
+        }, 1000);
+      } else if (!want && S.ticker !== null) {
+        win.clearInterval(S.ticker);
+        S.ticker = null;
+      }
+    }
+
+    function togglePause() {
+      var st = S.scan.state;
+      var want;
+      if (S.scan.pauseAsk !== null) { return; }
+      if (st === 'running' && S.scan.phase !== 'post') { want = true; } else if (st === 'paused') { want = false; } else { return; }
+      S.scan.pauseAsk = want;
+      setScanError('');
+      updateButtons();
+      bridge.request('pauseScan', { paused: want }).then(null, function (err) {
+        S.scan.pauseAsk = null;
+        setScanError(errText(err));
+        updateButtons();
+      });
+    }
+
+    function openCancelDialog() {
+      var dlg = byId('cancel-dialog');
+      if (typeof dlg.showModal === 'function') { dlg.showModal(); } else { dlg.setAttribute('open', ''); }
+      byId('cancel-no').focus();
+    }
+
+    function closeCancelDialog() {
+      var dlg = byId('cancel-dialog');
+      if (typeof dlg.close === 'function') { dlg.close(); } else { dlg.removeAttribute('open'); }
+    }
+
+    function confirmCancel() {
+      closeCancelDialog();
+      setScanError('');
+      bridge.request('cancelScan').then(function () {
+        if (isActive()) { S.scan.state = 'cancelling'; }
+        updateScanStatus(); updateButtons();
+      }, function (err) {
+        setScanError(errText(err));
+      });
+      byId('btn-cancel').focus();
+    }
+
+    function addFeed(d) {
+      var sc = S.scan;
+      var feed = byId('scan-feed');
+      feed.insertBefore(renderFeedItem(d), feed.firstChild);
+      sc.feedShown += 1;
+      while (sc.feedShown > FEED_MAX && feed.lastChild) {
+        feed.removeChild(feed.lastChild);
+        sc.feedShown -= 1;
+        sc.feedHidden += 1;
+      }
+      byId('feed-empty').hidden = true;
+      var more = byId('feed-more');
+      more.hidden = sc.feedHidden === 0;
+      R.setText(more, sc.feedHidden + ' earlier findings not shown');
+    }
+
+    function addLog(line) {
+      var sc = S.scan;
+      var box = byId('scan-log');
+      var stick = (box.scrollHeight - box.scrollTop - box.clientHeight) < 40;
+      box.appendChild(renderLogLine(line));
+      sc.logLines += 1;
+      while (sc.logLines > LOG_MAX && box.firstChild) {
+        box.removeChild(box.firstChild);
+        sc.logLines -= 1;
+        sc.logDropped += 1;
+      }
+      R.setText(byId('log-count'), String(sc.logLines + sc.logDropped));
+      var more = byId('log-more');
+      more.hidden = sc.logDropped === 0;
+      R.setText(more, sc.logDropped + ' earlier lines not shown, see run.log in the output folder');
+      if (stick) { box.scrollTop = box.scrollHeight; }
+    }
+
+    function onState(d) {
+      var st = str(d.state);
+      if (SCAN_STATES.indexOf(st) < 0) { return; }
+      var run = (typeof d.run === 'string' && d.run) ? d.run : null;
+      if ((st === 'starting' || st === 'running') && run && run !== S.scan.run) {
+        resetScan(run, d.outDir, d.target);
+      }
+      // Freeze the locally ticked elapsed time at the moment the state changes.
+      var shown = shownElapsed();
+      S.scan.state = st;
+      if (shown !== null) { S.scan.elapsed = shown; S.scan.elapsedAt = now(); }
+      if (run) { S.scan.run = run; }
+      if (typeof d.outDir === 'string' && d.outDir) { S.scan.outDir = d.outDir; }
+      if (typeof d.target === 'string' && d.target) { S.scan.target = d.target; }
+      if (st === 'paused' || st === 'running' || ACTIVE_STATES.indexOf(st) < 0) { S.scan.pauseAsk = null; }
+      updateScanStatus();
+      updateButtons();
+      updateTicker();
+    }
+
+    function onProgress(d) {
+      var sc = S.scan;
+      var pct = num(d.percent);
+      if (pct !== null) {
+        pct = Math.max(0, Math.min(100, pct));
+        if (pct > sc.percent) { sc.percent = pct; }
+      }
+      if (num(d.done) !== null && d.done >= 0) { sc.done = d.done; }
+      if (num(d.total) !== null && d.total > 0) { sc.total = d.total; }
+      if (d.phase === 'checks' || d.phase === 'post') { sc.phase = d.phase; }
+      if (typeof d.currentCheck === 'string' && d.currentCheck) { sc.currentCheck = d.currentCheck; }
+      if (num(d.elapsedSec) !== null) { sc.elapsed = d.elapsedSec; sc.elapsedAt = now(); }
+      sc.eta = num(d.etaSec);
+      renderProgress();
+      updateButtons();
+    }
+
+    function onFinding(d) {
+      var s = normSev(d.severity);
+      if (s) { S.scan.counts[s] += 1; }
+      renderTiles();
+      addFeed(d);
+    }
+
+    function onDone(d) {
+      var sc = S.scan;
+      var st = (d.state === 'done' || d.state === 'failed' || d.state === 'cancelled') ? d.state : 'done';
+      var shown = shownElapsed();
+      sc.state = st;
+      if (shown !== null) { sc.elapsed = shown; sc.elapsedAt = now(); }
+      sc.pauseAsk = null;
+      if (typeof d.run === 'string' && d.run) { sc.run = d.run; }
+      if (typeof d.outDir === 'string' && d.outDir) { sc.outDir = d.outDir; }
+      if (isObj(d.counts)) {
+        for (var i = 0; i < SEVERITIES.length; i++) {
+          var n = num(d.counts[SEVERITIES[i]]);
+          if (n !== null && n >= 0) { sc.counts[SEVERITIES[i]] = n; }
+        }
+      }
+      if (st === 'done') { sc.percent = 100; sc.phase = 'post'; }
+      sc.eta = null;
+      var total = num(d.findingsCount);
+      var text;
+      if (st === 'done') {
+        text = 'Scan finished' + (total !== null ? ': ' + total + ' findings.' : '.');
+      } else if (st === 'failed') {
+        text = 'Scan failed.';
+      } else {
+        text = 'Scan cancelled.';
+      }
+      R.setText(byId('scan-done-text'), text);
+      byId('scan-done').hidden = false;
+      setScanError(str(d.error) ? 'Error: ' + str(d.error) : '');
+      renderScanAll();
+      updateTicker();
+      var doneRun = sc.run;
+      if (doneRun) {
+        // Offer Triage only when it now holds the run that just ended; if loading it failed,
+        // Triage still shows an older run and the button would open the wrong one.
+        loadRun(doneRun, false, setScanError).then(function () {
+          byId('btn-open-triage').hidden = S.tri.run !== doneRun;
+        });
+      }
+    }
+
+    // ------------------------------------------------------------ findings / triage
+
+    function loadRun(run, switchToTriage, onError) {
+      var args = {};
+      if (typeof run === 'string' && run) { args.run = run; }
+      return bridge.request('getFindings', args).then(function (d) {
+        applyFindings(d);
+        if (switchToTriage) { showView('triage'); }
+      }, function (err) {
+        if (typeof onError === 'function') { onError(errText(err)); }
+      });
+    }
+
+    function applyFindings(d) {
+      var t = S.tri;
+      var run = (typeof d.run === 'string' && d.run) ? d.run : null;
+      if (run !== t.run) {
+        t.details = Object.create(null);
+        t.pending = Object.create(null);
+        t.selected = null;
+        t.detailError = '';
+        t.sev = []; t.cat = []; t.conf = [];
+        t.search = '';
+        byId('search').value = '';
+        S.reportStatus = Object.create(null);
+      }
+      t.run = run;
+      t.outDir = (typeof d.outDir === 'string') ? d.outDir : null;
+      t.complete = d.complete === true;
+      t.findings = Array.isArray(d.findings) ? d.findings.filter(isObj) : [];
+      t.reports = isObj(d.reports) ? d.reports : null;
+      if (Array.isArray(d.recentRuns)) {
+        S.runs = d.recentRuns.filter(function (r) { return typeof r === 'string' && r; }).slice(0, 20);
+      }
+      // Drop chips whose value is gone from the data.
+      var present = collectFacets(t.findings);
+      t.cat = t.cat.filter(function (c) { return present.cat.indexOf(c) >= 0; });
+      t.conf = t.conf.filter(function (c) { return present.conf.indexOf(c) >= 0; });
+      if (t.selected !== null && !findByIndex(t.selected)) { t.selected = null; }
+      R.setText(byId('triage-run'), t.run || '-');
+      renderRecent();
+      renderChips();
+      renderTable();
+      renderDetailPane();
+      renderProveView();
+      renderReportView();
+    }
+
+    function findByIndex(idx) {
+      var list = S.tri.findings;
+      for (var i = 0; i < list.length; i++) {
+        if (toIndex(list[i].index) === idx) { return list[i]; }
+      }
+      return null;
+    }
+
+    function collectFacets(list) {
+      var cat = [], conf = [];
+      for (var i = 0; i < list.length; i++) {
+        var cs = asArray(list[i].category);
+        for (var j = 0; j < cs.length; j++) {
+          var c = str(cs[j]);
+          if (c && cat.indexOf(c) < 0) { cat.push(c); }
+        }
+        var g = str(list[i].confidence);
+        if (g && conf.indexOf(g) < 0) { conf.push(g); }
+      }
+      cat.sort(function (a, b) { return a.toLowerCase().localeCompare(b.toLowerCase()); });
+      conf.sort(function (a, b) { return confRank(b) - confRank(a) || a.localeCompare(b); });
+      return { cat: cat, conf: conf };
+    }
+
+    function toggleIn(list, value) {
+      var i = list.indexOf(value);
+      if (i >= 0) { list.splice(i, 1); } else { list.push(value); }
+    }
+
+    // A filter toggle changes the chip in place. Counts and the chip set come from all
+    // findings of the run and do not change, and keeping the node keeps keyboard focus on it.
+    function toggleChip(list, value, btn) {
+      toggleIn(list, value);
+      btn.setAttribute('aria-pressed', list.indexOf(value) >= 0 ? 'true' : 'false');
+      renderTable();
+    }
+
+    function renderChips() {
+      var t = S.tri;
+      var counts = countBySeverity(t.findings);
+      var facets = collectFacets(t.findings);
+      var sevBox = byId('chips-sev');
+      R.clear(sevBox);
+      SEVERITIES.forEach(function (s) {
+        var b = renderChip(s, counts[s], t.sev.indexOf(s) >= 0, function () {
+          toggleChip(t.sev, s, b);
+        }, 'chip-' + s.toLowerCase());
+        sevBox.appendChild(b);
+      });
+      var catBox = byId('chips-cat');
+      R.clear(catBox);
+      facets.cat.forEach(function (c) {
+        var b = renderChip(c, null, t.cat.indexOf(c) >= 0, function () {
+          toggleChip(t.cat, c, b);
+        });
+        catBox.appendChild(b);
+      });
+      if (!facets.cat.length) { catBox.appendChild(h('span', { className: 'muted' }, 'none')); }
+      var confBox = byId('chips-conf');
+      R.clear(confBox);
+      facets.conf.forEach(function (c) {
+        var b = renderChip(c, null, t.conf.indexOf(c) >= 0, function () {
+          toggleChip(t.conf, c, b);
+        });
+        confBox.appendChild(b);
+      });
+      if (!facets.conf.length) { confBox.appendChild(h('span', { className: 'muted' }, 'none')); }
+    }
+
+    function detailEvidence(f) {
+      var idx = toIndex(f.index);
+      var d = idx === null ? null : S.tri.details[idx];
+      return d ? str(d.evidence) : '';
+    }
+
+    function renderTable() {
+      var t = S.tri;
+      var needle = t.search.trim().toLowerCase();
+      var rows = [];
+      for (var i = 0; i < t.findings.length; i++) {
+        var f = t.findings[i];
+        if (matchesFilters(f, t, needle, needle ? detailEvidence(f) : '')) { rows.push(f); }
+      }
+      rows = sortFindings(rows, t.sortKey, t.sortDir);
+      var limit = Math.min(rows.length, TABLE_MAX);
+      t.displayed = [];
+      var body = byId('findings-body');
+      R.clear(body);
+      var selectedShown = false;
+      for (var r = 0; r < limit; r++) {
+        var idx = toIndex(rows[r].index);
+        if (idx === null) { continue; }
+        t.displayed.push(idx);
+        var sel = idx === t.selected;
+        if (sel) { selectedShown = true; }
+        body.appendChild(renderFindingRow(rows[r], { selected: sel, onClick: onRowClick, onKeyDown: onRowKey }));
+      }
+      if (!selectedShown && body.firstChild) { body.firstChild.tabIndex = 0; }
+      var more = byId('table-more');
+      more.hidden = rows.length <= TABLE_MAX;
+      R.setText(more, 'Showing the first ' + TABLE_MAX + ' of ' + rows.length + ' matching findings. Narrow the filters to see the rest.');
+      var status = byId('triage-status');
+      var msg = '';
+      if (!t.run) {
+        msg = 'No run loaded. Start a scan, or open a recent run from Target.';
+      } else if (!t.findings.length) {
+        msg = t.complete ? 'This run has no findings.' : 'No findings yet: this run has not written findings.json.';
+      } else if (!rows.length) {
+        msg = 'Nothing matches the filters.';
+      }
+      R.setText(status, msg);
+      status.hidden = !msg;
+      byId('triage-main').hidden = !t.run || !t.findings.length;
+      R.setText(byId('triage-count'), t.findings.length ? rows.length + ' of ' + t.findings.length + ' shown' : '');
+      Object.keys(SORT_KEYS).forEach(function (k) {
+        var th = byId('th-' + k);
+        th.setAttribute('aria-sort', k === t.sortKey ? (t.sortDir === 'desc' ? 'descending' : 'ascending') : 'none');
+      });
+    }
+
+    function rowFor(idx) {
+      var rows = byId('findings-body').children;
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getAttribute('data-index') === String(idx)) { return rows[i]; }
+      }
+      return null;
+    }
+
+    function markSelected(idx, focus) {
+      S.tri.selected = idx;
+      var rows = byId('findings-body').children;
+      for (var i = 0; i < rows.length; i++) {
+        var on = rows[i].getAttribute('data-index') === String(idx);
+        rows[i].setAttribute('aria-selected', on ? 'true' : 'false');
+        rows[i].tabIndex = on ? 0 : -1;
+        rows[i].className = on ? 'frow selected' : 'frow';
+      }
+      var row = rowFor(idx);
+      if (row && focus) {
+        row.focus();
+        if (typeof row.scrollIntoView === 'function') { row.scrollIntoView({ block: 'nearest' }); }
+      }
+    }
+
+    function onRowClick(idx) {
+      if (idx === null) { return; }
+      markSelected(idx, true);
+      openDetail(idx);
+    }
+
+    function onRowKey(e, idx) {
+      var list = S.tri.displayed;
+      var pos = list.indexOf(idx);
+      var k = e.key;
+      var next = -1;
+      if (k === 'ArrowDown') { next = Math.min(list.length - 1, pos + 1); }
+      else if (k === 'ArrowUp') { next = Math.max(0, pos - 1); }
+      else if (k === 'Home') { next = 0; }
+      else if (k === 'End') { next = list.length - 1; }
+      else if (k === 'Enter') {
+        e.preventDefault();
+        markSelected(idx, true);
+        openDetail(idx);
+        return;
+      } else {
+        return;
+      }
+      e.preventDefault();
+      if (next >= 0 && next < list.length) {
+        var moved = list[next] !== idx;
+        markSelected(list[next], true);
+        // The detail pane and Prove follow the selection.
+        if (moved) { openDetail(list[next]); }
+      }
+    }
+
+    // Shows the detail of finding idx, asking the host once per finding. A reply is drawn
+    // only while its finding is still the selected one of the same run.
+    function openDetail(idx) {
+      var t = S.tri;
+      t.selected = idx;
+      t.detailError = '';
+      if (!t.details[idx] && !t.pending[idx]) {
+        var run = t.run;
+        var pend = t.pending;
+        pend[idx] = true;
+        var args = { index: idx };
+        if (run) { args.run = run; }
+        bridge.request('getFinding', args).then(function (d) {
+          if (t.run !== run) { return; }
+          if (!d || !isObj(d.finding)) { throw new Error('The host returned no finding.'); }
+          t.details[idx] = d.finding;
+        }).then(function () {
+          delete pend[idx];
+          if (t.run === run && t.selected === idx) { renderDetailPane(); renderProveView(); }
+        }, function (err) {
+          delete pend[idx];
+          if (t.run === run && t.selected === idx) { t.detailError = errText(err); renderDetailPane(); renderProveView(); }
+        });
+      }
+      renderDetailPane();
+      renderProveView();
+    }
+
+    function renderDetailPane() {
+      var t = S.tri;
+      var empty = byId('detail-empty');
+      var body = byId('detail-body');
+      if (t.selected === null) {
+        R.setText(empty, 'Select a finding to see its details. Up and Down move, Enter opens.');
+        empty.hidden = false;
+        body.hidden = true;
+        R.clear(body);
+        return;
+      }
+      var d = t.details[t.selected];
+      if (!d) {
+        R.setText(empty, t.detailError ? 'Could not load the finding: ' + t.detailError : 'Loading...');
+        empty.hidden = false;
+        body.hidden = true;
+        R.clear(body);
+        return;
+      }
+      empty.hidden = true;
+      R.replace(body, renderDetail(d, { onProve: function () { showView('prove'); } }));
+      body.hidden = false;
+    }
+
+    // ------------------------------------------------------------ prove
+
+    function copyText(text, statusEl, preEl) {
+      var clip = win.navigator ? win.navigator.clipboard : null;
+      var fallback = function (why) {
+        var sel = (typeof win.getSelection === 'function') ? win.getSelection() : null;
+        if (sel && preEl && typeof sel.selectAllChildren === 'function') {
+          sel.selectAllChildren(preEl);
+          R.setText(statusEl, why + ' The steps are selected: press Ctrl+C.');
+        } else {
+          R.setText(statusEl, why);
+        }
+      };
+      if (!clip || typeof clip.writeText !== 'function') { fallback('Clipboard is not available.'); return; }
+      clip.writeText(text).then(function () {
+        R.setText(statusEl, 'Copied.');
+      }, function (err) {
+        fallback('Copy failed: ' + errText(err) + '.');
+      });
+    }
+
+    function renderProveView() {
+      var t = S.tri;
+      var d = t.selected === null ? null : t.details[t.selected];
+      var empty = byId('prove-empty');
+      var body = byId('prove-body');
+      if (!d) {
+        R.setText(empty, t.selected === null ? 'Select a finding in Triage first.' :
+          (t.detailError ? 'Could not load the finding: ' + t.detailError : 'The selected finding is still loading.'));
+        empty.hidden = false;
+        body.hidden = true;
+        R.clear(body);
+        return;
+      }
+      empty.hidden = true;
+      R.replace(body, renderProve(d, { onCopy: copyText }));
+      body.hidden = false;
+    }
+
+    // ------------------------------------------------------------ report
+
+    function availability(fmt) {
+      if (S.reportStatus[fmt]) { return S.reportStatus[fmt]; }
+      var r = S.tri.reports;
+      if (r && typeof r[fmt] === 'boolean') { return r[fmt] ? 'Generated' : 'Not generated'; }
+      if (fmt === 'json') { return S.tri.complete ? 'Generated' : 'Not written yet'; }
+      return S.tri.complete ? 'Checked when you export' : 'Run not complete';
+    }
+
+    function setReportStatus(msg) {
+      var e = byId('report-status');
+      R.setText(e, msg || '');
+      e.hidden = !msg;
+    }
+
+    function exportFormat(fmt) {
+      var args = { format: fmt };
+      if (S.tri.run) { args.run = S.tri.run; }
+      var run = S.tri.run;
+      S.reportStatus[fmt] = 'Waiting for the save dialog...';
+      updateFormatStatus(fmt);
+      bridge.request('exportReport', args).then(function (d) {
+        if (S.tri.run !== run) { return; }
+        S.reportStatus[fmt] = (d && typeof d.saved === 'string' && d.saved) ? 'Saved to ' + d.saved : 'Export cancelled.';
+        updateFormatStatus(fmt);
+      }, function (err) {
+        if (S.tri.run !== run) { return; }
+        S.reportStatus[fmt] = errText(err);
+        updateFormatStatus(fmt);
+      });
+    }
+
+    // Only the availability cell changes, so the Export button keeps its node and focus.
+    function updateFormatStatus(fmt) {
+      var rows = byId('report-formats').children;
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getAttribute('data-fmt') === fmt) {
+          R.setText(rows[i].children[2], availability(fmt));
+          return;
+        }
+      }
+      renderReportView();
+    }
+
+    function openFolder() {
+      setReportStatus('');
+      var args = {};
+      if (S.tri.run) { args.run = S.tri.run; }
+      bridge.request('openOutputFolder', args).then(null, function (err) {
+        setReportStatus(errText(err));
+      });
+    }
+
+    function renderReportView() {
+      var t = S.tri;
+      byId('report-empty').hidden = !!t.run;
+      byId('report-body').hidden = !t.run;
+      if (!t.run) { return; }
+      R.setText(byId('report-run'), t.run);
+      R.setText(byId('report-outdir'), t.outDir || '-');
+      R.replace(byId('report-counts'), renderCountTiles(countBySeverity(t.findings)));
+      var body = byId('report-formats');
+      R.clear(body);
+      FORMATS.forEach(function (spec) {
+        body.appendChild(renderFormatRow(spec, availability(spec.fmt), exportFormat));
+      });
+    }
+
+    // ------------------------------------------------------------ wiring
+
+    applyTheme(loadTheme());
+    byId('theme-toggle').addEventListener('click', function () {
+      var next = doc.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      applyTheme(next);
+      saveTheme(next);
+    });
+
+    wireNav();
+    doc.addEventListener('keydown', onGlobalKey);
+
+    byId('btn-browse-folder').addEventListener('click', function () { pick('folder'); });
+    byId('btn-browse-file').addEventListener('click', function () { pick('file'); });
+    byId('btn-start').addEventListener('click', startScan);
+    byId('target-path').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); startScan(); }
+    });
+
+    byId('btn-pause').addEventListener('click', togglePause);
+    byId('btn-cancel').addEventListener('click', openCancelDialog);
+    byId('cancel-no').addEventListener('click', function () { closeCancelDialog(); byId('btn-cancel').focus(); });
+    byId('cancel-yes').addEventListener('click', confirmCancel);
+    byId('btn-open-triage').addEventListener('click', function () { showView('triage'); });
+
+    var search = byId('search');
+    search.addEventListener('input', function () { S.tri.search = str(search.value); renderTable(); });
+    search.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        search.value = '';
+        S.tri.search = '';
+        renderTable();
+      }
+    });
+    Object.keys(SORT_KEYS).forEach(function (k) {
+      byId('sort-' + k).addEventListener('click', function () {
+        var t = S.tri;
+        if (t.sortKey === k) { t.sortDir = t.sortDir === 'asc' ? 'desc' : 'asc'; } else { t.sortKey = k; t.sortDir = SORT_KEYS[k].dir; }
+        renderTable();
+      });
+    });
+
+    byId('btn-open-folder').addEventListener('click', openFolder);
+
+    bridge.on('state', onState);
+    bridge.on('progress', onProgress);
+    bridge.on('finding', onFinding);
+    bridge.on('log', function (d) { addLog(d.line); });
+    bridge.on('slow', function (d) { R.setText(byId('scan-slow'), slowText(d)); });
+    bridge.on('done', onDone);
+
+    renderScanAll();
+    renderRecent();
+    renderChips();
+    renderTable();
+    renderDetailPane();
+    renderProveView();
+    renderReportView();
+    showView('target', true);
+
+    if (bridge.available) {
+      loadRun(null, false, setTargetError);
+    }
+
+    return {
+      state: S,
+      showView: showView
+    };
+  }
+
+  return {
+    start: start,
+    renderFindingRow: renderFindingRow,
+    renderDetail: renderDetail,
+    renderProve: renderProve,
+    renderFeedItem: renderFeedItem,
+    renderLogLine: renderLogLine,
+    renderRecentRun: renderRecentRun,
+    renderChip: renderChip,
+    renderCountTiles: renderCountTiles,
+    renderFormatRow: renderFormatRow,
+    matchesFilters: matchesFilters,
+    sortFindings: sortFindings,
+    confidenceMeaning: confidenceMeaning,
+    fmtDuration: fmtDuration,
+    slowText: slowText,
+    normSev: normSev,
+    sevClass: sevClass,
+    cvssScore: cvssScore,
+    SEVERITIES: SEVERITIES,
+    VIEWS: VIEWS
+  };
+}));
