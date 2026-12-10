@@ -385,6 +385,18 @@ function Get-TcpkVerifyHint {
                 -Tool "PowerShell"
         }
         '^cve\.' {
+            if ($Evidence -match 'framework-dependent \.NET runtime') {
+                # runtimeconfig.json names the lowest runtime the app accepts; the machine's newest
+                # installed patch of that line is what runs, so the file's version decides nothing.
+                Format-TcpkVerifyHint `
+                    -What "Lists the .NET runtimes installed on a machine that runs the app. The app does not ship its runtime: it runs on the newest installed patch of the release line its runtimeconfig.json names ($fq)." `
+                    -Run "dotnet --list-runtimes" `
+                    -Vulnerable "the newest runtime of that release line (Microsoft.NETCore.App, or the AspNetCore / WindowsDesktop one the finding names) is below the fixed version in the finding." `
+                    -Ok "it is at or above the fixed version." `
+                    -Note "the finding groups every OSV advisory for that release line; each one applies only while the installed runtime is below its own fixed version." `
+                    -Tool "PowerShell"
+                break
+            }
             if ($Evidence -match 'Node\.js version string read from the runtime executable') {
                 # Node.js inside an Electron/Chromium exe: the exe's FileVersion is the app's or the
                 # runtime's, never Node's, so comparing it with the Node.js fix gives a wrong verdict.
