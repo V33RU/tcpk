@@ -23,8 +23,11 @@
 
 $script:TcpkOsvBatchUri = 'https://api.osv.dev/v1/querybatch'
 $script:TcpkOsvVulnUri  = 'https://api.osv.dev/v1/vulns'
-# OSV documents at most 1000 queries per querybatch request.
-$script:TcpkOsvBatchMax = 1000
+# Components per querybatch request. OSV accepts up to 1000, but one request with 179 NuGet
+# components timed out at 20 s in a real scan and took every one of them to the saved list,
+# so SSH.NET and IdentityModel advisories newer than that list were missed. With 50 a slow
+# request loses only its own 50; the others are still answered live.
+$script:TcpkOsvBatchMax = 50
 # next_page_token rounds per call. A guard against a server that never stops paging, not an
 # expected limit; reaching it is warned about and leaves the affected components unanswered.
 $script:TcpkOsvMaxPages = 50
@@ -169,10 +172,10 @@ function Reset-TcpkOsvSession {
 # A host that fails at connection level is skipped for the rest of the run with a recorded
 # reason instead of waiting out one timeout per request, so an audit at a site with no internet
 # does not stall. Name not resolved, refused or no route marks the host at once. A timeout
-# marks it at once only while the host has not answered in this run. Once it has answered, a
-# timeout loses only that one request, and the host is marked after TcpkCveHostTimeoutLimit
-# timeouts in a row with no answer between them: one slow answer from a host that is up must
-# not drop every later request. An HTTP 4xx/5xx is an answer from the host and does not mark
+# marks it at once only while the host has not answered in this run (a caller can allow more,
+# see -TimeoutsBeforeAnswer). Once it has answered, a timeout loses only that one request, and
+# the host is marked after TcpkCveHostTimeoutLimit timeouts in a row with no answer between
+# them: one slow answer from a host that is up must not drop every later request. An HTTP 4xx/5xx is an answer from the host and does not mark
 # it. The state is cleared by Reset-TcpkOsvSession (start of an audit) and by
 # Reset-TcpkCveHostState (start of Get-TcpkCveMatches and of Get-TcpkAsarNpmAudit), and a mark
 # lapses after TcpkCveHostDownMinutes so a long-lived session such as the GUI tries again later.
@@ -181,11 +184,14 @@ $script:TcpkCveHostDownMinutes = 10
 # Host name -> timeouts in a row since its last answer. A key is present once the host answered.
 $script:TcpkCveHostAnswered = @{}
 $script:TcpkCveHostTimeoutLimit = 3
+# Host name -> timeouts in a row before its first answer (see -TimeoutsBeforeAnswer).
+$script:TcpkCveHostEarlyTimeouts = @{}
 
 function Reset-TcpkCveHostState {
     [CmdletBinding()] param()
     $script:TcpkCveHostDown = @{}
     $script:TcpkCveHostAnswered = @{}
+    $script:TcpkCveHostEarlyTimeouts = @{}
 }
 
 function Set-TcpkCveHostDown {
@@ -204,10 +210,15 @@ function Set-TcpkCveHostAnswered {
 # Called from the catch block of a request to $Name ('osv', 'nvd', 'kev'). Records an HTTP
 # answer, or marks the host down as described above. Returns the kind from
 # Get-TcpkConnectionFailureKind: 'http', 'connect', 'timeout' or ''.
+# -TimeoutsBeforeAnswer: timeouts in a row that mark a host down before it has answered in this
+# run. 1 (the default) marks it on the first one. The OSV list query passes
+# TcpkCveHostTimeoutLimit: its requests are independent chunks, and the first one being slow
+# must not keep the others from being sent.
 function Register-TcpkCveHostFailure {
-    [CmdletBinding()] param([Parameter(Mandatory)][string]$Name, $Failure, [string]$Reason)
+    [CmdletBinding()] param([Parameter(Mandatory)][string]$Name, $Failure, [string]$Reason, [int]$TimeoutsBeforeAnswer = 1)
     $kind = Get-TcpkConnectionFailureKind $Failure
     if ($null -eq $script:TcpkCveHostAnswered) { $script:TcpkCveHostAnswered = @{} }
+    if ($null -eq $script:TcpkCveHostEarlyTimeouts) { $script:TcpkCveHostEarlyTimeouts = @{} }
     if ($kind -eq 'http') {
         Set-TcpkCveHostAnswered -Name $Name
     } elseif ($kind -eq 'connect') {
@@ -220,7 +231,14 @@ function Register-TcpkCveHostFailure {
                 Set-TcpkCveHostDown -Name $Name -Reason "$n requests in a row timed out after earlier answers; last: $Reason"
             }
         } else {
-            Set-TcpkCveHostDown -Name $Name -Reason $Reason
+            $n = 1
+            if ($script:TcpkCveHostEarlyTimeouts.ContainsKey($Name)) { $n = [int]$script:TcpkCveHostEarlyTimeouts[$Name] + 1 }
+            $script:TcpkCveHostEarlyTimeouts[$Name] = $n
+            if ($n -ge [Math]::Max(1, $TimeoutsBeforeAnswer)) {
+                $r = $Reason
+                if ($n -gt 1) { $r = "$n requests in a row timed out before any answer; last: $Reason" }
+                Set-TcpkCveHostDown -Name $Name -Reason $r
+            }
         }
     }
     $kind
@@ -529,8 +547,11 @@ function Get-TcpkOsvQueryNet {
         }
         $round++
         $next = New-Object 'System.Collections.Generic.List[object]'
+        # Each request is on its own: a failed one leaves only its components to the saved list.
+        $chunks = [int][Math]::Ceiling($pending.Count / [double]$script:TcpkOsvBatchMax)
         for ($s = 0; $s -lt $pending.Count; $s += $script:TcpkOsvBatchMax) {
             $slice = $pending.GetRange($s, [Math]::Min($script:TcpkOsvBatchMax, $pending.Count - $s)).ToArray()
+            $chunkNo = [int]($s / $script:TcpkOsvBatchMax) + 1
             $down = Get-TcpkCveHostDown -Name 'osv'
             if ($down) {
                 # A connection-level failure earlier in this run: do not wait out another timeout.
@@ -560,7 +581,7 @@ function Get-TcpkOsvQueryNet {
                 Set-TcpkCveHostAnswered -Name 'osv'
             } catch {
                 $why = "$($_.Exception.Message)"
-                $kind = Register-TcpkCveHostFailure -Name 'osv' -Failure $_ -Reason $why
+                $kind = Register-TcpkCveHostFailure -Name 'osv' -Failure $_ -Reason $why -TimeoutsBeforeAnswer $script:TcpkCveHostTimeoutLimit
                 # 'unreachable' only when OSV gave no answer and is now marked down. An HTTP 429
                 # or 500 is OSV answering, and one timeout after OSV answered loses this request only.
                 $cause = Get-TcpkOsvFailureCause -Kind $kind -Failure $_
@@ -571,7 +592,9 @@ function Get-TcpkOsvQueryNet {
                     if (-not $failWhy.ContainsKey([int]$p.Index)) { $failWhy[[int]$p.Index] = $cause }
                 }
                 Add-TcpkOsvGap -Text "OSV querybatch ($($slice.Count) component(s)): $why"
-                Write-Warning "OSV online query failed ($why). The $($slice.Count) component(s) in that request were not answered live: UNTESTED for this run, not clean."
+                $which = 'that request'
+                if ($chunks -gt 1) { $which = "request $chunkNo of $chunks" }
+                Write-Warning "OSV online query failed ($why). The $($slice.Count) component(s) in $which were not answered live: UNTESTED for this run, not clean."
                 continue
             }
             $results = @($resp.results)
