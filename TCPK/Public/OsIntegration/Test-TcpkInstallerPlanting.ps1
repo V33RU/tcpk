@@ -22,10 +22,13 @@ function Test-TcpkInstallerPlanting {
     folder, and another loading shfolder.dll from its own directory. Both are exactly this
     shape, and neither is visible to a check that only inspects an installed tree.
 
-    WHAT IS FLAGGED. A file that looks like an installer (name or PE characteristics), which
-    imports a DLL that the shared DLL plantability resolver (Resolve-TcpkDllPlantability)
-    does not bind through a protected path. Each such import is a name an attacker can
-    satisfy from the installer's own directory.
+    WHAT IS FLAGGED. A setup program that imports a DLL, or passes a name to LoadLibrary, that
+    the shared DLL plantability resolver (Resolve-TcpkDllPlantability) does not bind through a
+    protected path. Each such name is one an attacker can satisfy from the installer's own
+    directory. In a directory, a program counts as a setup program by its name (setup, install,
+    update, bootstrap, ...) or by the mark of its framework: the name NSIS or Inno Setup writes
+    into the manifest, or the .wixburn section. An uninstaller has the same mark, but it belongs to
+    an installation and is no download, so it is left out. A file given as -Path is always looked at.
 
       installer.plantable-import     the resolver returns phantom-lead: the name is shipped
                                      nowhere, not a KnownDLL and not side-by-side, so the
@@ -34,20 +37,32 @@ function Test-TcpkInstallerPlanting {
       installer.searchorder-import   the resolver returns app-dir-lead for a system name: the
                                      installer directory precedes System32, so a planted copy
                                      wins. This is the shape of the disclosed dwmapi.dll case.
+      installer.dynamic-load-name    the same two cases for a name that stands in no import
+                                     table: the code of the installer passes it to LoadLibrary
+                                     (_NativeLoadSites.ps1 reads the call, its string and its
+                                     flags). A call that keeps to System32, maps the file as
+                                     data or wants a signature is left out.
 
-    Both are equally satisfiable by one file dropped beside the installer, so both take the
+    All are equally satisfiable by one file dropped beside the installer, so they take the
     same severity, decided by what the installer manifest declares:
 
       HIGH     the process manifest requests requireAdministrator or highestAvailable, so the
                installer runs elevated and the planted DLL runs with Administrator rights.
       MEDIUM   no elevation is requested (asInvoker, or no manifest / no declaration), so the
                planted DLL runs as the user. Windows can still prompt to elevate a 32-bit setup
-               binary that declares no execution level (UAC installer detection, a policy
-               setting); TCPK does not evaluate that policy, so it stays MEDIUM.
+               binary that declares no execution level (UAC installer detection). Evidence shows
+               the policy of this host as uac-installer-detection=. It is a setting of the machine
+               and Windows applies it only to what it takes for an installer, so it stays MEDIUM.
       LOW      every plantable name is a static import of an installer that sets
                DependentLoadFlags 0x800 (static imports resolved from System32 only);
                dependent-load-flags=0x800 is put in Evidence. A delay import is not governed
-               by that flag and is not capped.
+               by that flag and is not capped. Also LOW: installer.dynamic-load-name when the
+               image names SetDefaultDllDirectories (setdefaultdlldirectories=present). That call
+               can take the installer directory out of the search of later LoadLibrary calls;
+               whether it comes first was not read.
+      INFO     installer.protected-location: the program is in Program Files or the Windows
+               directory and a standard user cannot add files beside it. It is an installed
+               updater or uninstaller and not a download.
 
     Confidence is Inferred: the import tables and the manifest are read statically and the
     installer is never run. Confirm with Process Monitor that it loads the name from its own
@@ -69,13 +84,23 @@ function Test-TcpkInstallerPlanting {
       that holds the attacker can replace the installer's own files, so a per-import finding
       for kernel32 and the like would add noise and no information.
 
+      Not seen: a DLL name put together at run time or taken from a table, LoadLibrary looked up
+      with GetProcAddress, and what a running installer extracts to the TEMP directory and
+      starts from there.
+
+      installer.not-evaluated (INFO) names programs that could not be read and those left out by
+      -MaxFiles or -MaxSeconds.
+
     Static and read-only. The installer is never executed.
 
 .PARAMETER Path
-    File or directory to scan. A directory is searched for installer-shaped executables.
+    File or directory to scan. A directory is searched for setup programs.
 
 .PARAMETER MaxFiles
     Cap on installer binaries inspected (default 40).
+
+.PARAMETER MaxSeconds
+    Time for the whole check (default 120).
 
 .OUTPUTS
     [TcpkFinding]
@@ -83,7 +108,8 @@ function Test-TcpkInstallerPlanting {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Path,
-        [ValidateRange(1, 500)][int]$MaxFiles = 40
+        [ValidateRange(1, 500)][int]$MaxFiles = 40,
+        [ValidateRange(1, 3600)][int]$MaxSeconds = 120
     )
 
     if (-not (Assert-TcpkWindows 'Test-TcpkInstallerPlanting')) { return }
@@ -95,34 +121,55 @@ function Test-TcpkInstallerPlanting {
     $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $item) { return }
 
-    # Installer-shaped names. Deliberately a NAME heuristic plus a size floor rather than a
-    # deep NSIS/Inno/MSI signature parse: the point is to notice that the artifact under
-    # audit is a setup binary at all, and a false positive here only means one extra PE gets
-    # its imports checked, which is harmless.
-    $installerRx = '(?i)(^|[\\/_.-])(setup|install(er)?|update(r)?|bootstrap(per)?|websetup|vc_redist)([\\/_.-]|\d|$)'
+    # A name heuristic, then the mark of the framework: a false positive here only means one more
+    # PE gets its imports checked.
+    $installerRx = '(?i)(^|[\\/_.\s-])(setup|install(er)?|update(r)?|bootstrap(per)?|websetup|vc_redist)([\\/_.\s-]|\d|$)'
+    $open = New-Object 'System.Collections.Generic.List[string]'
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
 
-    $candidates = @()
+    $candidates = New-Object 'System.Collections.Generic.List[object]'
     if ($item.PSIsContainer) {
-        $candidates = @(Get-TcpkChildItemSafe -Path $item.FullName -File |
-            Where-Object { $_.Extension -ieq '.exe' -and $_.Name -match $installerRx } |
-            Select-Object -First $MaxFiles)
+        $exes = @(Get-TcpkChildItemSafe -Path $item.FullName -File | Where-Object { $_.Extension -ieq '.exe' })
+        $left = 0
+        foreach ($x in @($exes | Where-Object { $_.Name -match $installerRx })) {
+            if ($candidates.Count -ge $MaxFiles) { $left++; continue }
+            $candidates.Add([pscustomobject]@{ File = $x; Info = $null; Marker = '' })
+        }
+        $unseen = 0
+        # Not the uninstallers (unins000.exe, uninst.exe, 'Uninstall Acme.exe'). Half of the time is kept for
+        # the programs found.
+        foreach ($x in @($exes | Where-Object { $_.Name -notmatch $installerRx -and $_.Name -notmatch '(?i)(^unins\d|un[_-]?inst)' })) {
+            if ($clock.Elapsed.TotalSeconds -gt ($MaxSeconds / 2) -or (Test-TcpkCheckBudgetExpired)) { $unseen++; continue }
+            $info = Read-TcpkPe -Path $x.FullName
+            if (-not $info) { Write-Verbose "Test-TcpkInstallerPlanting: not a readable program: $($x.FullName)"; continue }
+            $mark = Get-TcpkInstallerMarker -Path $x.FullName -Info $info
+            if (-not $mark) { continue }
+            if ($candidates.Count -ge $MaxFiles) { $left++; continue }
+            $candidates.Add([pscustomobject]@{ File = $x; Info = $info; Marker = $mark })
+        }
+        if ($left) { $open.Add("$left more setup program(s) than -MaxFiles $MaxFiles") }
+        if ($unseen) { $open.Add("$unseen program(s) not looked at for the mark of an installer framework, the time ran out") }
     } elseif ($item.Extension -ieq '.exe') {
         # An explicitly named target is inspected whether or not the name looks like a setup
         # binary -- the analyst pointed at it deliberately.
-        $candidates = @($item)
+        $candidates.Add([pscustomobject]@{ File = $item; Info = $null; Marker = '' })
     }
-    if (-not $candidates.Count) { return }
 
     $inspected = 0
     $flagged = 0
-    foreach ($exe in $candidates) {
-        $inspected++
+    $installed = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($c in $candidates) {
+        $exe = $c.File
         $dir = $exe.DirectoryName
         if (-not $dir) { continue }
+        if ($clock.Elapsed.TotalSeconds -gt $MaxSeconds -or (Test-TcpkCheckBudgetExpired)) { $open.Add("$($exe.FullName) (the time ran out)"); continue }
 
-        $pe = $null
-        try { $pe = Read-TcpkPe -Path $exe.FullName } catch { }
-        if (-not $pe) { continue }
+        $pe = $c.Info
+        if (-not $pe) { $pe = Read-TcpkPe -Path $exe.FullName }
+        if (-not $pe) { $open.Add("$($exe.FullName) (not a readable program image)"); continue }
+        $inspected++
+        $marker = $c.Marker
+        if (-not $marker) { $marker = Get-TcpkInstallerMarker -Path $exe.FullName -Info $pe }
 
         # Static and delay imports are resolved separately so the resolver gets the right
         # LoadKind: the loader resolves a delay import on first use through the same search
@@ -132,7 +179,16 @@ function Test-TcpkInstallerPlanting {
         $delayImports  = @()
         try { $staticImports = @($pe.Imports | Where-Object { $_ } | Select-Object -Unique) } catch { }
         try { $delayImports  = @($pe.DelayImports | Where-Object { $_ } | Select-Object -Unique) } catch { }
-        if (-not ($staticImports.Count + $delayImports.Count)) { continue }
+
+        # Names the code passes to LoadLibrary.
+        $scan = Get-TcpkNativeLoadSites -Path $exe.FullName
+        $run = [pscustomobject]@{ Missing = @(); System = @(); Calls = @(); Unsure = @() }
+        if (-not $scan.Read) { $open.Add("LoadLibrary calls of $($exe.FullName) ($($scan.Why))") }
+        else {
+            if ($scan.ImportsLoader -and -not $scan.CodeRead) { $open.Add("LoadLibrary calls of $($exe.FullName) (code of a processor that is not read)") }
+            try { $run = Get-TcpkInstallerRuntimeNames -Path $exe.FullName -Info $pe -Scan $scan }
+            catch { $open.Add("LoadLibrary calls of $($exe.FullName) ($($_.Exception.Message))") }
+        }
 
         # Names per kind. Within a kind, a name whose static import is pinned to System32 by
         # DependentLoadFlags 0x800 is kept apart, because only those are capped: the flag governs
@@ -171,7 +227,11 @@ function Test-TcpkInstallerPlanting {
         foreach ($n in @($plantable))   { [void]$plantCap.Remove($n) }
         foreach ($n in @($searchOrder)) { [void]$searchCap.Remove($n) }
 
-        if (-not ($plantable.Count + $plantCap.Count + $searchOrder.Count + $searchCap.Count)) { continue }
+        $hits = $plantable.Count + $plantCap.Count + $searchOrder.Count + $searchCap.Count + $run.Calls.Count
+        if (-not ($hits + $run.Unsure.Count)) { continue }
+        if (Test-TcpkInstallerInProtectedDir -Dir $dir) { if ($hits) { $installed.Add($exe.FullName) }; continue }
+        if ($run.Unsure.Count) { $open.Add("LoadLibrary calls of $($exe.FullName) for $(Format-TcpkRuntimeLoadList $run.Unsure): the flags were not read, they may keep to System32") }
+        if (-not $hits) { continue }
 
         # Severity follows what the installer runs as, read from its own manifest. A phantom name
         # and a System32 name the installer directory precedes are equally satisfied by one file
@@ -185,10 +245,15 @@ function Test-TcpkInstallerPlanting {
         } elseif ($level -eq 'asInvoker') {
             $elevTxt = 'The installer manifest requests asInvoker, so a planted DLL runs as the user who launched it.'
         } else {
-            $elevTxt = ('The installer declares no execution level, so a planted DLL runs as the user who launched it. ' +
-                'Windows can still prompt to elevate a 32-bit setup binary that declares none (UAC installer ' +
-                'detection, a policy setting); TCPK does not evaluate that policy.')
+            $elevTxt = 'The installer declares no execution level, so a planted DLL runs as the user who launched it.'
         }
+        $runsAs = "execution-level=$levelTxt"
+        $detect = Get-TcpkInstallerDetectionNote -Info $pe -Level $level
+        if ($detect) {
+            $runsAs = "$runsAs; $($detect.Token)"
+            $elevTxt = "$elevTxt $($detect.Text)"
+        }
+        if ($marker) { $runsAs = "$runsAs; installer-framework=$marker" }
         $verifyTxt = (' Inferred: the import tables and the manifest are read statically and the installer is ' +
             'never run. Confirm with Process Monitor that it loads the name from its own directory before ' +
             'any SetDefaultDllDirectories call.')
@@ -202,7 +267,7 @@ function Test-TcpkInstallerPlanting {
             if ($plantable.Count) { if ($elevated) { $sev = 'HIGH' } else { $sev = 'MEDIUM' } }
             $sample = (@($all) | Select-Object -First 8) -join ', '
             $more = if ($all.Count -gt 8) { " (+$($all.Count - 8) more)" } else { '' }
-            $ev = "dir=$dir; missing=$sample$more; execution-level=$levelTxt"
+            $ev = "dir=$dir; missing=$sample$more; $runsAs"
             if ($plantCap.Count) {
                 $capNote = 'severity capped at LOW'
                 if ($plantable.Count) { $capNote = 'these are capped; the others are not' }
@@ -238,7 +303,7 @@ function Test-TcpkInstallerPlanting {
             if ($searchOrder.Count) { if ($elevated) { $sev = 'HIGH' } else { $sev = 'MEDIUM' } }
             $sample = (@($all) | Select-Object -First 8) -join ', '
             $more = if ($all.Count -gt 8) { " (+$($all.Count - 8) more)" } else { '' }
-            $ev = "dir=$dir; system-resident=$sample$more; execution-level=$levelTxt"
+            $ev = "dir=$dir; system-resident=$sample$more; $runsAs"
             if ($searchCap.Count) {
                 $capNote = 'severity capped at LOW'
                 if ($searchOrder.Count) { $capNote = 'these are capped; the others are not' }
@@ -259,17 +324,68 @@ function Test-TcpkInstallerPlanting {
                     'these by absolute System32 path. Do not rely on SafeDllSearchMode, which does ' +
                     'not remove the application directory from the search order.')
         }
+
+        # A name that stands in no import table, taken from the LoadLibrary call.
+        if ($run.Calls.Count) {
+            $flagged++
+            $count = $run.Missing.Count + $run.System.Count
+            $sev = 'MEDIUM'
+            if ($elevated) { $sev = 'HIGH' }
+            $ev = New-Object 'System.Collections.Generic.List[string]'
+            $ev.Add("dir=$dir")
+            if ($run.Missing.Count) { $ev.Add("missing=$(Format-TcpkRuntimeLoadList $run.Missing)") }
+            if ($run.System.Count) { $ev.Add("system-resident=$(Format-TcpkRuntimeLoadList $run.System)") }
+            $ev.Add(('call={0} at rva 0x{1:X}' -f $run.Calls[0].Function, $run.Calls[0].Rva))
+            $ev.Add($runsAs)
+            $limitTxt = ''
+            if ($scan.NamesDefaultDirs) {
+                $sev = 'LOW'
+                $ev.Add('setdefaultdlldirectories=present')
+                $limitTxt = ('The installer names SetDefaultDllDirectories, which can take its own directory out of the search for ' +
+                    'later LoadLibrary calls. Whether it is called first, and with which argument, was not read. Severity is LOW for that reason. ')
+            }
+            New-TcpkFinding -Module 'os' -RuleId 'installer.dynamic-load-name' `
+                -Severity $sev -Confidence 'Inferred' `
+                -Title "Installer $($exe.Name) loads $count DLL name(s) at run time that a file beside it satisfies" `
+                -File $exe.FullName -Evidence ($ev.ToArray() -join '; ') -Cwe @('CWE-427') `
+                -Description ('The code of this setup program passes these names to LoadLibrary without a path. They stand in no import ' +
+                    'table. Windows looks in the directory of the program before System32, and a setup program runs from wherever it was ' +
+                    'saved, usually the Downloads folder of the user, so a DLL of that name already lying there is loaded. ' + $limitTxt + $elevTxt +
+                    ' Inferred: the calls were read from the code and the installer is never run. That a call runs was not observed. Confirm with a load trace.') `
+                -Fix ('Load system DLLs with LoadLibraryEx and LOAD_LIBRARY_SEARCH_SYSTEM32 or by full path, and call ' +
+                    'SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) before the first load.') `
+                -AttributionBasis 'established-code' -Subject $exe.FullName -Dimension 'installer-runtime-load' -ObsValue 'plantable' -Basis 'Inferred'
+        }
+    }
+
+    if ($installed.Count) {
+        New-TcpkFinding -Module 'os' -RuleId 'installer.protected-location' -Severity 'INFO' -Confidence 'Confirmed' `
+            -Title "$($installed.Count) setup or update program(s) take DLLs from their own directory, which is protected" `
+            -File $installed[0] -Evidence "programs=$(Format-TcpkRuntimeLoadList $installed.ToArray()); dir-writable=false" `
+            -Description ('These programs load DLLs by a name that a file beside them satisfies. They are installed in Program Files or the ' +
+                'Windows directory, and a standard user cannot add a file there, so nobody but an administrator can supply one. When the ' +
+                'vendor also offers the same file as a download, scan the downloaded file: in a Downloads folder the result is different.') `
+            -Subject $item.FullName -Dimension 'installer-location' -ObsValue 'protected'
     }
 
     # Coverage record: silence here must mean "looked and found nothing", not "never looked".
-    if ($inspected -gt 0 -and $flagged -eq 0) {
+    $clean = $inspected - $installed.Count
+    if ($clean -gt 0 -and $flagged -eq 0) {
         New-TcpkFinding -Module 'os' -RuleId 'installer.imports-resolved' `
             -Severity 'INFO' -Confidence 'Confirmed' `
-            -Title "$inspected installer binary(ies) checked; every import resolves beside them or in System32" `
+            -Title "$clean installer binary(ies) checked; every import resolves beside them or in System32" `
             -File $item.FullName `
-            -Evidence "inspected=$inspected" `
-            -Description ('No plantable import was found in the setup binaries examined. This says ' +
-                'nothing about DLLs loaded dynamically at run time via LoadLibrary, which a static ' +
-                'import walk cannot see.')
+            -Evidence "inspected=$clean" `
+            -Description ('No plantable import was found in the setup binaries examined, and no LoadLibrary call with a ' +
+                'plantable name in their x86 or x64 code. A name that is put together at run time, or a LoadLibrary looked ' +
+                'up with GetProcAddress, is not seen. What installer.not-evaluated lists was not judged.')
+    }
+
+    $rest = Get-TcpkOpenItemFields -Open $open -Caller 'Test-TcpkInstallerPlanting'
+    if ($rest) {
+        New-TcpkFinding -Module 'os' -RuleId 'installer.not-evaluated' @rest `
+            -Title 'Setup programs: not everything could be evaluated' -File $item.FullName `
+            -Description 'These setup programs, or the LoadLibrary calls in them, were not looked at, so nothing is known about a DLL plant beside them. Give one as -Path to check it alone, or raise -MaxFiles or -MaxSeconds.' `
+            -Subject $item.FullName -Dimension 'installer-coverage'
     }
 }

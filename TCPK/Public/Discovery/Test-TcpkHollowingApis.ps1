@@ -56,6 +56,16 @@ function Test-TcpkHollowingApis {
     $sandboxThreshold  = 50   # occurrences of "sandbox" in the binary
     $crashpadThreshold = 10   # occurrences of "crashpad"
 
+    # Not .Split('sandbox'): .NET Framework has no Split(string), so Windows PowerShell 5.1
+    # split on the letters s,a,n,d,b,o,x and every PE passed the threshold as Chromium.
+    function _CountOrdinal([string]$s, [string]$needle) {
+        $n = 0; $i = 0
+        while (($i = $s.IndexOf($needle, $i, [System.StringComparison]::Ordinal)) -ge 0) {
+            $n++; $i += $needle.Length
+        }
+        $n
+    }
+
     foreach ($pe in Get-TcpkPeFiles -Path $Path) {
         if (Test-TcpkIsFrameworkFile $pe.Name) { continue }
 
@@ -108,8 +118,8 @@ function Test-TcpkHollowingApis {
         $hasApc     = ($apcApis     | Where-Object { $trueFound.Contains($_) }).Count -gt 0
 
         # Step 3: Chromium/sandbox context check
-        $sandboxCount  = ($text.Split('sandbox')  | Measure-Object).Count - 1
-        $crashpadCount = ($text.Split('crashpad') | Measure-Object).Count - 1
+        $sandboxCount  = _CountOrdinal $text 'sandbox'
+        $crashpadCount = _CountOrdinal $text 'crashpad'
         $isChromeRuntime = (Test-TcpkIsChromiumRuntime -Name $pe.Name -Text $text) -or
                            ($sandboxCount -ge $sandboxThreshold) -or
                            ($crashpadCount -ge $crashpadThreshold)

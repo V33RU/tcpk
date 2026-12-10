@@ -5,11 +5,6 @@ BeforeDiscovery {
     Import-Module (Resolve-Path (Join-Path (Join-Path $PSScriptRoot '..') 'TCPK.psd1')) -Force -ErrorAction Stop
 }
 Describe 'TCPK Finding Redundancy Model' {
-    BeforeAll {
-        $manifest = Join-Path (Join-Path $PSScriptRoot '..') 'TCPK.psd1'
-        Import-Module (Resolve-Path $manifest) -Force -ErrorAction Stop
-    }
-
     # -----------------------------------------------------------------------
     # Helpers (inside module scope so private functions are accessible)
     # -----------------------------------------------------------------------
@@ -19,6 +14,8 @@ Describe 'TCPK Finding Redundancy Model' {
         # time, after any -Force reimport by this or another test file, in the same module scope
         # the Its run in. Defined at discovery it was wiped by the next reimport; defined in a
         # separate InModuleScope it did not reach these Its.
+        # It is the only BeforeAll of this block: InModuleScope does not open a block of its own,
+        # and Pester 6 refuses a second one. The module is imported at discovery above.
         BeforeAll {
             function _MakeFinding {
                 param(

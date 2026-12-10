@@ -33,9 +33,17 @@ function Test-TcpkPeImports {
     ACL checks), and once it holds the attacker can replace the application's own
     binaries.
 
-    SEVERITY. Same model as Test-TcpkPhantomDlls: HIGH when the load directory is
-    writable by a low-privileged principal, MEDIUM when it is not or when writability
-    was not evaluated, capped at LOW when the importer sets DependentLoadFlags 0x800.
+    SEVERITY. Same model and loader context as Test-TcpkPhantomDlls (shared helper
+    Get-TcpkDllPlantContext): HIGH when the importer runs privileged and the load
+    directory is writable by a low-privileged principal or a phantom name reaches a
+    machine PATH directory a standard user can write or create; HIGH also for a writable
+    load directory when the search for a privileged loader was incomplete
+    (loader-lookup=incomplete); MEDIUM for a writable load directory with no privileged
+    loader found; LOW for a name that exists in System32 when the load directory is not
+    writable; MEDIUM otherwise. DependentLoadFlags on the importer and an image-load
+    policy of the exes that load it lower the severity as described there. So do the rules
+    for a DLL that svchost.exe, dllhost.exe, WmiPrvSE.exe or mmc.exe loads, for .node and
+    .pyd files and for the programs of an MSIX package (dllsearch.packaged-not-evaluated).
 
     Test-TcpkPhantomDlls emits dllsearch.phantom-dll for the same imports with the
     same resolver inputs. Both set Subject "<importer>|<dll>", Dimension
@@ -59,12 +67,17 @@ function Test-TcpkPeImports {
 
     $notReported = @{}
     $skippedImporters = 0
+    $pkgOpen = New-Object 'System.Collections.Generic.List[string]'
 
     foreach ($pe in Get-TcpkPeFiles -Path $Path) {
         if (Test-TcpkIsFrameworkFile $pe.Name) { continue }
         $info = Read-TcpkPe -Path $pe.FullName
         if (-not $info) { continue }
         if (Test-TcpkIsKernelImage -Info $info) { $skippedImporters++; continue }
+        # The directory the loader searches for this importer's bare-name imports: the scan root,
+        # or, for a DLL an exe reaches through its imports, that exe's directory. For a hosted DLL
+        # (svchost.exe, dllhost.exe, ...) its own directory, which is a lead.
+        $appDir = Get-TcpkImporterAppDir -ImporterPath $pe.FullName -Root $root
 
         $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
@@ -72,7 +85,7 @@ function Test-TcpkPeImports {
             if ([string]::IsNullOrWhiteSpace("$imp")) { continue }
 
             $v = Resolve-TcpkDllPlantability -Name "$imp" -LoadKind 'import' -ImporterPath $pe.FullName `
-                -ImporterInfo $info -AppDir $root
+                -ImporterInfo $info -AppDir $appDir
             if (-not $v.Stem) { continue }
             if (-not $seen.Add($v.Stem)) { continue }
 
@@ -90,9 +103,14 @@ function Test-TcpkPeImports {
             $evaluated = ($null -ne $w -and $w.Evaluated)
             $writable  = ($evaluated -and $w.Writable)
 
-            $sev = 'MEDIUM'
-            if ($writable) { $sev = 'HIGH' }
-            if ($v.DependentLoadSystem32) { $sev = 'LOW' }
+            # Same scoring and loader context as Test-TcpkPhantomDlls (Get-TcpkDllPlantContext).
+            $pc = Get-TcpkDllPlantContext -Verdict $v -ImporterPath $pe.FullName -Root $root
+            $sev = $pc.Severity
+            if ($pc.Suppress) {
+                $notReported[$pc.Suppress] = 1 + [int]$notReported[$pc.Suppress]
+                if ($pc.Suppress -eq 'packaged-not-evaluated') { $pkgOpen.Add("$dll ($($pe.Name))") }
+                continue
+            }
 
             $rootTok = 'not-evaluated'
             if ($evaluated) { if ($writable) { $rootTok = 'true' } else { $rootTok = 'false' } }
@@ -110,11 +128,10 @@ function Test-TcpkPeImports {
                 if ("$($v.ReasonText)".Contains('system-probe=skipped')) { $evParts.Add('system-probe=skipped') } else { $evParts.Add('system-resolved=false') }
             }
             if ($v.SetSource) { $evParts.Add("set-source=$($v.SetSource)") }
-            if ($v.DependentLoadSystem32) { $evParts.Add('dependent-load-flags=0x800') }
+            foreach ($t in $pc.Evidence) { $evParts.Add($t) }
 
             if ($v.Verdict -eq 'phantom-lead') { $titleLead = 'Phantom DLL import' } else { $titleLead = 'Search-order DLL import' }
-            $conf = "$($v.Confidence)"
-            if (-not $conf) { $conf = 'Inferred' }
+            $conf = $pc.Confidence
 
             New-TcpkFinding -Module 'static' -RuleId 'pe-imports.phantom' `
                 -Severity $sev -Confidence $conf `
@@ -123,13 +140,15 @@ function Test-TcpkPeImports {
                 -Evidence ($evParts.ToArray() -join '; ') `
                 -Cwe @('CWE-427') `
                 -Description ('Resolver: ' + $v.ReasonText + '. A file of this name planted in a ' +
-                    'directory the loader searches for it is loaded into the process at start-up.') `
+                    'directory the loader searches for it is loaded into the process at start-up. ' + $pc.Note) `
                 -Fix 'Ship the DLL alongside the executable, link with /DEPENDENTLOADFLAG:0x800 for a System32 dependency, or load it with LoadLibraryEx + LOAD_LIBRARY_SEARCH_SYSTEM32.' `
                 -AttributionBasis 'established-code' `
                 -Subject "$($pe.FullName)|$dll" -Dimension 'dll-load-resolution' `
                 -ObsValue $v.Verdict -Basis 'Inferred'
         }
     }
+
+    New-TcpkPackagedOpenFinding -Names $pkgOpen -Root $root -Caller 'Test-TcpkPeImports'
 
     if ($notReported.Count -or $skippedImporters) {
         $parts = @($notReported.Keys | Sort-Object | ForEach-Object { "$_=$($notReported[$_])" })

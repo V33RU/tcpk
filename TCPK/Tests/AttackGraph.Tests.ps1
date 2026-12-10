@@ -21,7 +21,9 @@ Describe 'Get-TcpkAttackGraph' {
         $rce.Severity | Should -Be 'CRITICAL'
     }
     It 'reaches SYSTEM from a writable privileged binary alone' {
-        $g = @(@((New-F 'service.writable-binary' 'HIGH')) | Get-TcpkAttackGraph)
+        $f = New-F 'servicebin.user-writable' 'HIGH'
+        $f.Evidence = 'item=file; image=C:\Acme\svc.exe; loader=service:AcmeSvc:LocalSystem; loader-class=system; boundary=true; BUILTIN\Users -> WriteData'
+        $g = @(@($f) | Get-TcpkAttackGraph)
         ($g | Where-Object { $_.RuleId -eq 'attackgraph.reachable-goal' -and $_.Title -match 'SYSTEM' }) | Should -Not -BeNullOrEmpty
     }
     It 'reaches credential theft from an exposed secret + a reachable backend' {

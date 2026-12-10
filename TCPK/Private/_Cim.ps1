@@ -40,7 +40,10 @@ function Get-TcpkCimSafe {
         [string[]]$Property = @(),
         [int]$TimeoutSec = 0,
         # Set when the caller has its own catch and wants the error to propagate.
-        [switch]$Strict
+        [switch]$Strict,
+        # Set with -Strict when the caller names the failure in a record of its own. It is then not
+        # counted as a failure of WMI.
+        [switch]$Named
     )
 
     $sec = if ($TimeoutSec -gt 0) { $TimeoutSec } else { $script:TcpkCimTimeoutSec }
@@ -60,6 +63,7 @@ function Get-TcpkCimSafe {
         return @(Get-CimInstance @p)
     } catch {
         $msg = "$($_.Exception.Message)"
+        if ($Named) { throw }
         try { Add-TcpkScanSkip -Kind 'WmiFailed' -ItemPath "$label -- $msg" } catch { }
         try { Write-TcpkLog -Level WARN -Component 'cim' -Message "$label failed after ${sec}s: $msg" | Out-Null } catch { }
         if ($Strict) { throw }

@@ -73,7 +73,11 @@ function Test-TcpkDotenvSecrets {
 
     # URL-form values with an embedded userinfo password are CRITICAL regardless of key.
     # RFC 3986: userinfo is 'user' or 'user:password'. We only fire on the two-part form.
-    $urlWithCredRx = '(?i)^\s*[a-z][a-z0-9+.\-]{1,32}://[^/:\s]+:[^@\s]+@[^\s]+'
+    # Userinfo lives in the authority, which ends at the first / ? or #. Without that limit
+    # 'host:3000/x?mail=a@b' read as user:password@. URL parsers split userinfo at the last @
+    # and the user at the first ':', so the user may hold a raw @ (Azure 'admin@server', email
+    # SMTP logins) and the password runs to the last @, which keeps a raw @ in it fully masked.
+    $urlWithCredRx = '(?i)^\s*[a-z][a-z0-9+.\-]{1,32}://[^/?#:\s]+:[^/?#\s]+@[^\s]+'
 
     # Placeholder values that are NOT live secrets. Skip case-insensitive.
     $placeholderRx = '(?i)^(?:|null|none|todo|changeme|change[_-]?me|your[_-]?\w+|xxx+|0+|-+|<[^>]+>|\$\{[^}]+\}|\$[A-Z_][A-Z0-9_]*|placeholder|example|sample|demo|test-?value)$'
@@ -140,7 +144,7 @@ function Test-TcpkDotenvSecrets {
             if ($v -match $urlWithCredRx) {
                 # Mask the password portion; keep everything else so the operator can
                 # locate the endpoint.
-                $masked = ($v -replace '(://[^/:\s]+):[^@\s]+(@)', '$1:***$2')
+                $masked = ($v -replace '(://[^/?#:\s]+):[^/?#\s]+(@)', '$1:***$2')
                 New-TcpkFinding -Module 'discovery' -RuleId 'cfg.dotenv-secret-url-embedded' `
                     -Severity 'CRITICAL' -Confidence 'Inferred' `
                     -Title "$($f.Name) line $($li + 1): $k contains a URL with embedded credentials" `

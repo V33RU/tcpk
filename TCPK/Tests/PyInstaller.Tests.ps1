@@ -52,9 +52,11 @@ BeforeAll {
             [string]$OutFile,
             [object[]]$Entries,
             [int]$PyVer = 311,
-            [bool]$OldCookie = $false
+            [bool]$OldCookie = $false,
+            [byte[]]$Boot = $null
         )
         $stub = [System.Text.Encoding]::ASCII.GetBytes('MZ' + ('P' * 254))   # 256-byte stand-in bootloader
+        if ($Boot) { $stub = $Boot }
 
         $dataMs = New-Object System.IO.MemoryStream
         $recs = New-Object System.Collections.Generic.List[object]
@@ -116,6 +118,20 @@ BeforeAll {
     }
 
     function _Ascii([string]$s) { return , ([System.Text.Encoding]::ASCII.GetBytes($s)) }
+
+    # A stand-in bootloader: 'MZ', ASCII import names, and a UTF-16 descriptor text placed on an odd
+    # offset (the reader has to try both alignments).
+    function _Boot([string[]]$Imports = @(), [string]$Sddl = '') {
+        $ms = New-Object System.IO.MemoryStream
+        $a = [System.Text.Encoding]::ASCII.GetBytes('MZ' + ('P' * 61))
+        $ms.Write($a, 0, $a.Length)
+        foreach ($i in $Imports) { $b = [System.Text.Encoding]::ASCII.GetBytes("$i`0"); $ms.Write($b, 0, $b.Length) }
+        if ($Sddl) { $b = [System.Text.Encoding]::Unicode.GetBytes("$Sddl`0"); $ms.Write($b, 0, $b.Length) }
+        $b = [System.Text.Encoding]::ASCII.GetBytes('P' * 64)
+        $ms.Write($b, 0, $b.Length)
+        $r = $ms.ToArray(); $ms.Dispose()
+        return , $r
+    }
 
     # === fixture A: bytecode-only archive, modern cookie =======================
     $script:scriptBody = 'MARSHALLED-ENTRY-SCRIPT-FIXTURE'
@@ -369,5 +385,301 @@ Describe 'Expand-TcpkPyInstaller cx_Freeze library.zip' {
 
     It 'does not also report the directory as having no frozen archive' {
         @($script:fE | Where-Object { $_.RuleId -eq 'pyfrozen.not-pyinstaller' }).Count | Should -Be 0
+    }
+}
+
+# ---- shared archive reader, bootloader reading, and Test-TcpkPyInstallerExtract ------------------
+# Covered:
+#   * an 'o' (run-time option) entry: read by name, listed by the carver, never counted as failed
+#   * which entries a onefile bootloader unpacks (b, x, Z, d, l, n), case kept apart from m/M/s/z
+#   * the four bootloader states, read from a stand-in bootloader
+#   * the extraction check: a privileged start and a base a standard user can add to or create; the
+#     same base for the user who starts it; the machine temp directory; SystemTemp; a protected
+#     descriptor; not read; a relative and a share base; off Windows; a onedir build; the healthy
+#     case that prints nothing.
+
+Describe 'PyInstaller archive reader' {
+    BeforeAll {
+        $script:exeO = Join-Path $script:tmp 'appo.exe'
+        _BuildPyiExe -OutFile $script:exeO -PyVer 312 -Boot (_Boot -Imports @('GetTempPathW')) -Entries @(
+            @{ Name = 'pyi-runtime-tmpdir C:\Acme\unpack'; Type = 'o'; Data = [byte[]]@(); Compress = $false },
+            @{ Name = 'pyi-runtime-tmpdirX ignored'; Type = 'o'; Data = [byte[]]@(); Compress = $false },
+            @{ Name = 'python312.dll'; Type = 'b'; Data = (_Ascii 'MZ-DLL'); Compress = $true },
+            @{ Name = '_ssl.pyd'; Type = 'b'; Data = (_Ascii 'MZ-PYD'); Compress = $false },
+            @{ Name = 'base_library.zip'; Type = 'x'; Data = (_Ascii 'PK'); Compress = $false },
+            @{ Name = 'mod'; Type = 'm'; Data = (_Ascii 'M'); Compress = $false },
+            @{ Name = 'Mmod'; Type = 'M'; Data = (_Ascii 'M'); Compress = $false },
+            @{ Name = 'PYZ-00.pyz'; Type = 'z'; Data = (_Ascii 'Z'); Compress = $false }
+        )
+        $script:outO = Join-Path $script:tmp 'outO'
+        $script:fO = @(Expand-TcpkPyInstaller -Path $script:exeO -OutDir $script:outO -WarningAction SilentlyContinue)
+        $script:arcO = InModuleScope TCPK -Parameters @{ tExe = $script:exeO } { param($tExe) Read-TcpkPyInstallerArchive -Path $tExe }
+    }
+    It 'reads the run-time option by its exact name' {
+        $o = InModuleScope TCPK -Parameters @{ tArc = $script:arcO } { param($tArc) Get-TcpkPyInstallerOptionValue -Archive $tArc -Name 'pyi-runtime-tmpdir' }
+        $o.Found | Should -BeTrue
+        $o.Value | Should -Be 'C:\Acme\unpack'
+    }
+    It 'does not take a longer option name for the one asked for' {
+        $a = InModuleScope TCPK -Parameters @{ tExe = $script:exeO } { param($tExe) Read-TcpkPyInstallerArchive -Path $tExe }
+        $a.Entries = @($a.Entries | Where-Object { $_.Name -notlike 'pyi-runtime-tmpdir C*' })
+        $o = InModuleScope TCPK -Parameters @{ tArc = $a } { param($tArc) Get-TcpkPyInstallerOptionValue -Archive $tArc -Name 'pyi-runtime-tmpdir' }
+        $o.Found | Should -BeFalse
+    }
+    It 'lists the entries a onefile bootloader unpacks, and no module or option' {
+        $u = @(InModuleScope TCPK -Parameters @{ tArc = $script:arcO } { param($tArc) Get-TcpkPyInstallerUnpacked -Archive $tArc })
+        @($u | ForEach-Object { $_.Name } | Sort-Object) -join ',' | Should -Be '_ssl.pyd,base_library.zip,python312.dll'
+    }
+    It 'lists the options on the inventory finding and counts none of them as failed' {
+        $inv = @($script:fO | Where-Object { $_.RuleId -eq 'pyfrozen.expanded' })
+        $inv.Count | Should -Be 1
+        $inv[0].Evidence | Should -Match 'failed=0'
+        $inv[0].Evidence | Should -Match 'options\[pyi-runtime-tmpdir C:\\Acme\\unpack \| '
+        @($script:fO | Where-Object { $_.RuleId -eq 'pyfrozen.entry-unreadable' }).Count | Should -Be 0
+    }
+    It 'finds the archive of a signed program in front of its certificate table' {
+        # Signing appends the certificate table after the archive (10.5 KB on the signed PyInstaller
+        # programs looked at), so the cookie is no longer in the last 8 KB. A PE32+ header whose data
+        # directory 4 names that table.
+        $boot = New-Object byte[] 512
+        $boot[0] = 0x4D; $boot[1] = 0x5A
+        [BitConverter]::GetBytes([int]0x40).CopyTo($boot, 0x3C)
+        [System.Text.Encoding]::ASCII.GetBytes("PE`0`0").CopyTo($boot, 0x40)
+        [BitConverter]::GetBytes([uint16]0x20B).CopyTo($boot, 0x58)
+        [BitConverter]::GetBytes([uint32]16).CopyTo($boot, 0x58 + 108)
+        $exe = Join-Path $script:tmp 'signed.exe'
+        _BuildPyiExe -OutFile $exe -Boot $boot -Entries @(@{ Name = 'python311.dll'; Type = 'b'; Data = (_Ascii 'MZ'); Compress = $false })
+        $bytes = [System.IO.File]::ReadAllBytes($exe)
+        $at = $bytes.Length + ((8 - ($bytes.Length % 8)) % 8)
+        $signed = New-Object byte[] ($at + 12000)
+        [Array]::Copy($bytes, $signed, $bytes.Length)
+        for ($i = $at; $i -lt $signed.Length; $i++) { $signed[$i] = 0x30 }
+        [BitConverter]::GetBytes([uint32]$at).CopyTo($signed, 0x58 + 112 + 32)
+        [BitConverter]::GetBytes([uint32]12000).CopyTo($signed, 0x58 + 112 + 36)
+        [System.IO.File]::WriteAllBytes($exe, $signed)
+        $a = InModuleScope TCPK -Parameters @{ tExe = $exe } { param($tExe) Read-TcpkPyInstallerArchive -Path $tExe }
+        $a.Found | Should -BeTrue
+        $a.Ok | Should -BeTrue
+        @($a.Entries | ForEach-Object { $_.Name }) | Should -Contain 'python311.dll'
+        @(InModuleScope TCPK -Parameters @{ tArc = $a } { param($tArc) Get-TcpkPyInstallerUnpacked -Archive $tArc }).Count | Should -Be 1
+    }
+    It 'reads the import of GetTempPathW' {
+        $b = InModuleScope TCPK -Parameters @{ tArc = $script:arcO } { param($tArc) Get-TcpkPyiBootloaderInfo -Path $tArc.Path -ArchiveBase $tArc.ArchiveBase }
+        $b.Read | Should -BeTrue
+        $b.TempApi | Should -Be 'GetTempPathW'
+        $b.State | Should -Be 'default'
+    }
+}
+
+Describe 'PyInstaller bootloader descriptor' {
+    It '<Case>' -ForEach @(
+        @{ Case = 'no descriptor text and no import: the default descriptor'; Imports = @('GetTempPathW'); Sddl = ''; State = 'default' }
+        @{ Case = 'a descriptor without P'; Imports = @('ConvertStringSecurityDescriptorToSecurityDescriptorW'); Sddl = 'D:(A;;FA;;;%s)'; State = 'own-dacl' }
+        @{ Case = 'a descriptor with P'; Imports = @('ConvertStringSecurityDescriptorToSecurityDescriptorW'); Sddl = 'D:P(A;;FA;;;%s)'; State = 'own-dacl-protected' }
+        @{ Case = 'a descriptor with AI and P'; Imports = @(); Sddl = 'D:PAI(A;;FA;;;%s)'; State = 'own-dacl-protected' }
+        @{ Case = 'a descriptor with AI only'; Imports = @(); Sddl = 'D:AI(A;;FA;;;%s)'; State = 'own-dacl' }
+        @{ Case = 'the import and no text: not known'; Imports = @('ConvertStringSecurityDescriptorToSecurityDescriptorW'); Sddl = ''; State = 'unknown' }
+    ) {
+        $exe = Join-Path $script:tmp ('boot-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.exe')
+        _BuildPyiExe -OutFile $exe -Boot (_Boot -Imports $Imports -Sddl $Sddl) -Entries @(@{ Name = 'python311.dll'; Type = 'b'; Data = (_Ascii 'MZ'); Compress = $false })
+        $b = InModuleScope TCPK -Parameters @{ tExe = $exe } { param($tExe) $a = Read-TcpkPyInstallerArchive -Path $tExe; Get-TcpkPyiBootloaderInfo -Path $tExe -ArchiveBase $a.ArchiveBase }
+        $b.State | Should -Be $State
+        if ($Sddl) { @($b.Templates) | Should -Contain $Sddl }
+    }
+    It 'does not call a bootloader it read only in part the default' {
+        $b = InModuleScope TCPK -Parameters @{ tExe = $script:exeA } {
+            param($tExe)
+            $old = $script:TcpkPyiBootloaderReadCap
+            try { $script:TcpkPyiBootloaderReadCap = 16; $a = Read-TcpkPyInstallerArchive -Path $tExe; Get-TcpkPyiBootloaderInfo -Path $tExe -ArchiveBase $a.ArchiveBase }
+            finally { $script:TcpkPyiBootloaderReadCap = $old }
+        }
+        $b.Partial | Should -BeTrue
+        $b.State | Should -Be 'unknown'
+    }
+}
+
+Describe 'Test-TcpkPyInstallerExtract' {
+    BeforeAll {
+        $script:xRoot = Join-Path $script:tmp 'xapp'
+        New-Item -ItemType Directory -Path $script:xRoot -Force | Out-Null
+        $script:xExe = Join-Path $script:xRoot 'agent.exe'
+        _BuildPyiExe -OutFile $script:xExe -PyVer 311 -Boot (_Boot -Imports @('GetTempPathW', 'SetDllDirectoryW')) -Entries @(
+            @{ Name = 'python311.dll'; Type = 'b'; Data = (_Ascii 'MZ'); Compress = $false },
+            @{ Name = '_ctypes.pyd'; Type = 'b'; Data = (_Ascii 'MZ'); Compress = $false },
+            @{ Name = 'agent'; Type = 's'; Data = (_Ascii 'S'); Compress = $false }
+        )
+        $script:xOneDir = Join-Path $script:tmp 'xonedir'
+        New-Item -ItemType Directory -Path $script:xOneDir -Force | Out-Null
+        _BuildPyiExe -OutFile (Join-Path $script:xOneDir 'tool.exe') -Entries @(@{ Name = 'tool'; Type = 's'; Data = (_Ascii 'S'); Compress = $false })
+
+        # Runs the check in the module with stand-ins for what is read from Windows.
+        #   Ctx     loader contexts (Kind, Name, Class), none: nobody but the user starts it
+        #   Option  pyi-runtime-tmpdir, '' for none
+        #   Env     service TMP: @{ Value; Source 'service'|'machine' }
+        #   Boot    the bootloader state; Risk: State add|create|closed|unread, Stock sentence
+        function Invoke-Extract {
+            param([object[]]$Ctx = @(), [string]$Option = '', $Env = $null, [string]$Boot = 'default', [string]$TempApi = 'GetTempPathW',
+                [string]$Risk = 'add', [string]$Stock = '', [bool]$OnWin = $true, [string]$Class = 'local', [string]$Path = $script:xRoot,
+                [string]$HostToken = 'services:evaluated,tasks:evaluated,service-dlls:evaluated,com:evaluated')
+            InModuleScope TCPK -Parameters @{ tA = @{ Ctx = $Ctx; Option = $Option; Env = $Env; Boot = $Boot; TempApi = $TempApi; Risk = $Risk; Stock = $Stock; OnWin = $OnWin; Class = $Class; Path = $Path; Host = $HostToken } } {
+                param($tA)
+                $script:XA = $tA
+                $script:XA.Asked = New-Object 'System.Collections.Generic.List[string]'
+                Mock Test-TcpkDllResolveOnWindows { $script:XA.OnWin }
+                Mock Get-TcpkPeFiles { Get-ChildItem -LiteralPath $script:XA.Path -Filter '*.exe' -File }
+                Mock Read-TcpkPe { [pscustomobject]@{ IsPE32Plus = $true } }
+                Mock Get-TcpkImporterLoaderContext {
+                    $c = @(foreach ($x in @($script:XA.Ctx)) { New-TcpkLoaderContext -Kind $x.Kind -Name $x.Name -Account $x.Account -Class $x.Class })
+                    New-TcpkLoaderSummary -Contexts $c -HostToken $script:XA.Host
+                }
+                Mock Get-TcpkPyInstallerOptionValue { [pscustomobject]@{ Found = [bool]$script:XA.Option; Value = $script:XA.Option } }
+                Mock Get-TcpkPyiBootloaderInfo {
+                    $t = @(); if ($script:XA.Boot -like 'own-dacl*') { $t = @('D:(A;;FA;;;%s)') }; if ($script:XA.Boot -eq 'own-dacl-protected') { $t = @('D:P(A;;FA;;;%s)') }
+                    [pscustomobject]@{ Read = $true; Error = ''; State = $script:XA.Boot; Templates = $t; TempApi = $script:XA.TempApi; SetsDllDirectory = $true; Partial = $false }
+                }
+                Mock Get-TcpkLoaderEnvironment {
+                    $script:XA.Asked.Add("env:$ServiceName")
+                    $v = @()
+                    if ($script:XA.Env) {
+                        $r = [pscustomobject]@{ Name = 'TMP'; Value = $script:XA.Env.Value; RawValue = $script:XA.Env.Value; Source = $script:XA.Env.Source; Origin = 'x'; Ambient = ($script:XA.Env.Source -eq 'machine'); Effective = $true; Computed = $false; ExpansionUnverified = $false }
+                        $v = @($r)
+                    }
+                    [pscustomobject]@{ Ok = $true; Vars = $v; Sources = @(); Persistent = @() }
+                }
+                Mock Get-TcpkPathLocality { [pscustomobject]@{ Class = $script:XA.Class; IsNetwork = ($script:XA.Class -eq 'unc') } }
+                Mock Get-TcpkPythonDirPlantRisk {
+                    $script:XA.Asked.Add($Dir)
+                    if ($script:XA.Risk -eq 'unread') { $Open.Add("permissions of $Dir") }
+                    $g = @(); if (@('add', 'create') -contains $script:XA.Risk) { $g = @('BUILTIN\Users') }
+                    [pscustomobject]@{ State = $script:XA.Risk; Anchor = $Dir; Grants = $g; Stock = $script:XA.Stock }
+                }
+                $f = @(Test-TcpkPyInstallerExtract -Path $script:XA.Path)
+                [pscustomobject]@{ F = $f; Asked = @($script:XA.Asked | Where-Object { $_ -notlike 'env:*' }); Env = @($script:XA.Asked | Where-Object { $_ -like 'env:*' }) }
+            }
+        }
+        $script:Svc = @{ Kind = 'service'; Name = 'AcmeAgent'; Account = 'LocalSystem'; Class = 'system' }
+        $script:SvcEnv = @{ Value = (Join-Path $script:tmp 'svc-tmp'); Source = 'service' }
+    }
+
+    It 'reports a LocalSystem service whose Environment sends the unpack directory where Users can add files' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env $script:SvcEnv
+        $p = @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' })
+        $p.Count | Should -Be 1
+        $p[0].Severity | Should -Be 'HIGH'
+        $p[0].Confidence | Should -Be 'Inferred'
+        $p[0].Evidence | Should -Match 'base-source=service'
+        $p[0].Evidence | Should -Match 'bootloader-dacl=default'
+        $p[0].Evidence | Should -Match 'set-dll-directory=imported'
+        $p[0].Evidence | Should -Match 'unpacked=python311\.dll,_ctypes\.pyd'
+        $p[0].Evidence | Should -Not -Match 'boundary=true'
+    }
+    It 'keeps a lead a lead: never Confirmed, never CRITICAL' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env $script:SvcEnv -Risk 'create'
+        $p = @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' })
+        $p.Count | Should -Be 1
+        $p[0].Confidence | Should -Be 'Inferred'
+        $p[0].Severity | Should -Not -Be 'CRITICAL'
+        $p[0].Evidence | Should -Match 'creatable-under='
+    }
+    It 'gives the temp directory of the machine environment INFO, whoever can write to it' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env @{ Value = (Join-Path $script:tmp 'win-temp'); Source = 'machine' } -Stock 'Windows sets this.'
+        @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' }).Count | Should -Be 0
+        $b = @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-base' })
+        $b.Count | Should -Be 1
+        $b[0].Severity | Should -Be 'INFO'
+        $b[0].Evidence | Should -Match 'base-source=machine'
+    }
+    It 'reads no permission for SystemTemp, which a GetTempPath2W bootloader gives LocalSystem' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -TempApi 'GetTempPath2W'
+        $r.Asked.Count | Should -Be 0
+        @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' }).Count | Should -Be 0
+        @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-base' -and $_.Evidence -match 'base-source=system-temp' }).Count | Should -Be 1
+    }
+    It 'does not report a base Users can add to when the bootloader descriptor is protected' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env $script:SvcEnv -Boot 'own-dacl-protected'
+        @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' }).Count | Should -Be 0
+        $b = @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-base' -and $_.Evidence -match 'state=closed' })
+        $b.Count | Should -Be 1
+        # Users can add files to the base; the record must say the descriptor, not the base, shuts them out.
+        $b[0].Description | Should -Match 'can add files to that directory, but the new directory does not take that grant'
+        $b[0].Description | Should -Not -Match 'can neither add files'
+    }
+    It 'still reports a base Users can create when the descriptor is protected' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env $script:SvcEnv -Boot 'own-dacl-protected' -Risk 'create'
+        @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' }).Count | Should -Be 1
+    }
+    It 'reports a descriptor without P like no descriptor' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env $script:SvcEnv -Boot 'own-dacl'
+        $p = @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' })
+        $p.Count | Should -Be 1
+        $p[0].Evidence | Should -Match 'bootloader-dacl=own-dacl\('
+    }
+    It 'reads nothing for a program only the user starts and that sets no base' {
+        $r = Invoke-Extract
+        $r.F.Count | Should -Be 0
+        $r.Asked.Count | Should -Be 0
+    }
+    It 'reads no machine temp directory for a program an elevated user starts' {
+        $r = Invoke-Extract -Ctx @(@{ Kind = 'manifest'; Name = 'agent.exe'; Account = ''; Class = 'elevated' }) -Env @{ Value = (Join-Path $script:tmp 'win-temp'); Source = 'machine' }
+        $r.Env.Count | Should -Be 0
+        $r.Asked.Count | Should -Be 0
+        $r.F.Count | Should -Be 0
+    }
+    It 'reads no machine temp directory for LocalService, which unpacks in its own profile' {
+        $r = Invoke-Extract -Ctx @(@{ Kind = 'service'; Name = 'AcmeLs'; Account = 'LocalService'; Class = 'service-account' }) -Env @{ Value = (Join-Path $script:tmp 'win-temp'); Source = 'machine' }
+        $r.Asked.Count | Should -Be 0
+        $r.F.Count | Should -Be 0
+    }
+    It 'judges a base the build sets for the user who starts it by the group grant' {
+        $r = Invoke-Extract -Option (Join-Path $script:tmp 'shared-unpack')
+        $p = @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' })
+        $p.Count | Should -Be 1
+        $p[0].Severity | Should -Be 'MEDIUM'
+        $p[0].Evidence | Should -Match 'base-source=option'
+    }
+    It 'gives INFO for a grant Windows sets there when nothing privileged starts the program' {
+        $r = Invoke-Extract -Option (Join-Path $script:tmp 'shared-unpack') -Stock 'Windows sets this.'
+        $p = @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' })
+        $p.Count | Should -Be 1
+        $p[0].Severity | Should -Be 'INFO'
+        $p[0].Evidence | Should -Match 'acl=windows-default'
+    }
+    It 'keeps HIGH as a lead while the starts were not all read' {
+        $r = Invoke-Extract -Option (Join-Path $script:tmp 'shared-unpack') -HostToken 'services:evaluated,tasks:partial,service-dlls:evaluated,com:evaluated'
+        $p = @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-extract-plantable' })
+        $p[0].Severity | Should -Be 'HIGH'
+        $p[0].Evidence | Should -Match 'loader-lookup=incomplete'
+    }
+    It 'prints nothing for a healthy install whose base Users cannot write' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env $script:SvcEnv -Risk 'closed'
+        @($r.F | Where-Object { $_.Severity -ne 'INFO' }).Count | Should -Be 0
+    }
+    It 'reports a base whose permissions were not read as not read, not clean' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env $script:SvcEnv -Risk 'unread'
+        @($r.F | Where-Object { $_.RuleId -like 'dllsearch.pyinstaller-extract-*' }).Count | Should -Be 0
+        $n = @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-not-evaluated' })
+        $n.Count | Should -Be 1
+        $n[0].Confidence | Should -Be 'Skipped'
+        $n[0].Evidence | Should -Match 'permissions of'
+    }
+    It 'does not open a base on a share, and says so' {
+        $r = Invoke-Extract -Option '\\files\drop' -Class 'unc'
+        $r.Asked.Count | Should -Be 0
+        @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-not-evaluated' -and $_.Evidence -match 'on a share' }).Count | Should -Be 1
+    }
+    It 'does not judge a relative base, and says so' {
+        $r = Invoke-Extract -Option 'unpack' -Class 'relative'
+        $r.Asked.Count | Should -Be 0
+        @($r.F | Where-Object { $_.RuleId -eq 'dllsearch.pyinstaller-not-evaluated' -and $_.Evidence -match 'relative' }).Count | Should -Be 1
+    }
+    It 'reports nothing off Windows' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env $script:SvcEnv -OnWin $false
+        $r.F.Count | Should -Be 0
+        $r.Asked.Count | Should -Be 0
+    }
+    It 'leaves a onedir build to the install directory checks' {
+        $r = Invoke-Extract -Ctx @($script:Svc) -Env $script:SvcEnv -Path $script:xOneDir
+        $r.F.Count | Should -Be 0
+        $r.Asked.Count | Should -Be 0
     }
 }

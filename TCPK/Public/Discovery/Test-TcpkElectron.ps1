@@ -16,6 +16,15 @@ function Test-TcpkElectron {
       sandbox:false                   renderer not sandboxed
       enableRemoteModule:true         legacy remote module exposed
 
+    On Windows it also reports a host with a valid signature whose application
+    code (app.asar, a loose app's package.json, unpacked native modules, or the
+    directories they sit in) a standard user can write. The host is the exe that
+    carries the Electron framework's own marks, not any exe beside resources.
+    Confirmed only when the file the host runs at start can be overwritten or
+    replaced; a directory a file can be added to, a native module, an app.asar
+    whose integrity fuse is on or could not be read, or a host that could not be
+    identified is a lead.
+
 .PARAMETER Path
     File or directory.
 
@@ -28,64 +37,24 @@ function Test-TcpkElectron {
     $dir = $Path
     try { if (-not (Get-Item -LiteralPath $Path).PSIsContainer) { $dir = Split-Path -Parent $Path } } catch { return }
 
+    # One loop-safe walk of the tree, reused by every file filter below.
+    $treeFiles = @(Get-TcpkChildItemSafe -Path $dir -File)
+
     # is this an Electron/CEF/NW.js app?
-    $isElectron = $false
-    foreach ($marker in 'electron.exe','libcef.dll','nw.exe','ffmpeg.dll') {
-        if (Get-ChildItem -LiteralPath $dir -Recurse -File -Filter $marker -ErrorAction SilentlyContinue | Select-Object -First 1) { $isElectron = $true; break }
-    }
-    $asars = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.asar' -ErrorAction SilentlyContinue)
+    $markers = @('electron.exe','libcef.dll','nw.exe','ffmpeg.dll')
+    $isElectron = (@($treeFiles | Where-Object { $markers -contains $_.Name } | Select-Object -First 1).Count -gt 0)
+    $asars = @($treeFiles | Where-Object { $_.Extension -ieq '.asar' })
     if ($asars.Count) { $isElectron = $true }
     if (-not $isElectron) { return }   # not an Electron-family app -> nothing to check
 
-    # --- WDAC / AppLocker bypass: signed host exe + writable resources ---
-    # Electron apps run a signed host exe that loads app code from resources/.
-    # WDAC/AppLocker trust the signed exe, but if resources/ is user-writable an
-    # attacker can replace the app code while the trusted binary still launches it.
-    if ($env:OS -eq 'Windows_NT') {
-        $wdacPrincipals = '(?i)\b(Everyone|Authenticated Users|Users|INTERACTIVE|BUILTIN\\Users)\b'
-        $wdacRights     = 'Write|Modify|FullControl'
-        $exes = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.exe' -ErrorAction SilentlyContinue |
-                  Where-Object { -not (Test-TcpkIsFrameworkFile $_.Name) })
-        $exeIdx = 0
-        foreach ($exe in $exes) {
-            if (Test-TcpkCheckBudgetExpired) { break }
-            $exeIdx++
-            Write-TcpkHeartbeat -Component 'Test-TcpkElectron' -Index $exeIdx -Total $exes.Count -Current $exe.Name -CurrentBytes $exe.Length
-            $sig = $null
-            try { $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName -ErrorAction Stop } catch { }
-            if (-not $sig -or $sig.Status -ne 'Valid') { continue }
-            $resDir = Join-Path $dir 'resources'
-            $appDir = Join-Path $resDir 'app'
-            $writableTarget = $null; $wdacEvidence = ''
-            foreach ($checkDir in @($appDir, $resDir)) {
-                if (-not (Test-Path -LiteralPath $checkDir)) { continue }
-                try { $wAcl = Get-Acl -LiteralPath $checkDir -ErrorAction Stop } catch { continue }
-                $wBad = $wAcl.Access | Where-Object {
-                    $_.IdentityReference.Value -match $wdacPrincipals -and
-                    $_.FileSystemRights -match $wdacRights -and
-                    $_.AccessControlType -eq 'Allow'
-                }
-                if ($null -ne $wBad -and @($wBad).Count -gt 0) {
-                    $writableTarget = $checkDir
-                    $wdacEvidence = ($wBad | ForEach-Object { "$($_.IdentityReference) -> $($_.FileSystemRights)" }) -join '; '
-                    break
-                }
-            }
-            if ($writableTarget) {
-                New-TcpkFinding -Module 'static' -RuleId 'electron.wdac-bypass' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
-                    -Title "WDAC/AppLocker bypass: signed Electron host + writable resources" `
-                    -File $exe.FullName `
-                    -Evidence "signed=$($sig.SignerCertificate.Subject); writable=$writableTarget; $wdacEvidence" `
-                    -Cwe @('CWE-427','CWE-732') `
-                    -Description ('The Electron host executable is Authenticode-signed, so WDAC and AppLocker ' +
-                        'policies that trust signed binaries allow it. But the resources directory where the ' +
-                        'actual application code lives is writable by non-admin users -- an attacker can ' +
-                        'replace the app code (resources/app/ or app.asar) while the signed exe still launches ' +
-                        'it. Full code-execution bypass under the trusted signed identity (T1218).') `
-                    -Fix 'Restrict write access to the resources directory to administrators/SYSTEM only. Consider WDAC path rules that validate resources content.'
-                break
-            }
+    # --- signed host exe + application code a standard user can write ---
+    # The signed exe is what application control trusts; the code it runs is in resources\. See
+    # _ElectronResources.ps1 for what is measured and what counts as proven. ACLs and
+    # signatures exist on Windows only.
+    if (Test-TcpkDllResolveOnWindows) {
+        foreach ($appDir in @(Get-TcpkElectronAppDirs -Files $treeFiles)) {
+            if (Test-TcpkCheckBudgetExpired) { Write-Verbose "Test-TcpkElectron: check budget expired before '$appDir'"; break }
+            Get-TcpkElectronWritableCodeFinding -AppDir $appDir -Root $dir
         }
     }
 
@@ -212,8 +181,7 @@ function Test-TcpkElectron {
     # main.a1b2c3.js, etc.) which the old exact-name allow-list silently skipped -- so a
     # non-asar / bundled Electron app previously reported nothing. Match a bounded set of
     # main-process-ish names, exclude node_modules, and cap size to avoid slurping a giant
-    # renderer/vendor bundle. NB: Get-ChildItem -Include is SILENTLY IGNORED with
-    # -LiteralPath (it would return EVERY file), so filter by name explicitly.
+    # renderer/vendor bundle. $jsRx requires the .js extension.
     $jsRx = '(?i)^(main|preload|index|app|background|electron(-main)?|entry|renderer)(\.[\w-]+)?\.js$'
     $targets = @()
     $targets += $asars
@@ -222,7 +190,7 @@ function Test-TcpkElectron {
     # exactly where BrowserWindow/webPreferences lives. So the cap silently skipped the
     # one file this check exists to read, on precisely the apps most likely to be
     # misconfigured, and reported nothing. Large files are streamed below instead.
-    $targets += @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.js' -ErrorAction SilentlyContinue |
+    $targets += @($treeFiles |
         Where-Object { ($script:TcpkIncludeThirdParty -or $_.FullName -notmatch '(?i)[\\/]node_modules[\\/]') -and $_.Name -match $jsRx })
 
     # --- insecure-by-DEFAULT: an OLD Electron that OMITS a hardening key inherits the insecure

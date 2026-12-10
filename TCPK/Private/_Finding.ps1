@@ -69,7 +69,84 @@ function ConvertTo-TcpkFindingObject {
         # Kept so a reloaded third-party lead ('3P:' entry) is still held by the promoters.
         if ($o.PSObject.Properties['AdjustmentLog'] -and $o.AdjustmentLog) { $f.AdjustmentLog = [string[]]@($o.AdjustmentLog) }
         if ($o.Cwe)      { $f.Cwe      = @($o.Cwe) }
+        # Subject is the identity the attack graph joins on (image path, '<importer>|<dll>').
+        if ($o.PSObject.Properties['Subject'] -and $o.Subject) { $f.Subject = "$($o.Subject)" }
         $out.Add($f)
+    }
+    return @($out.ToArray())
+}
+
+# The location label Resolve-TcpkFindings aggregates on (_TcpkLocLabel there; keep the two in
+# step): the Title detail after ': ', else File, else the start of Evidence.
+function Get-TcpkAggregateLocLabel {
+    param($f)
+    $t = "$($f.Title)"
+    $ci = $t.IndexOf(': ')
+    if ($ci -ge 0) { $d = $t.Substring($ci + 2).Trim(); if ($d) { return $d } }
+    if ("$($f.File)") { return "$($f.File)" }
+    $ev = "$($f.Evidence)"
+    if ($ev.Length -gt 80) { $ev = $ev.Substring(0, 80) + '...' }
+    if ($ev) { return $ev }
+    return '(unspecified)'
+}
+
+# Rows for consumers that join findings by path (the attack graph). findings.json holds the
+# aggregated view: a rule raised on many files is one row with File "N files", which no path
+# join can use. findings-full.json, written beside it, holds every occurrence as it stood
+# before aggregation. findings.json stays authoritative: a row the later stages dropped stays
+# dropped, and an aggregated row is replaced by its members from the sidecar, each taking the
+# row's final Confidence so a post-aggregation demotion still applies. Without the sidecar
+# (older output) the aggregated rows are returned unchanged.
+function Read-TcpkGraphFindingRows {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$OutDir)
+
+    $jsonPath = Join-Path $OutDir 'findings.json'
+    $rows = @(Read-TcpkFindingsJson -Path $jsonPath)
+    $fullPath = Join-Path $OutDir 'findings-full.json'
+    if (-not (Test-Path -LiteralPath $fullPath)) { return $rows }
+    $full = @()
+    try { $full = @(Read-TcpkFindingsJson -Path $fullPath) } catch { return $rows }
+    if (-not $full.Count) { return $rows }
+
+    $byKey = @{}
+    foreach ($m in $full) {
+        if (-not $m) { continue }
+        $k = "$($m.RuleId)|$($m.Severity)|$($m.Origin)"
+        if (-not $byKey.ContainsKey($k)) { $byKey[$k] = New-Object 'System.Collections.Generic.List[object]' }
+        $byKey[$k].Add($m)
+    }
+    $out = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($r in $rows) {
+        if (-not $r) { continue }
+        $aff = @()
+        if ($r.PSObject.Properties['Affected'] -and $r.Affected) { $aff = @($r.Affected) }
+        $k = "$($r.RuleId)|$($r.Severity)|$($r.Origin)"
+        $cand = @()
+        if ($byKey.ContainsKey($k)) { $cand = @($byKey[$k].ToArray()) }
+        if ($aff.Count -le 1) {
+            # Not aggregated, or a near-duplicate collapse: aggregation keeps one row when every
+            # member has the same location label, even when the members differ (svc.exe under
+            # x64\ and x86\ with one Title detail; two PIDs probing one path, whose Titles have
+            # no detail and share the File). Recover the members that carry the row's label.
+            $lbl = Get-TcpkAggregateLocLabel $r
+            $same = @($cand | Where-Object { "$($_.Confidence)" -eq "$($r.Confidence)" -and (Get-TcpkAggregateLocLabel $_) -eq $lbl })
+            $ids = @($same | ForEach-Object { "$($_.Title)|$($_.File)" } | Select-Object -Unique)
+            if ($same.Count -le 1 -or $ids.Count -le 1) { $out.Add($r); continue }
+            foreach ($m in $same) { $out.Add($m) }
+            continue
+        }
+        # Members of THIS row: same confidence as the row when the row was not re-scored after
+        # aggregation; otherwise every member of the rule (the graph dedupes repeats).
+        $mem = @($cand | Where-Object { "$($_.Confidence)" -eq "$($r.Confidence)" })
+        if (-not $mem.Count) { $mem = $cand }
+        if (-not $mem.Count) { $out.Add($r); continue }
+        foreach ($m in $mem) {
+            $c = $m.PSObject.Copy()
+            if ($c.PSObject.Properties['Confidence']) { $c.Confidence = "$($r.Confidence)" }
+            else { $c | Add-Member -NotePropertyName Confidence -NotePropertyValue "$($r.Confidence)" }
+            $out.Add($c)
+        }
     }
     return @($out.ToArray())
 }
@@ -370,6 +447,14 @@ $script:TcpkCvssRuleArchetype = @(
     # Coverage/skip records first: "we ran out of budget" is not a privilege-escalation
     # primitive, and this table is first-match-wins.
     @{ Rx = '^driver\.budget-exhausted';                                                                                                                            A = 'hardening' }
+    @{ Rx = '^shim\.unread$';                                                                                                                                        A = 'hardening' }
+    @{ Rx = '^(service\.payload-|scheduled-task\.dll-|app-paths\.)not-evaluated$';                                                                                  A = 'hardening' }
+    @{ Rx = '^acl\.(programdata-)?not-evaluated$';                                                                                                                  A = 'hardening' }
+    @{ Rx = '^dll-search\.(probe-dirs-closed|not-evaluated)$';                                                                                                     A = 'hardening' }
+    @{ Rx = '^redirect\.(write-dirs-closed|not-evaluated)$';                                                                                                        A = 'hardening' }
+    @{ Rx = '^redirect\.privileged-write-user-dir$';                                                                                                               A = 'local-privesc' }
+    @{ Rx = '^acl\.updater-staging-not-evaluated$';                                                                                                                 A = 'hardening' }
+    @{ Rx = '^avexclusion\.not-evaluated$';                                                                                                                         A = 'hardening' }
     @{ Rx = '^(install-dir|acl|service|driver|ifeo|scheduled-task|app-paths|autostart|com|named-object|pipe-dacl|dll-search|shim|avexclusion|firewall|wmi|uac|window|sharedmem)\.'; A = 'local-privesc' }
     # active traffic-to-attack findings score as network credential/authz bypass (more specific,
     # so they sit ABOVE the generic jwt line below). Offline jwt.weak-secret / jwt.embedded-token
@@ -391,7 +476,17 @@ $script:TcpkCvssRuleArchetype = @(
     # (which also lists debugflags) so the HIGH badge agrees with the computed CVSS instead
     # of showing HIGH next to a 2.0-Low 'hardening' score.
     @{ Rx = '^debugflags\.(security-off|backdoor)';                                                                                                                 A = 'client-bypass' }
+    @{ Rx = '^pinvoke\.(bare-name|dynamic-load-bare-name|dynamic-load-path-writable|sqlite-preload-plantable)$';                                                      A = 'local-privesc' }
     @{ Rx = '^(pe|pe-imports|pe-exports|strongname|authenticode|codeintegrity|packer|obfuscation|antidebug|antiinjection|timing|integrity|debugflags|devartifact|native|pinvoke|interop|reflection|sxs|mem|pagefile|wer)\.'; A = 'hardening' }
+    # Records of the .NET loader checks that are no weakness come before the family lines. A codeBase
+    # or a ClickOnce deployment on a share or over HTTP is decided on the network, not on this host.
+    @{ Rx = '^appdomain\.(unread|env-manager)$';                                                                                                                    A = 'hardening' }
+    @{ Rx = '^dotnet\.config-unread$';                                                                                                                              A = 'hardening' }
+    @{ Rx = '^dotnet\.probing-path-escape$';                                                                                                                        A = 'hardening' }
+    @{ Rx = '^dotnet\.codebase-remote$';                                                                                                                            A = 'net-mitm' }
+    @{ Rx = '^dotnet\.devpath-probing$';                                                                                                                            A = 'local-privesc' }
+    @{ Rx = '^clickonce\.(unhashed-file|manifest-unread)$';                                                                                                         A = 'hardening' }
+    @{ Rx = '^clickonce\.unc-deployment$';                                                                                                                          A = 'net-mitm' }
     @{ Rx = '^appdomain\.';                                                                                                                                         A = 'local-privesc' }
     @{ Rx = '^clickonce\.(http-deployment|manifest-http)';                                                                                                          A = 'net-rce' }
     @{ Rx = '^clickonce\.';                                                                                                                                         A = 'local-privesc' }
@@ -403,14 +498,36 @@ $script:TcpkCvssRuleArchetype = @(
     @{ Rx = '^msix\.psf-(full-trust|script-dangerous|startScript|endScript)';                                                                                       A = 'local-privesc' }
     @{ Rx = '^msix\.psf';                                                                                                                                           A = 'hardening' }
     @{ Rx = '^dllsearch\.(phantom-dll|delayload-phantom|sideload-candidate)';                                                                                        A = 'local-privesc' }
+    @{ Rx = '^dllredirect\.dotlocal-plantable$';                                                                                                                     A = 'local-privesc' }
+    @{ Rx = '^dllredirect\.';                                                                                                                                        A = 'hardening' }
+    @{ Rx = '^dllload\.managed-load-unread$';                                                                                                                       A = 'hardening' }
+    @{ Rx = '^dllload\.';                                                                                                                                          A = 'local-privesc' }
+    @{ Rx = '^dllsearch\.(cwd-plant|task-cwd-writable|document-dir-plant)$';                                                                                         A = 'local-privesc' }
+    @{ Rx = '^dllsearch\.cwd-(policy|not-evaluated)$';                                                                                                               A = 'hardening' }
+    @{ Rx = '^dllsearch\.openssl-(conf|modules)-plantable$';                                                                                                       A = 'local-privesc' }
+    @{ Rx = '^dllsearch\.openssl-not-evaluated$';                                                                                                                  A = 'hardening' }
+    @{ Rx = '^dllsearch\.(python-path|pyinstaller-extract)-plantable$';                                                                                        A = 'local-privesc' }
+    @{ Rx = '^dllsearch\.(python-path-(ambient|not-evaluated)|pyinstaller-(extract-base|not-evaluated))$';                                                       A = 'hardening' }
+    @{ Rx = '^comhost\.(wmi-provider|complus|snapin)-plantable$';                                                                                                    A = 'local-privesc' }
+    @{ Rx = '^comhost\.not-evaluated$';                                                                                                                              A = 'hardening' }
+    @{ Rx = '^logon\.(target-plantable|startin-plant)$';                                                                                                             A = 'local-privesc' }
+    @{ Rx = '^logon\.not-evaluated$';                                                                                                                                A = 'hardening' }
+    @{ Rx = '^msi\.(custom-action\.system-elevation|custom-action-dll-phantom)$';                                                                                   A = 'local-privesc' }
+    @{ Rx = '^msi\.repair-(elevated-writable-binary|workdir-plant|action-property|source-writable)$';                                                               A = 'local-privesc' }
+    @{ Rx = '^msi\.(custom-action\.(system-list|not-evaluated)|repair-not-evaluated)$';                                                                             A = 'hardening' }
     @{ Rx = '^com\.appid\.(launch-perm-weak|access-perm-weak|auto-elevation)';                                                                                       A = 'local-privesc' }
     @{ Rx = '^comhijack\.managed-assembly-plantable';                                                                                                                A = 'local-privesc' }
     @{ Rx = '^comhijack\.server-missing-plantable';                                                                                                                  A = 'local-privesc' }
     @{ Rx = '^comhijack\.server-writable';                                                                                                                           A = 'local-privesc' }
+    @{ Rx = '^comhijack\.(key-writable|search-path-plantable)';                                                                                                      A = 'local-privesc' }
+    @{ Rx = '^comhijack\.(treatas|progid)-server-plantable';                                                                                                         A = 'local-privesc' }
+    @{ Rx = '^comhijack\.typelib-(key-writable|file-plantable|moniker)';                                                                                             A = 'local-privesc' }
     @{ Rx = '^appcontainer\.loopback-exempt';                                                                                                                        A = 'hardening' }
     @{ Rx = '^comhijack\.';                                                                                                                                          A = 'hardening' }
     @{ Rx = '^wer\.dump-folder-readable';                                                                                                                            A = 'local-at-rest' }
     @{ Rx = '^crashreporter\.(dumps-present|db-user-writable)';                                                                                                      A = 'local-at-rest' }
+    # Inventory and skip records, listed BEFORE the family line; this table is first-match-wins.
+    @{ Rx = '^dotnethost\.(not-evaluated|runtimeconfig-dev-shipped|bundle-extract-base|[a-z-]+-configured)$';                                                       A = 'hardening' }
     @{ Rx = '^dotnethost\.';                                                                                                                                         A = 'local-privesc' }
     @{ Rx = '^scan\.';                                                                                                                                               A = 'hardening' }
     @{ Rx = '^electron\.v8-bytecode';                                                                                                                                A = 'hardening' }
@@ -421,25 +538,42 @@ $script:TcpkCvssRuleArchetype = @(
     @{ Rx = '^crashreporter\.';                                                                                                                                      A = 'hardening' }
     @{ Rx = '^wer\.';                                                                                                                                                A = 'hardening' }
     @{ Rx = '^path\.writable';                                                                                                                                       A = 'local-privesc' }
+    @{ Rx = '^path\.(network-entry|drive-missing)$';                                                                                                                 A = 'local-privesc' }
+    @{ Rx = '^path\.not-evaluated$';                                                                                                                                 A = 'hardening' }
+    @{ Rx = '^dllsearch\.bundled-replaceable$';                                                                                                                      A = 'local-privesc' }
+    @{ Rx = '^dllsearch\.(bundled|packaged)-not-evaluated$';                                                                                                         A = 'hardening' }
+    @{ Rx = '^dllsearch\.loadlibrary-plantable$';                                                                                                                    A = 'local-privesc' }
+    @{ Rx = '^dllsearch\.loadlibrary-(unresolved|not-evaluated)$';                                                                                                   A = 'hardening' }
+    @{ Rx = '^dllsearch\.forwarder-phantom$';                                                                                                                       A = 'local-privesc' }
+    @{ Rx = '^dllsearch\.forwarder-not-evaluated$';                                                                                                                 A = 'hardening' }
     # The '^(install-dir|acl|service|...)\.' line above needs a literal "service." and so does
     # NOT reach servicedll.* -- these are the explicit entries. Coverage/skip subrules fall to
     # 'hardening' so an INFO census cannot inherit a privesc vector.
     @{ Rx = '^servicedll\.(writable|key-writable)';                                                                                                                  A = 'local-privesc' }
+    @{ Rx = '^servicedll\.missing-plantable';                                                                                                                        A = 'local-privesc' }
     @{ Rx = '^servicedll\.';                                                                                                                                         A = 'hardening' }
     @{ Rx = '^appinit\.(dll-writable|app-registers-dll)';                                                                                                            A = 'local-privesc' }
     @{ Rx = '^(appinit|appcert)\.';                                                                                                                                  A = 'hardening' }
     @{ Rx = '^installer\.(plantable-import|searchorder-import)';                                                                    A = 'local-privesc' }
+    @{ Rx = '^installer\.dynamic-load-name$';                                                                                      A = 'local-privesc' }
+    @{ Rx = '^installer\.uninstall-(string-hijack|image-writable|dll-writable)$';                                                  A = 'local-privesc' }
     @{ Rx = '^installer\.';                                                                                                         A = 'hardening' }
     # First match wins here, so the coverage/skip records are listed BEFORE the real ones.
     @{ Rx = '^strings\.(budget-exhausted|partial-scan|deduped-scan)';                                                                                    A = 'hardening' }
     @{ Rx = '^strings\.';                                                                                                                               A = 'hardening' }
+    @{ Rx = '^loaded\.(network-path|cwd-network|module-list-incomplete|signature-unread|acl-unreadable)$';                          A = 'hardening' }
     @{ Rx = '^loaded\.(non-system-path-checked|budget-exhausted)';                                                                  A = 'hardening' }
     @{ Rx = '^loaded\.non-system-path';                                                                                             A = 'local-privesc' }
     @{ Rx = '^gui\.(no-automation-peers|uia-unavailable|password-field)';                                                            A = 'hardening' }
     @{ Rx = '^gui\.';                                                                                                               A = 'client-bypass' }
     @{ Rx = '^loadpoint\.(writable|app-registered)';                                                                                                                 A = 'local-privesc' }
+    @{ Rx = '^loadpoint\.key-writable$';                                                                                                                          A = 'local-privesc' }
+    @{ Rx = '^loadpoint\.(winsock-provider|office-addin)-writable$';                                                                                                 A = 'local-privesc' }
+    @{ Rx = '^loadpoint\.(amsi-provider|sip-provider|trust-provider|crypto-provider|scard-minidriver|network-provider|perf-library|gp-cse|odbc-driver)-writable$'; A = 'local-privesc' }
     @{ Rx = '^loadpoint\.';                                                                                                                                          A = 'hardening' }
     @{ Rx = '^jni\.(library-path-writable|manifest-classpath-writable)';                                                                                             A = 'local-privesc' }
+    @{ Rx = '^jni\.(library-path-creatable|agent-plantable|manifest-classpath-plantable)';                                                                           A = 'local-privesc' }
+    @{ Rx = '^jni\.(loadlibrary-path-plant|jvm-plantable)$';                                                                                                         A = 'local-privesc' }
     @{ Rx = '^jni\.';                                                                                                                                                A = 'hardening' }
     @{ Rx = '^diag\.verbose-level';                                                                                                                                  A = 'local-at-rest' }
     @{ Rx = '^diag\.insecure-log-path';                                                                                                                              A = 'local-at-rest' }
@@ -448,6 +582,8 @@ $script:TcpkCvssRuleArchetype = @(
     @{ Rx = '^grpc\.';                                                                                                                                              A = 'hardening' }
     @{ Rx = '^wv2\.(sideload-surface|fixed-version-writable)';                                                                                                      A = 'local-privesc' }
     @{ Rx = '^wv2\.user-data-writable';                                                                                                                             A = 'local-at-rest' }
+    @{ Rx = '^wv2\.runtime-redirect-plantable$';                                                                                                                  A = 'local-privesc' }
+    @{ Rx = '^wv2\.(runtime-env-redirect|not-evaluated)$';                                                                                                        A = 'hardening' }
     @{ Rx = '^amsi\.scan-buffer';                                                                                                                                   A = 'local-at-rest' }
     @{ Rx = '^amsi\.';                                                                                                                                              A = 'hardening' }
     @{ Rx = '^injection\.(hollowing|dll-inject|apc-inject)';                                                                                                        A = 'local-privesc' }

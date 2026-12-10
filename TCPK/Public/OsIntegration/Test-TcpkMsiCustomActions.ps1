@@ -1,32 +1,58 @@
 function Test-TcpkMsiCustomActions {
 <#
 .SYNOPSIS
-    C28. MSI custom actions that run with elevated (SYSTEM) privileges.
+    C28. Custom actions of the installer packages in the target that run as SYSTEM, and what a
+    standard user can put into them.
 
 .DESCRIPTION
-    Opens every .msi file found under -Path using the Windows Installer COM API
-    and reads the CustomAction table.
+    Reads the tables of every .msi and .msm file under -Path. No installer is started and nothing is
+    installed.
 
-    Flags any action where:
-      - The action is deferred (runs in the install script phase, Type & 0x400)
-        OR the action is a commit or rollback action
-      - AND the NoImpersonate bit is set (Type & 0x800), meaning the action runs
-        as SYSTEM / the install service rather than the interactive user
-      - AND the Target or Source field contains [PROPERTY] expansion syntax
+    A custom action runs in the system context when it is deferred, a rollback or a commit action
+    (Type 0x400) and does not impersonate the user (Type 0x800). An immediate action never does,
+    whatever other bits it has. Almost every package for the machine has such actions, so they are
+    listed once per package as INFO. A finding needs a way in:
 
-    Such actions run as SYSTEM with user-influenced arguments -- the classic MSI
-    privilege-escalation primitive. An attacker sets the property value on the
-    msiexec command line (PUBLIC properties are settable by any caller) or via
-    a user-writable registry key read during install.
+      PROPERTIES. When a user who is no administrator starts an elevated run of a package (a
+      managed or advertised product, AlwaysInstallElevated, a repair), Windows Installer passes
+      only the restricted public properties on: a fixed list, and the names the package adds in
+      SecureCustomProperties. EnableUserControl, in the package or as a policy of the machine, lets
+      every public property through. Such a property in the command line of a system action is
+      text of the user in a SYSTEM process. A property that is not passed on is no finding.
 
-    Requires the Windows Installer COM object (available on all Windows versions
-    with the Windows Installer service). Does NOT run any custom actions.
+      DLL SEARCH. A DLL in the Binary table imports other DLLs. A name that is in no system
+      directory is searched for along PATH. When a directory of the machine PATH takes files of a
+      standard user, that user decides what the SYSTEM process loads. Only on such a host, the DLL is
+      copied from the package to the work folder of the tool to read its imports. It gets a name
+      nothing loads (image.bin), is never loaded, and is deleted again.
 
-    Also flags AlwaysInstallElevated if set in HKLM or HKCU, which makes all
-    MSI installs run with SYSTEM rights regardless of context.
+    Rules:
+      msi.custom-action.system-elevation  Inferred. A property a standard user can pass
+                                            HIGH    decides which program runs, or is part of a
+                                                    cmd or PowerShell command
+                                            MEDIUM  is an argument of another program
+      msi.custom-action-dll-phantom       HIGH, Inferred. The flags msiexec.exe loads the DLL with
+                                          are not documented.
+      msi.custom-action.system-list       INFO. The system actions of a package, and the properties a
+                                          standard user can pass into the input of their DLLs and
+                                          scripts or that name a directory
+      msi.custom-action.not-evaluated     INFO. Packages, streams or settings that were not read.
+      msi.always-install-elevated         CRITICAL. The policy of that name is set for the machine
+                                          and the user who scans. A state of this host.
+
+    What is not measured: whether a standard user can start an elevated run of the package on this
+    host, and what an action does with its input. For installed products see
+    Test-TcpkMsiRepairSurface.
+
+    LIMITS
+      * The input another DLL computes at run time is in no table and is not seen.
+      * Patches (.msp) and packages inside an .exe are not opened.
 
 .PARAMETER Path
-    Directory or single .msi file to audit.
+    Directory, or a single .msi or .msm file to audit.
+
+.EXAMPLE
+    Test-TcpkMsiCustomActions -Path 'C:\Downloads\Acme'
 
 .OUTPUTS
     [TcpkFinding]
@@ -57,123 +83,83 @@ function Test-TcpkMsiCustomActions {
                 '"Always install with elevated privileges" = Disabled.')
     }
 
-    # ------------------------------------------------------------------
-    # MSI file inspection.
-    # Type bit flags (Windows Installer SDK):
-    #   0x001-0x07F  basic action type (DLL=1, EXE=2, JScript=5, VBScript=6 ...)
-    #   0x100        source is in Binary table
-    #   0x200        source is a directory property (Target = DLL entry point / script text)
-    #   0x300        source is a property
-    #   0x400        deferred execution (runs in install script phase)
-    #   0x800        NoImpersonate -- runs as SYSTEM / elevated token, not the user
-    #   0x1000       rollback action
-    #   0x2000       commit action
-    #   0x4000       async deferred
-    #   0x8000       async non-deferred
-    # Security-relevant combination: (0x400 OR 0x1000 OR 0x2000) AND 0x800
-    # means the action is scheduled deferred/rollback/commit AND runs without
-    # impersonating the user (i.e., as the install token = SYSTEM on admin installs).
-    # ------------------------------------------------------------------
     # A single file is opened only when it is an installer database: the audit hands this
     # check whatever the target is. That is an .msi or a merge module (.msm), which has the
     # same format and its own CustomAction table. A patch (.msp) is left out: it is a
-    # different storage that OpenDatabase does not read as a database in this mode.
-    # A folder is walked with -LiteralPath so a path containing [ or ] is not read as a
-    # wildcard, and the extension is tested again because a '*.msi' filter also matches 8.3
-    # short names (setup.msix).
-    $msiFiles = @()
-    if (Test-Path -LiteralPath $Path -PathType Leaf) {
-        $one = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
-        if ($one -and ($one.Extension -ieq '.msi' -or $one.Extension -ieq '.msm')) { $msiFiles = @($one) }
-    } else {
-        $msiFiles = @(Get-ChildItem -LiteralPath $Path -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Extension -ieq '.msi' -or $_.Extension -ieq '.msm' } | Select-Object -First 20)
-    }
+    # different storage that cannot be opened as a database in this mode.
+    # The extension is tested on every file instead of with a '*.msi' filter, which also matches
+    # 8.3 short names (setup.msix).
+    $maxPackages = 20
+    $open = New-Object 'System.Collections.Generic.List[string]'
+    $msiFiles = @(Get-TcpkChildItemSafe -Path $Path -File | Where-Object { $_ -and ($_.Extension -ieq '.msi' -or $_.Extension -ieq '.msm') })
     if (-not $msiFiles.Count) { return }
+    if ($msiFiles.Count -gt $maxPackages) { $open.Add("$($msiFiles.Count - $maxPackages) more packages (the check reads $maxPackages)") }
 
-    $installer = $null
-    try { $installer = New-Object -ComObject WindowsInstaller.Installer -ErrorAction Stop } catch {
-        New-TcpkSkippedFinding -RuleId 'msi.custom-actions.no-com' `
-            -Title 'MSI custom-action check skipped (WindowsInstaller COM not available)' `
-            -Reason $_.Exception.Message
-        return
-    }
-
-    $deferred   = 0x400
-    $rollback   = 0x1000
-    $commit     = 0x2000
-    $noImperson = 0x800
-    $propRx     = '\[[A-Z_][A-Z0-9_]*\]'
-
-    foreach ($msi in $msiFiles) {
-        $db = $null
+    foreach ($msi in @($msiFiles | Select-Object -First $maxPackages)) {
+        if (Test-TcpkCheckBudgetExpired) { $open.Add("$($msi.FullName) (time budget of the check used up)"); continue }
+        # One package the code cannot handle does not end the check.
         try {
-            $db   = $installer.OpenDatabase($msi.FullName, 0)
-            $view = $db.OpenView('SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`')
-            $view.Execute()
-            $rec = $view.Fetch()
-            while ($rec -ne $null) {
-                $action = "$($rec.StringData(1))"
-                $type   = [int]$rec.IntegerData(2)
-                $source = "$($rec.StringData(3))"
-                $target = "$($rec.StringData(4))"
-                $rec    = $view.Fetch()
-
-                $isElevated  = ($type -band $noImperson) -ne 0
-                $isScheduled = (($type -band $deferred) -ne 0) -or
-                               (($type -band $rollback) -ne 0) -or
-                               (($type -band $commit)   -ne 0)
-                if (-not ($isElevated -and $isScheduled)) { continue }
-
-                $hasPropExpansion = ($source -match $propRx) -or ($target -match $propRx)
-
-                $severity = if ($hasPropExpansion) { 'HIGH' } else { 'MEDIUM' }
-                # A bracket regex only; property reachability is not measured.
-                $conf     = 'Inferred'
-                $phase    = switch ($type -band 0x3000) {
-                    0x1000 { 'rollback' }
-                    0x2000 { 'commit' }
-                    default { 'deferred' }
-                }
-                $typeHex = '0x{0:X}' -f $type
-
-                New-TcpkFinding -Module 'os' -RuleId 'msi.custom-action.system-elevation' `
-                    -Severity $severity -Confidence $conf `
-                    -Title "MSI $phase custom action runs as SYSTEM: $action" `
-                    -File $msi.FullName `
-                    -Evidence ("Action=$action Type=$typeHex" +
-                               $(if ($hasPropExpansion) { " Target=[$target] Source=[$source] -- contains [PROPERTY] expansion" } else { '' })) `
-                    -Cwe @('CWE-269','CWE-250') `
-                    -Description ("The MSI custom action '$action' is scheduled as a $phase " +
-                        "action (Type flag 0x" + ('{0:X}' -f ($type -band 0x3C00)) + ") and has " +
-                        "the NoImpersonate bit set (0x800), so it runs with the installer's " +
-                        "elevated token (SYSTEM on an admin install), not as the interactive user. " +
-                        $(if ($hasPropExpansion) {
-                            "The Target/Source field contains [PROPERTY] expansion. PUBLIC properties " +
-                            "can be set by any user via the msiexec command line (msiexec /i app.msi " +
-                            "PROP=value), which means an attacker can supply the action's arguments. " +
-                            "This is an LPE primitive if the action uses the property value " +
-                            "to run code (EXE type) or write to a system location."
-                        } else {
-                            "Verify the Target/Source values do not reference user-controllable " +
-                            "properties. If the property originates from a user-writable registry " +
-                            "key or directory, this is a privilege escalation primitive."
-                        })) `
-                    -Fix ('Move user-influenced data out of deferred+SYSTEM custom actions. ' +
-                        'For EXE actions that must run elevated, use a separate signed helper binary ' +
-                        'that validates and sanitizes all inputs before acting. Add the property to ' +
-                        'the SecureCustomProperties table to prevent it being set on the command line. ' +
-                        'Consider using WiX Burn (Bootstrapper) with a separate elevated service instead.')
+            $pkg = Get-TcpkMsiPackage -Path $msi.FullName
+            if (-not $pkg.Ok) {
+                $open.Add("$($msi.FullName) ($($pkg.Error))")
+                try { Add-TcpkScanSkip -Kind 'Unreadable' -ItemPath $msi.FullName } catch { }
+                continue
             }
-        } catch {
-            # Reached when the database cannot be opened or has no CustomAction table. Record
-            # the file as not read and go on to the next one. This call used to pass parameters
-            # the recorder does not have, so it threw from inside the catch, ended the check and
-            # made the audit discard every finding the check had already produced.
-            try { Add-TcpkScanSkip -Kind 'Unreadable' -ItemPath $msi.FullName } catch { }
-        } finally {
-            try { if ($db) { [System.Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null } } catch {}
-        }
+            if ($pkg.Capped) { $open.Add("$($msi.FullName) (tables longer than $($script:TcpkMsiMaxRows) rows)") }
+            $acts = @(Get-TcpkMsiSystemActions -Package $pkg)
+            if (-not $acts.Count) { continue }
+
+            $pass = Get-TcpkMsiPassable -Package $pkg
+            if ($pass.Unread) { $open.Add($pass.Unread) }
+
+            # ---- the list -----------------------------------------------------------------------
+            $names = @($acts | Select-Object -First 20 | ForEach-Object { "$($_.Name -replace '[,;|=()]', '_')($($_.Kind)/$($_.From)/$($_.Phase))" }) -join ','
+            if ($acts.Count -gt 20) { $names = "$names,(+$($acts.Count - 20) more)"; foreach ($a in $acts) { Write-Verbose "system action in $($msi.Name): $($a.Name)" } }
+            $note = 'This is normal for a package that installs for the machine. It says which code runs with the highest rights when the package is installed, repaired or removed.'
+            if ($pkg.PerUser) { $note = 'The package says that it needs no elevation and does not ask for an installation for the machine, so these actions then run with the rights of the user.' }
+            $soft = @(foreach ($a in $acts) {
+                foreach ($r in @(Get-TcpkMsiPropertyReach -Package $pkg -Action $a -Passable $pass)) { if ($r.Directory -or $r.Use -eq 'data') { "$($a.Name -replace '[,;|=:]', '_'):$($r.Property)" } }
+            })
+            $ev = "actions=$names; elevation-not-required=$("$($pkg.PerUser)".ToLowerInvariant())"
+            if ($soft.Count) { $ev = "$ev; input-from-user-properties=$(@($soft | Select-Object -First 20) -join ',')"; if ($soft.Count -gt 20) { $ev = "$ev,(+$($soft.Count - 20) more)" } }
+            New-TcpkFinding -Module 'os' -RuleId 'msi.custom-action.system-list' -Severity 'INFO' -Confidence 'Confirmed' `
+                -Title "Installer actions marked to run as SYSTEM: $($msi.Name) ($($acts.Count))" -File $msi.FullName `
+                -Evidence $ev `
+                -Description "The CustomAction table of the package has $($acts.Count) actions that are queued in the install script (Type 0x400) and do not impersonate the user (Type 0x800). $note" `
+                -Fix 'Keep this list short. Run an action without the NoImpersonate bit where the rights of the user are enough.' `
+                -Subject $msi.FullName -Dimension 'msi-system-actions' -ObsValue "$($acts.Count)" -Basis 'Measured'
+            if ($pkg.PerUser) { continue }
+
+            # ---- properties of the user ---------------------------------------------------------
+            foreach ($a in $acts) {
+                $f = Get-TcpkMsiPropertyFinding -Package $pkg -Action $a -Passable $pass
+                if (-not $f) { continue }
+                # Property reachability is read from the tables; no run was observed.
+                $conf = 'Inferred'
+                New-TcpkFinding -Module 'os' -RuleId 'msi.custom-action.system-elevation' `
+                    -Severity $f.Severity -Confidence $conf `
+                    -Title "MSI $($a.Phase) custom action runs as SYSTEM with a property a standard user can set: $($a.Name)" `
+                    -File $msi.FullName -Evidence $f.Evidence -Cwe $f.Cwe `
+                    -Description "$($f.Text) A standard user can set it in a run of this package that is elevated: a managed or advertised installation, AlwaysInstallElevated, or a repair. Whether such a run can be started on this host was not measured." `
+                    -Fix $f.Fix -Subject "$($msi.FullName)|$($a.Name)" -Dimension 'msi-action-property' -ObsValue $f.Use -Basis 'Inferred'
+            }
+
+            # ---- DLLs the action DLLs import ----------------------------------------------------
+            foreach ($h in @(Get-TcpkMsiActionDllPlants -Package $pkg -Actions $acts -Open $open)) {
+                $f = Format-TcpkMsiDllPlant -Plant $h
+                New-TcpkFinding -Module 'os' -RuleId 'msi.custom-action-dll-phantom' -Severity 'HIGH' -Confidence 'Inferred' `
+                    -Title "Installer action DLL imports a name a standard user can supply from PATH: $($h.Binary)" `
+                    -File $msi.FullName -Evidence $f.Evidence -Cwe @('CWE-427') -Description $f.Text -Fix $f.Fix `
+                    -Subject "$($msi.FullName)|$($h.Binary)|$($h.Dir)" -Dimension 'msi-action-dll-search' -ObsValue 'plantable' -Basis 'Inferred'
+            }
+        } catch { $open.Add("$($msi.FullName) ($($_.Exception.Message))") }
     }
-    try { [System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer) | Out-Null } catch {}
+
+    $rec = Get-TcpkOpenItemFields -Open $open -Caller 'Test-TcpkMsiCustomActions'
+    if ($rec) {
+        New-TcpkFinding @rec -Module 'os' -RuleId 'msi.custom-action.not-evaluated' `
+            -Title 'Installer packages: not everything could be evaluated' -File $Path `
+            -Description 'These packages, streams or settings were not read, so nothing is known about the actions in them. That is not a clean result.' `
+            -Subject $Path -Dimension 'msi-action-coverage'
+    }
 }

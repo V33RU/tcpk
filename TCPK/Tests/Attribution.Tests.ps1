@@ -4,15 +4,12 @@ BeforeDiscovery {
     Import-Module (Resolve-Path (Join-Path (Join-Path $PSScriptRoot '..') 'TCPK.psd1')) -Force -ErrorAction Stop
 }
 Describe 'TCPK C8 - Attribution' {
-    BeforeAll {
-        $manifest = Join-Path (Join-Path $PSScriptRoot '..') 'TCPK.psd1'
-        Import-Module (Resolve-Path $manifest) -Force -ErrorAction Stop
-    }
-
     InModuleScope TCPK {
 
-        # Helper in a BeforeAll INSIDE this InModuleScope, so it is (re)created at run time after
-        # any -Force reimport, in the module scope the Its run in (it calls private New-TcpkFinding).
+        # One BeforeAll for this block: InModuleScope does not open a block of its own, and
+        # Pester 6 refuses a second BeforeAll in the same one. The module is imported at
+        # discovery above, so the helper lands in the module scope the Its run in (it calls
+        # private New-TcpkFinding).
         BeforeAll {
             function _MakeF {
                 param([string]$RuleId, [string]$Severity='HIGH', [string]$AttrBasis='', [string]$Subject='')

@@ -1017,14 +1017,16 @@ function Get-TcpkAgentAttackGraph {
     # Same PS 5.1 ConvertFrom-Json non-enumeration trap the WinForms graph hit: the old
     # @(pipeline) form nested the array, so $_ bound to the WHOLE set and $_.Severity
     # member-enumerated into "MEDIUM MEDIUM INFO ..." which ValidateSet then rejected.
-    $raw = @(Read-TcpkFindingsJson -Path $jsonPath)
+    # Aggregated rows are expanded from findings-full.json so the path joins see each file.
+    $raw = @(Read-TcpkGraphFindingRows -OutDir $entry.OutDir)
     if (-not $raw.Count) { return @{ error = 'no findings in the audit output' } }
     $findings = @(ConvertTo-TcpkFindingObject -Raw $raw)
     if (-not $findings.Count) { return @{ error = "findings.json has $($raw.Count) row(s) but none were usable (malformed Severity/Confidence)" } }
     try {
         $graphFindings = @($findings | Get-TcpkAttackGraph)
     } catch { return @{ error = "graph failed: $($_.Exception.Message)" } }
-    $goals = @($graphFindings | Where-Object { $_.RuleId -eq 'attackgraph.reachable-goal' })
+    # Recipe goals and the relational joins alike; only the diagram and no-path are not goals.
+    $goals = @($graphFindings | Where-Object { "$($_.RuleId)" -like 'attackgraph.*' -and $_.RuleId -ne 'attackgraph.render' -and $_.RuleId -ne 'attackgraph.no-path' })
     $render = $graphFindings | Where-Object { $_.RuleId -eq 'attackgraph.render' } | Select-Object -First 1
     $noPath = $graphFindings | Where-Object { $_.RuleId -eq 'attackgraph.no-path' } | Select-Object -First 1
     $mermaid = ''
@@ -1033,6 +1035,10 @@ function Get-TcpkAgentAttackGraph {
         $m = [regex]::Match($desc, '(?s)```mermaid\r?\n(.+?)\r?\n```')
         if ($m.Success) { $mermaid = $m.Groups[1].Value }
     }
+    # Findings the graph could not judge, one NOT JUDGED line per rule, outside the diagram.
+    $notes = @()
+    $last = @($render, $noPath | Where-Object { $_ })
+    if ($last.Count) { $notes = @([regex]::Matches("$($last[0].Description)", '(?m)^NOT JUDGED: [^\r\n]+') | ForEach-Object { $_.Value }) }
     $goalRows = @($goals | ForEach-Object { [ordered]@{ sev = "$($_.Severity)"; title = "$($_.Title)"; evidence = "$($_.Evidence)"; conf = "$($_.Confidence)" } })
     $nCount = 0; $eCount = 0
     if ($render -and "$($render.Evidence)") {
@@ -1040,7 +1046,7 @@ function Get-TcpkAgentAttackGraph {
         try { $nCount = [int]($parts[0] -replace '[^\d]') } catch {}
         try { $eCount = [int]($parts[-1] -replace '[^\d]') } catch {}
     }
-    return @{ goals = $goalRows; mermaid = $mermaid; noPath = [bool]$noPath; count = $goals.Count; nodeCount = $nCount; edgeCount = $eCount; inputFindings = $findings.Count }
+    return @{ goals = $goalRows; mermaid = $mermaid; noPath = [bool]$noPath; notes = $notes; count = $goals.Count; nodeCount = $nCount; edgeCount = $eCount; inputFindings = $findings.Count }
 }
 
 # GET /api/agent/llm-models -- locally-pulled ollama models (best-effort), so the Connect
@@ -1939,9 +1945,10 @@ async function agBuild(){$('agStatus').textContent='building graph...';$('agGoal
     if(r.error){$('agStatus').textContent=r.error;$('agDiagram').innerHTML='<div class="note">'+esc(r.error)+'</div>';return;}
     window._agData=r;
     $('agStatus').textContent=r.count+' reachable goal'+(r.count===1?'':'s')+' from '+r.inputFindings+' findings ('+r.nodeCount+' nodes, '+r.edgeCount+' edges)';
-    if(r.noPath){$('agGoals').innerHTML='<div class="panel"><div class="note" style="color:var(--il)">No end-to-end attack path correlated. Individual findings may still matter.</div></div>';$('agDiagram').innerHTML='<div class="note">no paths to draw.</div>';$('agMermaid').textContent='(no graph)';return;}
+    var nh='';(r.notes||[]).forEach(function(n){nh+='<div class="panel" style="margin:6px 0"><div class="note">'+esc(n)+'</div></div>';});
+    if(r.noPath){$('agGoals').innerHTML='<div class="panel"><div class="note" style="color:var(--il)">No end-to-end attack path correlated. Individual findings may still matter.</div></div>'+nh;$('agDiagram').innerHTML='<div class="note">no paths to draw.</div>';$('agMermaid').textContent='(no graph)';return;}
     var gh='';(r.goals||[]).forEach(function(g){var k=sevKey(g.sev);gh+='<div class="panel" style="margin:6px 0;border-left:3px solid var(--'+k+')"><div><span class="pill '+k+'">'+esc(g.sev)+'</span> <b>'+esc(g.title)+'</b> <span class="note">['+esc(g.conf)+']</span></div><div class="note" style="margin-top:4px">'+esc(g.evidence)+'</div></div>';});
-    $('agGoals').innerHTML=gh;
+    $('agGoals').innerHTML=gh+nh;
     if(r.mermaid){$('agMermaid').textContent=r.mermaid;$('agCopyBtn').disabled=false;agRenderSvg(r.mermaid);}
   }catch(e){$('agStatus').textContent='graph request failed';}}
 function agCopy(){if(!window._agData||!window._agData.mermaid)return;navigator.clipboard.writeText(window._agData.mermaid).then(function(){$('agStatus').textContent='Mermaid source copied to clipboard.';}).catch(function(){$('agStatus').textContent='copy failed -- select and copy manually.';});}

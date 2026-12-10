@@ -17,6 +17,9 @@
 #
 # Windows-only work is gated on $script:isWin; the file-level BeforeAll must stay safe
 # on Linux, where the registry drives and Get-Acl semantics do not exist.
+#
+# The blocks from 'shell extensions' on run anywhere: registry keys, files, ACLs and hash twins come
+# from one model (Invoke-Rlp), and nothing reads or writes the real registry.
 
 BeforeDiscovery {
     $script:isWin = ($env:OS -eq 'Windows_NT')
@@ -247,7 +250,9 @@ Describe 'Test-TcpkRegistryLoadPoints - ACL false-positive boundaries' -Skip:(-n
     It 'flags an app-registered load point whose directory grants BUILTIN\Users write' {
         $w = @($script:res | Where-Object { $_.RuleId -eq 'loadpoint.writable' -and "$($_.File)" -eq $script:plantDll })
         $w.Count | Should -Be 1
-        $w[0].Severity | Should -Be 'HIGH'
+        # Registered in HKCU, so only this user loads it, and files can only be added beside the DLL.
+        $w[0].Severity | Should -Be 'INFO'
+        $w[0].Evidence | Should -Match '; how=plant;'
         $w[0].Evidence | Should -Match 'S-1-5-32-545'
         # The grant is on the DIRECTORY, not on the file: the file got a protected
         # owner-only DACL. Evidence that blurred the two would misdescribe the fix.
@@ -332,5 +337,598 @@ Describe 'Test-TcpkRegistryLoadPoints - surface' {
 
     It 'emits nothing off Windows rather than throwing' -Skip:($script:isWin) {
         @(Test-TcpkRegistryLoadPoints -Path $script:root -WarningAction SilentlyContinue).Count | Should -Be 0
+    }
+}
+
+Describe 'Test-TcpkRegistryLoadPoints - modelled host' {
+
+    BeforeAll {
+        $script:SavedRoot = $env:SystemRoot
+        $script:SavedData = $env:ProgramData
+        $script:Acme  = 'C:\Program Files\Acme'
+        $script:Cls   = 'HKLM\SOFTWARE\Classes'
+        $script:Cv    = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion'
+        $script:Auth  = "$script:Cv\Authentication"
+        $script:Print = 'HKLM\SYSTEM\CurrentControlSet\Control\Print'
+        $script:Sys   = 'C:\Windows\System32'
+        $script:Id1   = '{11111111-2222-3333-4444-555555555501}'
+        $script:Id2   = '{11111111-2222-3333-4444-555555555502}'
+        $script:Thumb = '{e357fccd-a995-4576-b01f-234630154e96}'
+        $script:Fixed = [pscustomobject]@{
+            Ok = $true; Os64 = $true; Sources = @{}
+            Values = @{
+                SystemRoot = 'C:\Windows'; windir = 'C:\Windows'; SystemDrive = 'C:'; ProgramData = 'C:\ProgramData'
+                ProgramFiles64 = 'C:\Program Files'; ProgramFiles86 = 'C:\Program Files (x86)'
+            }
+        }
+        function Ace([string]$Sid, [int]$Mask) { [pscustomobject]@{ Type = 'allow'; Sid = $Sid; Mask = $Mask; InheritOnly = $false; ObjectInherit = $false } }
+        # Users read and execute, as everywhere below Program Files and System32.
+        $script:Stock   = @((Ace 'S-1-5-32-544' 0x1F01FF), (Ace 'S-1-5-32-545' 0x1200A9))
+        $script:Write   = @((Ace 'S-1-5-32-545' 0x1301BF))
+        $script:AddFile = @((Ace 'S-1-5-32-545' 0x1201BF))
+        $script:KeySet  = @((Ace 'S-1-5-32-545' 0x20006))
+
+        # A default value. A REG_EXPAND_SZ one with -Kind.
+        function Def([string]$Value, [string]$Kind = 'String') { @{ '' = @($Kind, $Value) } }
+        function Com([string]$Clsid, [string]$Dll, [string]$Hive = 'HKLM', [string]$Kind = 'String', [string]$View = '') {
+            $k = "$Hive\SOFTWARE\Classes\CLSID\$Clsid\InprocServer32"
+            if ($View) { $k = "$View|$k" }
+            @{ $k = (Def $Dll $Kind) }
+        }
+        function Join-Reg([hashtable[]]$Parts) { $o = @{}; foreach ($h in $Parts) { foreach ($k in $h.Keys) { $o[$k] = $h[$k] } }; $o }
+        # Spooler start type and host architecture, which every print case needs.
+        function Spool([int]$Start = 2, [string]$Arch = 'AMD64') {
+            @{
+                'HKLM\SYSTEM\CurrentControlSet\Services\Spooler' = @{ Start = @('DWord', $Start) }
+                'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' = @{ PROCESSOR_ARCHITECTURE = @('String', $Arch) }
+            }
+        }
+        function Monitor([string]$Dll, [string]$Kind = 'String') { @{ "$script:Print\Monitors\Acme Port" = @{ Driver = @($Kind, $Dll) } } }
+        function Processor([string]$Dll, [string]$Env = 'Windows x64', [string]$Dir = 'x64') {
+            $o = @{ "$script:Print\Environments\$Env\Print Processors\AcmeProc" = @{ Driver = @('String', $Dll) } }
+            $o["$script:Print\Environments\$Env"] = @{}
+            if ($Dir) { $o["$script:Print\Environments\$Env"] = @{ Directory = @('String', $Dir) } }
+            $o
+        }
+
+        # -Reg     key -> value name -> @(kind, value). '32|key' is the 32-bit view of a redirected key
+        # -Files   files that exist; -Locked files in a directory that cannot be read
+        # -Acl     path -> ACE records, 'denied', stock when not given
+        # -Plant   path -> grants of Get-TcpkPlantGrants for a missing file
+        # -KeyAcl  key -> ACE records, 'denied', or 'gone' for a key that was deleted since it was read
+        # -Twins   Windows path -> file in the tree with the same SHA256, 'unreadable' when not compared
+        # -Unread  keys whose read is denied
+        function Invoke-Rlp {
+            param([hashtable[]]$Reg = @(), [string[]]$Files = @(), [string[]]$Locked = @(), [hashtable]$Acl = @{}, [hashtable]$Plant = @{},
+                [hashtable]$KeyAcl = @{}, [hashtable]$Twins = @{}, [string[]]$Unread = @(), [string]$Path = $script:Acme, [int]$MaxKeys = 300, [bool]$Os64 = $true)
+            $model = @{ Reg = (Join-Reg $Reg); Files = $Files; Locked = $Locked; Acl = $Acl; Plant = $Plant; KeyAcl = $KeyAcl; Twins = $Twins; Unread = $Unread
+                Fixed = $script:Fixed; Stock = $script:Stock; Path = $Path; Os64 = $Os64
+                Opened = (New-Object 'System.Collections.Generic.List[string]'); Reads = (New-Object 'System.Collections.Generic.List[string]') }
+            $script:Last = $model
+            InModuleScope TCPK -Parameters @{ m = $model; p = $Path; n = $MaxKeys } {
+                param($m, $p, $n)
+                $script:TT = $m
+                $env:SystemRoot = 'C:\Windows'
+                # The model key for a read in a view, '' when there is none. CLSID below Classes and
+                # the rest of HKLM\SOFTWARE have a 32-bit copy, everything else has one for both.
+                function script:TtKey([string]$k, [string]$v) {
+                    $two = ($k -like 'HK??\SOFTWARE\Classes\CLSID\*' -or ($k -like 'HKLM\SOFTWARE\*' -and $k -notlike 'HKLM\SOFTWARE\Classes*' -and $k -notlike '*\CurrentVersion\Policies\*'))
+                    if ($two -and $v -eq '32') { return "32|$k" }
+                    return $k
+                }
+                Mock Assert-TcpkWindows { $true }
+                Mock Test-TcpkDllResolveOs64 { $script:TT.Os64 }
+                Mock Get-TcpkMachineFixedEnv { $script:TT.Fixed }
+                Mock Get-TcpkMachineEnvironment { [pscustomobject]@{ Ok = $true; Key = 'HKLM\machine'; Vars = @(); Error = '' } }
+                Mock Get-TcpkDosDeviceMap { [pscustomobject]@{ Ok = $true; Drives = @{ 'C' = '\Device\HarddiskVolume3'; 'S' = '\Device\LanmanRedirector\;S:0001\srv\share' } } }
+                Mock Get-Item {
+                    if ("$LiteralPath" -eq $script:TT.Path) { return [pscustomobject]@{ FullName = $script:TT.Path; PSIsContainer = $true } }
+                    throw 'no such key'
+                }
+                Mock Read-TcpkRegKeyRaw {
+                    $script:TT.Reads.Add("$View|$Key")
+                    $r = [pscustomobject]@{ Ok = $true; Exists = $false; Key = $Key; Display = $Key; View = $View; Values = @(); SubKeyNames = @(); Error = '' }
+                    if ($script:TT.Unread -contains $Key) { $r.Ok = $false; $r.Exists = $true; $r.Error = 'access-denied'; return $r }
+                    $k = TtKey $Key $View
+                    $r.SubKeyNames = @($script:TT.Reg.Keys | Where-Object { $_.StartsWith("$k\", [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { $_.Substring($k.Length + 1).Split('\')[0] } | Sort-Object -Unique)
+                    $r.Exists = ($script:TT.Reg.ContainsKey($k) -or $r.SubKeyNames.Count -gt 0)
+                    if ($script:TT.Reg.ContainsKey($k)) {
+                        $vals = $script:TT.Reg[$k]
+                        $r.Values = @(foreach ($n in @($vals.Keys)) {
+                            if ($PesterBoundParameters.ContainsKey('ValueName') -and $ValueName -notcontains $n) { continue }
+                            [pscustomobject]@{ Name = $n; Kind = $vals[$n][0]; Value = $vals[$n][1] }
+                        })
+                    }
+                    $r
+                }
+                Mock Read-TcpkRegKeySddl {
+                    if ("$($script:TT.KeyAcl[$Key])" -eq 'gone') { return [pscustomobject]@{ Ok = $true; Exists = $false; Key = $Key; View = $View; Sddl = ''; Error = '' } }
+                    if ("$($script:TT.KeyAcl[$Key])" -eq 'denied') { return [pscustomobject]@{ Ok = $false; Exists = $true; Key = $Key; View = $View; Sddl = ''; Error = 'access-denied' } }
+                    [pscustomobject]@{ Ok = $true; Exists = $true; Key = $Key; View = $View; Sddl = "TT|$Key"; Error = '' }
+                }
+                Mock Get-TcpkKeyAceList { [pscustomobject]@{ Ok = $true; NullDacl = $false; Aces = @($script:TT.KeyAcl["$Sddl".Substring(3)] | Where-Object { $_ }) } }
+                Mock Get-TcpkFileAceList {
+                    $script:TT.Opened.Add($Path)
+                    $a = $script:TT.Acl[$Path]
+                    if ("$a" -eq 'denied') { return [pscustomobject]@{ Ok = $false; NullDacl = $false; Aces = @() } }
+                    if (-not $a) { $a = $script:TT.Stock }
+                    [pscustomobject]@{ Ok = $true; NullDacl = $false; Aces = @($a) }
+                }
+                Mock Get-TcpkPlantGrants {
+                    $script:TT.Opened.Add($Path)
+                    $g = $script:TT.Plant[$Path]
+                    [pscustomobject]@{ Ok = ("$g" -ne 'denied'); Anchor = 'C:\'; Needed = ''; Grants = @($g | Where-Object { $_ -and $_ -ne 'denied' }) }
+                }
+                Mock Get-TcpkServiceDllFileState { if ($script:TT.Locked -contains $Path) { 'unreadable' } else { 'missing' } }
+                Mock Test-Path { $script:TT.Opened.Add("$LiteralPath"); $script:TT.Files -contains "$LiteralPath" }
+                Mock Find-TcpkTreeTwin {
+                    $t = $script:TT.Twins[$SystemPath]
+                    if ($t -eq 'unreadable') { return [pscustomobject]@{ Ok = $false; Found = $false; Twins = @(); Reason = 'system-file-unreadable' } }
+                    [pscustomobject]@{ Ok = $true; Found = [bool]$t; Twins = @($t | Where-Object { $_ }); Reason = '' }
+                }
+                Test-TcpkRegistryLoadPoints -Path $p -MaxKeys $n
+            }
+        }
+        function Rule([object[]]$Found, [string]$Id) { @($Found | Where-Object { $_.RuleId -eq $Id -and $_.Confidence -ne 'Skipped' }) }
+        function Skip([object[]]$Found, [string]$Id) { @($Found | Where-Object { $_.RuleId -eq $Id -and $_.Confidence -eq 'Skipped' }) }
+        function Census([object[]]$Found) { "$(@(Rule $Found 'loadpoint.census')[0].Evidence)" }
+    }
+    AfterAll { $env:SystemRoot = $script:SavedRoot; $env:ProgramData = $script:SavedData }
+
+    Context 'shell extensions' {
+        It 'finds a <Family> handler registered for <Class>' -ForEach @(
+            @{ Family = 'shell-context-menu'; Class = '.acme'; Sub = 'ContextMenuHandlers\Acme' }
+            @{ Family = 'shell-context-menu'; Class = 'Directory\Background'; Sub = 'ContextMenuHandlers\Acme' }
+            @{ Family = 'shell-context-menu'; Class = '*'; Sub = 'ContextMenuHandlers\Acme' }
+            @{ Family = 'shell-property-sheet'; Class = 'Acme.Document'; Sub = 'PropertySheetHandlers\Acme' }
+            @{ Family = 'shell-drag-drop'; Class = 'Folder'; Sub = 'DragDropHandlers\Acme' }
+            @{ Family = 'shell-copy-hook'; Class = 'Directory'; Sub = 'CopyHookHandlers\Acme' }
+            @{ Family = 'shell-type-handler'; Class = 'Acme.Document'; Sub = 'IconHandler' }
+            @{ Family = 'shell-type-handler'; Class = 'SystemFileAssociations\.acme'; Sub = '{e357fccd-a995-4576-b01f-234630154e96}' }
+        ) {
+            $dll = "$script:Acme\ext.dll"
+            $r = @(Invoke-Rlp -Files $dll -Reg @{ "$script:Cls\$Class\shellex\$Sub" = (Def $script:Id1) }, (Com $script:Id1 $dll))
+            $a = Rule $r 'loadpoint.app-registered'
+            $a.Count | Should -Be 1
+            $a[0].File | Should -Be $dll
+            $a[0].Severity | Should -Be 'LOW'
+            $a[0].AttributionBasis | Should -Be 'established-footprint'
+            $a[0].Title | Should -Match "registered $Family load point: ext\.dll"
+            $a[0].Evidence | Should -Match "families=$Family; registrations=1$"
+            (Rule $r 'loadpoint.writable').Count | Should -Be 0
+            (Skip $r 'loadpoint.census').Count | Should -Be 0
+        }
+        It 'does not take the interface ID of a type handler for its CLSID' {
+            $r = @(Invoke-Rlp -Reg @{ "$script:Cls\.acme\shellex\$($script:Thumb)" = @{} }, (Com $script:Thumb "$script:Acme\ext.dll"))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+            Census $r | Should -Match 'shell-type-handler entries=0 '
+        }
+        It 'takes the CLSID from the name of a handler key' {
+            $r = @(Invoke-Rlp -Reg @{ "$script:Cls\*\shellex\ContextMenuHandlers\$($script:Id1)" = (Def 'Acme menu') }, (Com $script:Id1 "$script:Acme\ext.dll"))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 1
+        }
+        It 'gives one finding for a DLL with many registrations and resolves it once' {
+            $dll = "$script:Acme\ext.dll"
+            $reg = @(Com $script:Id1 $dll; Com $script:Id2 $dll)
+            foreach ($i in 1..40) { $reg += @{ "$script:Cls\.acme$i\shellex\$($script:Thumb)" = (Def $script:Id1) } }
+            $reg += @{ "$script:Cls\*\shellex\ContextMenuHandlers\Acme" = (Def $script:Id2) }
+            $r = @(Invoke-Rlp -Files $dll -Reg $reg -Acl @{ $dll = $script:Write })
+            $a = Rule $r 'loadpoint.app-registered'
+            $a.Count | Should -Be 1
+            $a[0].Title | Should -Match 'registered shell extension load point'
+            $a[0].Evidence | Should -Match 'registrations=41$'
+            (Rule $r 'loadpoint.writable').Count | Should -Be 1
+            Census $r | Should -Match 'shell-type-handler entries=40 processed=1 resolved=1 in-tree=1'
+            @($script:Last.Reads | Where-Object { $_ -like "64|HKLM*\CLSID\$($script:Id1)\InprocServer32" }).Count | Should -Be 1
+        }
+        It 'does not let the cap hide a handler behind many registrations of another' {
+            $reg = @(Com $script:Id1 'C:\Other\o.dll'; Com $script:Id2 "$script:Acme\ext.dll")
+            foreach ($i in 1..30) { $reg += @{ "$script:Cls\.a$i\shellex\IconHandler" = (Def $script:Id1) } }
+            $reg += @{ "$script:Cls\.z\shellex\IconHandler" = (Def $script:Id2) }
+            $r = @(Invoke-Rlp -Reg $reg -MaxKeys 20)
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 1
+            Census $r | Should -Match 'capped-families=none'
+        }
+        It 'names a family that was capped and keeps its count' {
+            $reg = @(foreach ($i in 10..34) { @{ "$script:Cls\.a$i\shellex\IconHandler" = (Def "{11111111-2222-3333-4444-5555555555$i}") } })
+            $r = @(Invoke-Rlp -Reg $reg -MaxKeys 20)
+            Census $r | Should -Match 'shell-type-handler entries=25 processed=20 '
+            Census $r | Should -Match 'capped-families=shell-type-handler'
+        }
+        It 'finds a handler whose server is registered for 32-bit processes only, and says who loads it' {
+            $dll = "$script:Acme\ext32.dll"
+            $r = @(Invoke-Rlp -Files $dll -Reg @{ "$script:Cls\*\shellex\ContextMenuHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 $dll -View '32'))
+            $a = Rule $r 'loadpoint.app-registered'
+            $a.Count | Should -Be 1
+            $a[0].Evidence | Should -Match 'loaded-by=32-bit processes'
+        }
+        It 'grades a replaceable DLL <Case>: <Sev> <Conf>' -ForEach @(
+            @{ Case = 'registered for all users'; Hive = 'HKLM'; Com = 'HKLM'; Sev = 'HIGH'; Conf = 'Confirmed' }
+            @{ Case = 'with the handler key in HKCU'; Hive = 'HKCU'; Com = 'HKLM'; Sev = 'LOW'; Conf = 'Confirmed' }
+            @{ Case = 'with the CLSID in HKCU'; Hive = 'HKLM'; Com = 'HKCU'; Sev = 'LOW'; Conf = 'Confirmed' }
+        ) {
+            $dll = "$script:Acme\ext.dll"
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -Reg @{ "$Hive\SOFTWARE\Classes\*\shellex\ContextMenuHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 $dll -Hive $Com))
+            $w = Rule $r 'loadpoint.writable'
+            $w.Count | Should -Be 1
+            $w[0].Severity | Should -Be $Sev
+            $w[0].Confidence | Should -Be $Conf
+            $w[0].Evidence | Should -Match 'how=replace'
+            $w[0].Evidence | Should -Match 'loader-class=none-found'
+            $w[0].Evidence | Should -Not -Match 'boundary=true'
+        }
+        It 'grades the DLL by the registration with the widest effect' {
+            $dll = "$script:Acme\ext.dll"
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -Reg `
+                @{ 'HKCU\SOFTWARE\Classes\.a\shellex\ContextMenuHandlers\Acme' = (Def $script:Id1) },
+                @{ "$script:Cls\.b\shellex\PropertySheetHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 $dll))
+            $w = Rule $r 'loadpoint.writable'
+            $w.Count | Should -Be 1
+            $w[0].Severity | Should -Be 'HIGH'
+            # One handler for all users, whose CLSID the scanning user also has in HKCU.
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -Reg `
+                @{ "$script:Cls\.b\shellex\PropertySheetHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 $dll -Hive 'HKCU'), (Com $script:Id1 $dll))
+            @((Rule $r 'loadpoint.writable').Severity) | Should -Be @('HIGH')
+        }
+        It 'keeps a path with a per-user variable to the user it was resolved for' {
+            $script:Saved = $env:LOCALAPPDATA
+            $env:LOCALAPPDATA = 'C:\Users\me\AppData\Local'
+            try {
+                $dll = 'C:\Users\me\AppData\Local\Acme\ext.dll'
+                $r = @(Invoke-Rlp -Path 'C:\Users\me\AppData\Local\Acme' -Files $dll -Acl @{ $dll = $script:Write } -Reg `
+                    @{ "$script:Cls\*\shellex\ContextMenuHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 '%LOCALAPPDATA%\Acme\ext.dll' -Kind 'ExpandString'))
+            } finally { $env:LOCALAPPDATA = $script:Saved }
+            $w = Rule $r 'loadpoint.writable'
+            $w.Count | Should -Be 1
+            $w[0].Severity | Should -Be 'LOW'
+        }
+        It 'does not claim a load through text the registry does not expand' {
+            $dll = "$script:Acme\ext.dll"
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -Reg `
+                @{ "$script:Cls\*\shellex\ContextMenuHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 '%ProgramFiles%\Acme\ext.dll'))
+            (Rule $r 'loadpoint.writable')[0].Confidence | Should -Be 'Inferred'
+        }
+        It 'resolves the parent of a relative segment before comparing with the tree' {
+            $r = @(Invoke-Rlp -Reg @{ "$script:Cls\*\shellex\ContextMenuHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 "$script:Acme\..\Other\ext.dll"))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+            Census $r | Should -Match 'out-of-tree=1;'
+        }
+        It 'reads the list <Family>: <Sev> <Conf>' -ForEach @(
+            @{ Family = 'shell-icon-overlay'; Key = 'Explorer\ShellIconOverlayIdentifiers\ Acme'; Value = ''; Data = 'ID'; Sev = 'HIGH'; Conf = 'Confirmed'; Hook = '' }
+            @{ Family = 'shell-service-object'; Key = 'Explorer\ShellServiceObjects\ID'; Value = 'AutoStart'; Data = ''; Sev = 'MEDIUM'; Conf = 'Inferred'; Hook = '' }
+            @{ Family = 'shell-preview-list'; Key = 'PreviewHandlers'; Value = 'ID'; Data = 'Acme preview'; Sev = 'MEDIUM'; Conf = 'Inferred'; Hook = '' }
+            @{ Family = 'shell-execute-hook'; Key = 'Explorer\ShellExecuteHooks'; Value = 'ID'; Data = ''; Sev = 'HIGH'; Conf = 'Confirmed'; Hook = '1' }
+            @{ Family = 'shell-execute-hook'; Key = 'Explorer\ShellExecuteHooks'; Value = 'ID'; Data = ''; Sev = 'LOW'; Conf = 'Confirmed'; Hook = '' }
+        ) {
+            $dll = "$script:Acme\ext.dll"
+            $reg = @{ "$script:Cv\$($Key.Replace('ID', $script:Id1))" = @{ $Value.Replace('ID', $script:Id1) = @('String', $Data.Replace('ID', $script:Id1)) } }
+            if ($Hook) { $reg["$script:Cv\Policies\Explorer"] = @{ EnableShellExecuteHooks = @('DWord', 1) } }
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -Reg $reg, (Com $script:Id1 $dll))
+            $w = Rule $r 'loadpoint.writable'
+            $w.Count | Should -Be 1
+            "$($w[0].Severity) $($w[0].Confidence)" | Should -Be "$Sev $Conf"
+            Census $r | Should -Match "$Family entries=1 processed=1 resolved=1 in-tree=1"
+            if ($Family -eq 'shell-execute-hook' -and -not $Hook) { (Rule $r 'loadpoint.app-registered')[0].Severity | Should -Be 'INFO' }
+        }
+        It 'does not claim that execute hooks are off when the policy was not read' {
+            $dll = "$script:Acme\ext.dll"
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -Unread "$script:Cv\Policies\Explorer" -Reg `
+                @{ "$script:Cv\Explorer\ShellExecuteHooks" = @{ $script:Id1 = @('String', '') } }, (Com $script:Id1 $dll))
+            $w = Rule $r 'loadpoint.writable'
+            "$($w[0].Severity) $($w[0].Confidence)" | Should -Be 'MEDIUM Inferred'
+            (Skip $r 'loadpoint.census')[0].Evidence | Should -Match 'Policies\\Explorer \(access-denied\)'
+        }
+        It 'does not read the 32-bit copy of a list that only Explorer uses' {
+            $r = @(Invoke-Rlp -Reg @{ "32|$script:Cv\Explorer\ShellServiceObjects\$($script:Id1)" = @{} }, (Com $script:Id1 "$script:Acme\a32.dll" -View '32'))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+        }
+        It 'looks up a preview handler of the scanning user in both CLSID views' {
+            $r = @(Invoke-Rlp -Reg @{ 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\PreviewHandlers' = @{ $script:Id1 = @('String', 'Acme') } }, (Com $script:Id1 "$script:Acme\a32.dll" -View '32'))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 1
+            Census $r | Should -Match 'shell-preview-list entries=1 '
+        }
+        It 'reads the 32-bit copy of a list with the 32-bit CLSID key' {
+            $r = @(Invoke-Rlp -Reg @{ "32|$script:Cv\Explorer\ShellIconOverlayIdentifiers\Acme" = (Def $script:Id1) }, (Com $script:Id1 "$script:Acme\a64.dll"), (Com $script:Id1 "$script:Acme\a32.dll" -View '32'))
+            @((Rule $r 'loadpoint.app-registered').File) | Should -Be @("$script:Acme\a32.dll")
+        }
+        It 'asks each class once, and reads a 32-bit Windows in one view' {
+            $reg = @{ "$script:Cls\.a\shellex\IconHandler" = (Def $script:Id1); "$script:Cls\.b" = @{}; "$script:Cls\.c" = @{} }
+            $null = @(Invoke-Rlp -Reg $reg)
+            @($script:Last.Reads | Where-Object { $_ -like '*\Classes\.?\shellex' }).Count | Should -Be 3
+            $r = @(Invoke-Rlp -Os64 $false -Reg $reg, (Com $script:Id1 "$script:Acme\ext.dll"))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 1
+            @($script:Last.Reads | Where-Object { $_ -notlike 'Default|*' }).Count | Should -Be 0
+        }
+        It 'counts a handler once in the census, however many hives and views hold its CLSID' {
+            $ov = 'Explorer\ShellIconOverlayIdentifiers\Other'
+            $reg = @{ "$script:Cls\.a\shellex\IconHandler" = (Def $script:Id1); "$script:Cls\.b\shellex\IconHandler" = (Def $script:Id2)
+                "$script:Cv\$ov" = (Def $script:Id1); "32|$script:Cv\$ov" = (Def $script:Id1) },
+                (Com $script:Id1 'C:\Other\o.dll'), (Com $script:Id1 'C:\Other\o32.dll' -View '32'), (Com $script:Id1 'C:\Other\u.dll' -Hive 'HKCU'),
+                (Com $script:Id2 'mscoree.dll'), (Com $script:Id2 'mscoree.dll' -View '32')
+            $r = @(Invoke-Rlp -Reg $reg)
+            # Two icon handlers, one of them a bare name, and one overlay in the list of each view.
+            (Rule $r 'loadpoint.census')[0].Title | Should -Match ': 4 registered, 4 examined, 3 outside the audited tree$'
+            Census $r | Should -Match 'shell-type-handler entries=2 processed=2 resolved=1 in-tree=0'
+            Census $r | Should -Match 'shell-icon-overlay entries=2 processed=2 resolved=2 in-tree=0'
+            Census $r | Should -Match 'entries-total=4; processed-total=4; out-of-tree=3; unresolved=1;'
+        }
+        It 'does not say that Explorer itself loads a preview handler' {
+            $dll = "$script:Acme\prev.dll"
+            $r = @(Invoke-Rlp -Files $dll -Reg @{ "$script:Cls\.acme\shellex\{8895b1c6-b41f-4c1c-a562-0d564250836f}" = (Def $script:Id1) }, (Com $script:Id1 $dll))
+            (Rule $r 'loadpoint.app-registered')[0].Evidence | Should -Match 'loaded-by=[^;]*previews and thumbnails: a separate host process'
+        }
+        It 'says so when the time for the sweep runs out' {
+            $u = InModuleScope TCPK {
+                Mock Test-TcpkCheckBudgetExpired { $true }
+                Mock Read-TcpkRegKeyRaw { [pscustomobject]@{ Ok = $true; Exists = $true; Values = @(); SubKeyNames = @('.a', '.b'); Error = '' } }
+                $l = New-Object 'System.Collections.Generic.List[string]'
+                $null = @(Get-TcpkShellExRegistrations -Hive 'HKLM' -Unread $l)
+                $l.ToArray()
+            }
+            @($u).Count | Should -Be 1
+            $u | Should -Match '2 of 2 classes: the time for this check ran out'
+        }
+    }
+
+    Context 'credential providers' {
+        It 'grades a replaceable <Source>: <Conf>, boundary <Boundary>' -ForEach @(
+            @{ Source = 'credential-provider'; Key = 'Credential Providers'; Conf = 'Confirmed'; Boundary = $true }
+            @{ Source = 'credential-provider-filter'; Key = 'Credential Provider Filters'; Conf = 'Confirmed'; Boundary = $true }
+            @{ Source = 'plap-provider'; Key = 'PLAP Providers'; Conf = 'Inferred'; Boundary = $false }
+        ) {
+            $dll = "$script:Acme\cp.dll"
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -Reg @{ "$script:Auth\$Key\$($script:Id1)" = (Def 'Acme') }, (Com $script:Id1 $dll))
+            $a = Rule $r 'loadpoint.app-registered'
+            $a.Count | Should -Be 1
+            $a[0].Severity | Should -Be 'MEDIUM'
+            $w = Rule $r 'loadpoint.writable'
+            $w.Count | Should -Be 1
+            $w[0].Severity | Should -Be 'HIGH'
+            $w[0].Confidence | Should -Be $Conf
+            $w[0].Evidence | Should -Match 'loader-class=system'
+            ($w[0].Evidence -match 'boundary=true') | Should -Be $Boundary
+            # The attack graph reads this phrase as a measured SYSTEM loader.
+            ($w[0].Evidence -match 'loaded-by=[^;]*\bas SYSTEM\b') | Should -Be $Boundary
+        }
+        It 'grades a missing DLL that a standard user can create' {
+            $dll = "$script:Acme\gone\cp.dll"
+            $r = @(Invoke-Rlp -Plant @{ $dll = 'BUILTIN\Users -> AppendData/AddSubdirectory' } -Reg @{ "$script:Auth\Credential Provider Filters\$($script:Id1)" = @{} }, (Com $script:Id1 $dll))
+            $w = Rule $r 'loadpoint.writable'
+            $w[0].Severity | Should -Be 'HIGH'
+            $w[0].Evidence | Should -Match 'dll-present=False; .*how=create; .*boundary=true'
+        }
+        It 'grades a provider that is turned off LOW without a boundary' {
+            $dll = "$script:Acme\cp.dll"
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -Reg @{ "$script:Auth\Credential Providers\$($script:Id1)" = @{ Disabled = @('DWord', 1) } }, (Com $script:Id1 $dll))
+            $w = Rule $r 'loadpoint.writable'
+            $w[0].Severity | Should -Be 'LOW'
+            $w[0].Evidence | Should -Not -Match 'boundary=true|as SYSTEM'
+            $w[0].Evidence | Should -Match 'Disabled=1'
+            (Rule $r 'loadpoint.app-registered')[0].Severity | Should -Be 'LOW'
+        }
+        It 'does not resolve through <Case>, which LogonUI never reads' -ForEach @(
+            @{ Case = 'the hive of the scanning user'; Hive = 'HKCU'; View = '' }
+            @{ Case = 'the 32-bit registry view'; Hive = 'HKLM'; View = '32' }
+        ) {
+            $r = @(Invoke-Rlp -Reg @{ "$script:Auth\Credential Providers\$($script:Id1)" = @{} }, (Com $script:Id1 "$script:Acme\cp.dll" -Hive $Hive -View $View))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+            Census $r | Should -Match 'unresolved=1;'
+        }
+        It 'does not resolve a per-user variable with the value of the scanning user' {
+            $script:Saved = $env:APPDATA
+            $env:APPDATA = 'C:\Program Files'
+            try { $r = @(Invoke-Rlp -Reg @{ "$script:Auth\Credential Providers\$($script:Id1)" = @{} }, (Com $script:Id1 '%APPDATA%\Acme\cp.dll' -Kind 'ExpandString')) }
+            finally { $env:APPDATA = $script:Saved }
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+        }
+        It 'skips a key name that is no CLSID' {
+            $r = @(Invoke-Rlp -Reg @{ "$script:Auth\Credential Providers\x" = @{} }, (Com 'x' "$script:Acme\cp.dll"))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+        }
+    }
+
+    Context 'print families' {
+        It 'ties a <Source> in a Windows directory to the target by hash' -ForEach @(
+            @{ Source = 'print-monitor'; At = 'C:\Windows\System32\acme.dll' }
+            @{ Source = 'print-provider'; At = 'C:\Windows\System32\acme.dll' }
+            @{ Source = 'print-processor'; At = 'C:\Windows\System32\spool\prtprocs\x64\acme.dll' }
+        ) {
+            $reg = switch ($Source) {
+                'print-monitor' { Monitor 'acme.dll' }
+                'print-provider' { @{ "$script:Print\Providers\Acme" = @{ Name = @('String', 'acme.dll') }; "$script:Print\Providers" = @{ Order = @('MultiString', @('LanMan Print Services', 'Acme')) } } }
+                'print-processor' { Processor 'acme.dll' }
+            }
+            $r = @(Invoke-Rlp -Files $At -Twins @{ $At = "$script:Acme\drv\acme.dll" } -Reg $reg, (Spool))
+            $a = Rule $r 'loadpoint.app-registered'
+            $a.Count | Should -Be 1
+            $a[0].File | Should -Be $At
+            $a[0].Severity | Should -Be 'MEDIUM'
+            $a[0].Evidence | Should -Match 'attribution=sha256-twin; twin=C:\\Program Files\\Acme\\drv\\acme\.dll'
+            $a[0].Evidence | Should -Match 'load-state=active'
+            # System32 as Windows installs it.
+            (Rule $r 'loadpoint.writable').Count | Should -Be 0
+            (Rule $r 'loadpoint.key-writable').Count | Should -Be 0
+            Census $r | Should -Match "$Source entries=1 processed=1 resolved=1 in-tree=0 hash-twin=1"
+        }
+        It 'leaves a DLL with the same name and other bytes in the census' {
+            $r = @(Invoke-Rlp -Files "$script:Sys\acme.dll", "$script:Acme\acme.dll" -Reg (Monitor 'acme.dll'), (Spool))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+            Census $r | Should -Match 'out-of-tree=1;'
+            Census $r | Should -Match 'print-monitor:acme\.dll'
+        }
+        It 'does not look for a twin of a file outside Windows' {
+            $r = @(Invoke-Rlp -Twins @{ 'C:\Other\acme.dll' = "$script:Acme\acme.dll" } -Reg (Monitor 'C:\Other\acme.dll'), (Spool))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+        }
+        It 'says so when the bytes could not be compared' {
+            $r = @(Invoke-Rlp -Twins @{ "$script:Sys\acme.dll" = 'unreadable' } -Reg (Monitor 'acme.dll'), (Spool))
+            (Skip $r 'loadpoint.census')[0].Evidence | Should -Match 'acme\.dll \(not compared with the files of the target'
+        }
+        It 'uses a twin for a bare COM server name, and nothing without one' {
+            $reg = @{ "$script:Cls\*\shellex\ContextMenuHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 'ext.dll')
+            (Rule @(Invoke-Rlp -Files "$script:Sys\ext.dll" -Twins @{ "$script:Sys\ext.dll" = "$script:Acme\ext.dll" } -Reg $reg) 'loadpoint.app-registered').Count | Should -Be 1
+            $r = @(Invoke-Rlp -Files "$script:Sys\ext.dll" -Reg $reg)
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+            Census $r | Should -Match 'out-of-tree=0; unresolved=1;'
+        }
+        It 'ties nothing to a system-wide -Path' {
+            $env:ProgramData = 'C:\ProgramData'
+            $r = @(Invoke-Rlp -Path 'C:\Windows' -Files "$script:Sys\acme.dll" -Twins @{ "$script:Sys\acme.dll" = 'C:\Windows\x\acme.dll' } -Reg (Monitor 'acme.dll'), (Spool))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 0
+            (Skip $r 'loadpoint.app-registered').Count | Should -Be 1
+        }
+        It 'takes a processor from <Want>' -ForEach @(
+            @{ Value = 'acme.dll'; Env = 'Windows x64'; Dir = 'x64'; Arch = 'AMD64'; Want = 'C:\Windows\System32\spool\prtprocs\x64\acme.dll' }
+            @{ Value = 'acme.dll'; Env = 'Windows x64'; Dir = ''; Arch = 'AMD64'; Want = 'C:\Windows\System32\spool\prtprocs\x64\acme.dll' }
+            @{ Value = '..\acme.dll'; Env = 'Windows ARM64'; Dir = 'ARM64'; Arch = 'ARM64'; Want = 'C:\Windows\System32\spool\prtprocs\acme.dll' }
+            @{ Value = '..\..\..\..\..\Program Files\Acme\pp.dll'; Env = 'Windows x64'; Dir = 'x64'; Arch = 'AMD64'; Want = 'C:\Program Files\Acme\pp.dll' }
+        ) {
+            $r = @(Invoke-Rlp -Files $Want -Twins @{ $Want = "$script:Acme\t.dll" } -Acl @{ $Want = $script:Write } -Reg (Processor $Value $Env $Dir), (Spool 2 $Arch))
+            $w = Rule $r 'loadpoint.writable'
+            $w.Count | Should -Be 1
+            $w[0].File | Should -Be $Want
+            "$($w[0].Severity) $($w[0].Confidence)" | Should -Be 'HIGH Confirmed'
+            $w[0].Evidence | Should -Match 'boundary=true'
+        }
+        It 'grades a replaceable DLL of <Case>: <Want>' -ForEach @(
+            @{ Case = 'a monitor'; What = 'mon'; Start = 2; Arch = 'AMD64'; Want = 'HIGH Confirmed True' }
+            @{ Case = 'a monitor while the spooler is disabled'; What = 'mon'; Start = 4; Arch = 'AMD64'; Want = 'LOW Confirmed False' }
+            @{ Case = 'a monitor when the start type is missing'; What = 'mon'; Start = -1; Arch = 'AMD64'; Want = 'HIGH Inferred False' }
+            @{ Case = 'a processor registered with a full path'; What = 'proc'; Start = 2; Arch = 'AMD64'; Want = 'HIGH Inferred False' }
+            @{ Case = 'a processor of another architecture'; What = 'rel'; Start = 2; Arch = 'ARM64'; Want = 'LOW Confirmed False' }
+            @{ Case = 'a processor when the architecture is not known'; What = 'rel'; Start = 2; Arch = ''; Want = 'HIGH Inferred False' }
+            @{ Case = 'a provider in the Order list'; What = 'prov'; Order = 'Acme'; Start = 2; Arch = 'AMD64'; Want = 'HIGH Confirmed True' }
+            @{ Case = 'a provider that is not in the Order list'; What = 'prov'; Order = 'LanMan Print Services'; Start = 2; Arch = 'AMD64'; Want = 'HIGH Inferred False' }
+        ) {
+            $dll = "$script:Acme\acme.dll"
+            $reg = switch ($What) {
+                'mon' { Monitor $dll }
+                'proc' { Processor $dll }
+                'rel' { Processor '..\..\..\..\..\Program Files\Acme\acme.dll' }
+                'prov' { @{ "$script:Print\Providers\Acme" = @{ Name = @('String', $dll) }; "$script:Print\Providers" = @{ Order = @('MultiString', @($Order)) } } }
+            }
+            $sp = Spool $Start $Arch
+            if ($Start -lt 0) { $sp['HKLM\SYSTEM\CurrentControlSet\Services\Spooler'] = @{} }
+            $k = @($reg.Keys | Where-Object { $_ -match '\\(Acme|Acme Port|AcmeProc)$' })[0]
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -KeyAcl @{ $k = $script:KeySet } -Reg $reg, $sp)
+            # The key that names the DLL is graded like the DLL.
+            foreach ($id in 'loadpoint.writable', 'loadpoint.key-writable') {
+                $w = Rule $r $id
+                $w.Count | Should -Be 1 -Because $id
+                "$($w[0].Severity) $($w[0].Confidence) $($w[0].Evidence -match 'boundary=true')" | Should -Be $Want -Because $id
+                $w[0].Evidence | Should -Match 'loader=service:Spooler:LocalSystem; loader-class=system'
+                ($w[0].Evidence -match '\bas SYSTEM\b') | Should -Be ($Want -like '*True') -Because $id
+            }
+        }
+        It 'does not count DELETE, AddFile below ProgramData or stock rights, and grades AddFile elsewhere one step down' {
+            $at = { param($Dir, $DirAcl, $FileAcl)
+                $a = @{ $Dir = $DirAcl; "$Dir\m.dll" = $FileAcl }
+                Rule @(Invoke-Rlp -Path $Dir -Files "$Dir\m.dll" -Acl $a -Reg (Monitor "$Dir\m.dll"), (Spool)) 'loadpoint.writable'
+            }
+            @(& $at 'C:\Program Files\Acme' $script:Stock $script:Stock).Count | Should -Be 0
+            @(& $at 'C:\Program Files\Acme' $script:Stock @((Ace 'S-1-5-32-545' 0x1300A9))).Count | Should -Be 0
+            @(& $at 'C:\ProgramData\Acme' $script:AddFile $script:Stock).Count | Should -Be 0
+            # Everyone is not whom Windows gives that right to.
+            @(& $at 'C:\ProgramData\Acme' @((Ace 'S-1-1-0' 0x1201BF)) $script:Stock).Count | Should -Be 1
+            $w = @(& $at 'C:\Acme' $script:AddFile $script:Stock)
+            $w.Count | Should -Be 1
+            $w[0].Severity | Should -Be 'MEDIUM'
+            $w[0].Evidence | Should -Match 'how=plant'
+            $w[0].Evidence | Should -Not -Match 'boundary=true'
+        }
+        It 'never opens a DLL on <Case>' -ForEach @(
+            @{ Case = 'a share'; Root = '\\srv\share\Acme' }
+            @{ Case = 'a mapped drive'; Root = 'S:\Acme' }
+        ) {
+            $r = @(Invoke-Rlp -Path $Root -Reg (Monitor "$Root\m.dll"), (Spool))
+            (Rule $r 'loadpoint.app-registered')[0].Evidence | Should -Match 'dll-present=not-checked'
+            (Skip $r 'loadpoint.acl-unreadable')[0].Evidence | Should -Match 'm\.dll \(network path, not opened\)'
+            @($script:Last.Opened | Where-Object { $_ -like '*m.dll' -or $_ -eq $Root }).Count | Should -Be 0
+        }
+        It 'names a DLL it could not look at: <Case>' -ForEach @(
+            @{ Case = 'the directory cannot be read'; Locked = @('C:\Program Files\Acme\m.dll'); Files = @(); Acl = @{} }
+            @{ Case = 'the ACL is refused'; Locked = @(); Files = @('C:\Program Files\Acme\m.dll'); Acl = @{ 'C:\Program Files\Acme\m.dll' = 'denied' } }
+        ) {
+            $dll = "$script:Acme\m.dll"
+            $r = @(Invoke-Rlp -Files $Files -Locked $Locked -Acl $Acl -Plant @{ $dll = 'BUILTIN\Users -> WriteData/AddFile' } -Reg (Monitor $dll), (Spool))
+            (Rule $r 'loadpoint.writable').Count | Should -Be 0
+            (Skip $r 'loadpoint.acl-unreadable')[0].Evidence | Should -Match 'm\.dll'
+        }
+        It 'keeps text from the registry out of the evidence tokens' {
+            $r = @(Invoke-Rlp -Reg @{ "$script:Print\Monitors\x; boundary=true" = @{ Driver = @('String', "$script:Acme\m.dll") } }, (Spool 4))
+            (Rule $r 'loadpoint.app-registered')[0].Evidence | Should -Not -Match '; boundary=true'
+        }
+    }
+
+    Context 'the key that names the DLL' {
+        It 'reports the server key of a credential provider whose DLL is protected' {
+            $dll = "$script:Acme\cp.dll"
+            $k = "$script:Cls\CLSID\$($script:Id1)\InprocServer32"
+            $r = @(Invoke-Rlp -Files $dll -KeyAcl @{ $k = $script:KeySet } -Reg @{ "$script:Auth\Credential Providers\$($script:Id1)" = @{} }, (Com $script:Id1 $dll))
+            (Rule $r 'loadpoint.writable').Count | Should -Be 0
+            $w = Rule $r 'loadpoint.key-writable'
+            $w.Count | Should -Be 1
+            $w[0].File | Should -Be $k
+            "$($w[0].Severity) $($w[0].Confidence)" | Should -Be 'HIGH Confirmed'
+            $w[0].Evidence | Should -Match 'value=\(default\); .*grants=.* -> SetValue,CreateSubKey.*loader-class=system; load-state=active; boundary=true'
+        }
+        It 'grades a server key by the entry that is loaded when another entry with it is <Case>' -ForEach @(
+            @{ Case = 'turned off'; Off = 'Credential Providers'; Want = 'HIGH Confirmed True' }
+            @{ Case = 'turned off and the rest is not certain'; Off = 'Credential Providers'; Other = 'PLAP Providers'; Want = 'HIGH Inferred False' }
+        ) {
+            if (-not $Other) { $Other = 'Credential Provider Filters' }
+            $dll = "$script:Acme\cp.dll"
+            $r = @(Invoke-Rlp -Files $dll -KeyAcl @{ "$script:Cls\CLSID\$($script:Id1)\InprocServer32" = $script:KeySet } -Reg `
+                @{ "$script:Auth\$Off\$($script:Id1)" = @{ Disabled = @('DWord', 1) }; "$script:Auth\$Other\$($script:Id1)" = @{} }, (Com $script:Id1 $dll))
+            $w = Rule $r 'loadpoint.key-writable'
+            $w.Count | Should -Be 1
+            "$($w[0].Severity) $($w[0].Confidence) $($w[0].Evidence -match 'boundary=true')" | Should -Be $Want
+        }
+        It 'does not report <Case>' -ForEach @(
+            @{ Case = 'read access'; Mask = 0x20019; Sid = 'S-1-5-32-545' }
+            @{ Case = 'the right to create subkeys'; Mask = 0x4; Sid = 'S-1-5-32-545' }
+            @{ Case = 'full control for Administrators'; Mask = 0xF003F; Sid = 'S-1-5-32-544' }
+        ) {
+            $r = @(Invoke-Rlp -KeyAcl @{ "$script:Print\Monitors\Acme Port" = @((Ace $Sid $Mask)) } -Reg (Monitor "$script:Acme\m.dll"), (Spool))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 1
+            (Rule $r 'loadpoint.key-writable').Count | Should -Be 0
+        }
+        It 'does not read the key of a registration that is not the target''s, or of a shell extension' {
+            $r = @(Invoke-Rlp -KeyAcl @{ "$script:Print\Monitors\Acme Port" = $script:KeySet; "$script:Cls\CLSID\$($script:Id1)\InprocServer32" = $script:KeySet } -Reg `
+                (Monitor 'C:\Other\m.dll'), (Spool), @{ "$script:Cls\*\shellex\ContextMenuHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 "$script:Acme\ext.dll"))
+            (Rule $r 'loadpoint.app-registered').Count | Should -Be 1
+            (Rule $r 'loadpoint.key-writable').Count | Should -Be 0
+        }
+        It 'does not blame the parent of a key that is gone' {
+            $r = @(Invoke-Rlp -KeyAcl @{ "$script:Print\Monitors\Acme Port" = 'gone'; "$script:Print\Monitors" = $script:KeySet } -Reg (Monitor "$script:Acme\m.dll"), (Spool))
+            (Rule $r 'loadpoint.key-writable').Count | Should -Be 0
+        }
+        It 'names a key whose ACL was refused' {
+            $r = @(Invoke-Rlp -KeyAcl @{ "$script:Print\Monitors\Acme Port" = 'denied' } -Reg (Monitor "$script:Acme\m.dll"), (Spool))
+            (Rule $r 'loadpoint.key-writable').Count | Should -Be 0
+            (Skip $r 'loadpoint.key-acl-unreadable')[0].Evidence | Should -Match 'Monitors\\Acme Port \(access-denied\)'
+        }
+    }
+
+    Context 'what was not read' {
+        It 'names <_>' -ForEach @(
+            'HKLM\SYSTEM\CurrentControlSet\Control\Print\Monitors', 'HKLM\SYSTEM\CurrentControlSet\Control\Print\Providers'
+            'HKLM\SYSTEM\CurrentControlSet\Control\Print\Environments', 'HKLM\SYSTEM\CurrentControlSet\Services\Spooler'
+            'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Provider Filters'
+            'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\PLAP Providers'
+            'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellServiceObjects'
+            'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers\Acme'
+            'HKLM\SOFTWARE\Classes', 'HKCU\SOFTWARE\Classes', 'HKLM\SOFTWARE\Classes\.acme\shellex'
+        ) {
+            $r = @(Invoke-Rlp -Unread $_ -Reg @{ "$script:Cls\.acme\shellex\IconHandler" = (Def $script:Id1) }, @{ "$script:Cv\Explorer\ShellIconOverlayIdentifiers\Acme" = (Def $script:Id2) })
+            $s = Skip $r 'loadpoint.census'
+            $s.Count | Should -Be 1
+            $s[0].Evidence | Should -Match ([regex]::Escape("$_ (access-denied)"))
+        }
+        It 'forgets the files of an earlier run' {
+            InModuleScope TCPK { $script:TcpkTreeTwinIndex = @{ old = 1 } }
+            $null = @(Invoke-Rlp)
+            InModuleScope TCPK { $script:TcpkTreeTwinIndex.Count } | Should -Be 0
+        }
     }
 }

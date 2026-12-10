@@ -81,7 +81,8 @@ function Test-TcpkPythonCallsites {
     $item = Get-Item -LiteralPath $Path
     if ($item.PSIsContainer) {
         try {
-            $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File -ErrorAction SilentlyContinue |
+            # Loop-safe walk: a junction loop in the target cannot hang the scan.
+            $files = @(Get-TcpkChildItemSafe -Path $Path -File |
                        Where-Object {
                            $_.Extension -in '.py','.pyw' -and
                            $_.Length -lt 524288 -and

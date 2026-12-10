@@ -4,21 +4,36 @@ function Test-TcpkProcessDacl {
     E15. Running-process DACL -- injectable by low-privileged users?
 
 .DESCRIPTION
-    Reads the target process's discretionary ACL (GetSecurityInfo) and flags any
-    ACE that grants a LOW-PRIVILEGE well-known group (Everyone / Authenticated
-    Users / Users / INTERACTIVE / Anonymous) one of the takeover rights:
-    PROCESS_VM_WRITE, PROCESS_CREATE_THREAD, PROCESS_VM_OPERATION,
-    PROCESS_DUP_HANDLE, WRITE_DAC, WRITE_OWNER, or PROCESS_ALL_ACCESS.
+    Reads the target process's discretionary ACL (GetSecurityInfo) and flags a
+    LOW-PRIVILEGE group (Everyone, Authenticated Users, Users, INTERACTIVE, Domain
+    Users and the other well-known low-privilege SIDs) that holds one of the takeover
+    rights: PROCESS_VM_WRITE, PROCESS_CREATE_THREAD, PROCESS_VM_OPERATION,
+    PROCESS_DUP_HANDLE, PROCESS_CREATE_PROCESS, WRITE_DAC or WRITE_OWNER.
 
-    Such a grant lets an unprivileged local user inject code into the process
-    (or rewrite its DACL). Whether that is an ESCALATION is measured, not assumed:
-    the process integrity level is read and the severity set from it. The granted
-    principals run at Medium, so a Medium target is level with them (code
-    injection, no boundary crossed, MEDIUM), a High or System target is above them
-    (escalation, HIGH), and a Low target is below them (LOW). An unreadable
-    integrity level stays HIGH, because an unmeasured boundary must not read as an
-    absent one. The process owner's own full-control ACE is intentionally ignored
-    (that is normal, not a finding).
+    Groups are matched by SID and rights by PROCESS access bits, after the generic bits
+    are mapped and the rights denied to the group or to every standard user are removed.
+    Query, read, terminate and synchronize rights are not takeover rights and are not
+    reported. A process with a NULL DACL grants everything to everyone and is reported.
+
+    Whether such a grant is an ESCALATION is measured, not assumed. Windows compares
+    integrity levels before it reads the DACL: a process object normally carries a label
+    with the level of its token and the no-write-up policy, and a caller below that label
+    is refused all of these rights whatever the DACL grants. So both the label of the
+    process object and the integrity level of its token are read:
+
+      LOW     Confirmed  the label stops the granted group. A standard user runs at
+                         Medium, so this is the normal case for a High or System process.
+                         The grant is still wrong: it serves a caller at the level of the
+                         label that is in the group, such as a service account.
+      HIGH    Confirmed  the label lets the group through and the token is High or System
+      MEDIUM  Confirmed  the same for a Medium token: another standard user of the host can
+                         run code as the user of the process
+      LOW     Confirmed  the same for a token below Medium
+      HIGH    Inferred   the integrity level of the token could not be read. An unmeasured
+                         boundary must not read as an absent one.
+
+    A label that could not be read makes any of them Inferred. The process owner's own
+    full-control ACE is intentionally ignored (that is normal, not a finding).
 
 .PARAMETER ProcessName
     Name of the running process (no .exe).
@@ -34,50 +49,6 @@ function Test-TcpkProcessDacl {
 
     if (-not (Assert-TcpkWindows 'Test-TcpkProcessDacl')) { return }
 
-    if (-not ('Tcpk.ProcDacl' -as [type])) {
-        Add-Type -Namespace 'Tcpk' -Name 'ProcDacl' -MemberDefinition @'
-[DllImport("kernel32.dll", SetLastError=true)]
-public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
-[DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
-[DllImport("kernel32.dll")] public static extern IntPtr LocalFree(IntPtr p);
-[DllImport("advapi32.dll")]
-public static extern uint GetSecurityInfo(IntPtr handle, int objectType, int securityInfo,
-   IntPtr o, IntPtr g, IntPtr dacl, IntPtr sacl, out IntPtr sd);
-[DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-public static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(
-   IntPtr sd, uint rev, int si, out IntPtr str, out int len);
-
-public static string GetSddl(int pid){
-   IntPtr h = OpenProcess(0x0400 | 0x00020000, false, pid); // QUERY_INFORMATION | READ_CONTROL
-   if (h == IntPtr.Zero) return null;
-   try {
-      IntPtr sd;
-      uint r = GetSecurityInfo(h, 6, 4, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd); // SE_KERNEL_OBJECT, DACL
-      if (r != 0 || sd == IntPtr.Zero) return null;
-      IntPtr str; int len;
-      bool ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 4, out str, out len);
-      string s = ok ? System.Runtime.InteropServices.Marshal.PtrToStringUni(str) : null;
-      if (str != IntPtr.Zero) LocalFree(str);
-      LocalFree(sd);
-      return s;
-   } finally { CloseHandle(h); }
-}
-'@
-    }
-
-    $rights = [ordered]@{
-        CREATE_THREAD = 0x0002; VM_OPERATION = 0x0008; VM_WRITE = 0x0020;
-        DUP_HANDLE = 0x0040; WRITE_DAC = 0x40000; WRITE_OWNER = 0x80000;
-        ALL_ACCESS = 0x1F0FFF
-    }
-    $dangerMask = 0
-    foreach ($v in $rights.Values) { $dangerMask = $dangerMask -bor $v }
-
-    # The shared list from Private\_ObjSecurity.ps1, not a local copy. This file used to
-    # declare a byte-identical literal, so adding a principal in one place left this check
-    # grading by the old set: process.dacl-injectable silently kept the narrower view.
-    $lowSids = $script:TcpkLowPrivSids
-
     $procs = if ($PSCmdlet.ParameterSetName -eq 'ByName') {
         Get-TcpkProcess -ProcessName $ProcessName
     } else {
@@ -86,76 +57,57 @@ public static string GetSddl(int pid){
 
     foreach ($p in $procs) {
         # Whether a weak process DACL is an ESCALATION depends on where this process sits
-        # relative to the principal being granted the rights. The low-privilege groups in
-        # $lowSids run at Medium by default, so injecting into another Medium process
-        # crosses no boundary: it is the same privilege the attacker already has. Only a
-        # target ABOVE Medium turns the grant into privilege escalation. The check used to
-        # emit HIGH either way and pass the question to the reader in its own Description
-        # ("If this process is elevated/SYSTEM..."), which is the one thing it was in a
-        # position to measure. -1 means the integrity could not be read, which is treated
-        # as unknown rather than assumed safe.
+        # relative to the principal being granted the rights, and on whether the integrity
+        # label of the process lets that principal use them at all. Both are measured here and
+        # judged per grant by Resolve-TcpkProcessGrantRating. -1 means the integrity could not
+        # be read, which is treated as unknown rather than assumed safe.
         $intRid = -1
         try { $intRid = Get-TcpkProcessIntegrityRid -ProcessId $p.Id } catch { $intRid = -1 }
         $intLabel = if ($intRid -ge 0) { Get-TcpkIntegrityLabel -Rid $intRid } else { 'unreadable' }
 
-        $sddl = $null
-        try { $sddl = [Tcpk.ProcDacl]::GetSddl($p.Id) } catch { $sddl = $null }
+        $sddl = Read-TcpkProcessSddl -ProcessId $p.Id
+        $why = ''
+        $takeover = $null
         if (-not $sddl) {
+            $why = 'OpenProcess/GetSecurityInfo denied (likely insufficient rights).'
+        } else {
+            $takeover = Get-TcpkProcessTakeoverGrants -Sddl $sddl
+            if (-not $takeover.Ok) { $why = 'The DACL was read but could not be parsed.' }
+        }
+        if ($why) {
             New-TcpkFinding -Module 'runtime' -RuleId 'process.dacl-unreadable' `
                 -Severity 'INFO' -Confidence 'Skipped' `
                 -Title "Could not read DACL for $($p.Name) (PID $($p.Id))" `
-                -File "$($p.Name) (PID $($p.Id))" -Evidence 'OpenProcess/GetSecurityInfo denied (likely insufficient rights).'
+                -File "$($p.Name) (PID $($p.Id))" -Evidence $why
             continue
         }
 
-        $rsd = $null
-        try { $rsd = New-Object System.Security.AccessControl.RawSecurityDescriptor($sddl) } catch { continue }
-        if (-not $rsd.DiscretionaryAcl) { continue }
+        if (-not @($takeover.Grants).Count) { continue }
 
-        foreach ($ace in $rsd.DiscretionaryAcl) {
-            if ("$($ace.AceType)" -notmatch 'AccessAllowed') { continue }
-            $sid = $ace.SecurityIdentifier
-            $sidVal = $sid.Value
-            $isLow = $false
-            foreach ($ls in $lowSids) { if ($sidVal -eq $ls) { $isLow = $true; break } }
-            if (-not $isLow) { continue }
+        $label = ConvertFrom-TcpkLabelSddl (Read-TcpkProcessSddl -ProcessId $p.Id -Section 'Label')
+        $labelText = 'unreadable'
+        if ($label.Ok) {
+            $labelText = Get-TcpkIntegrityLabel -Rid $label.Rid
+            if ($label.NoWriteUp) { $labelText = "$labelText,no-write-up" }
+        }
 
-            $mask = [int]$ace.AccessMask
-            if (($mask -band $dangerMask) -eq 0) { continue }
-
-            $granted = @()
-            foreach ($rn in $rights.Keys) { if ($mask -band $rights[$rn]) { $granted += $rn } }
-            $acct = try { $sid.Translate([System.Security.Principal.NTAccount]).Value } catch { $sidVal }
-
-            # High / System is above the granted principal -> escalation.
-            # Medium is level with it -> code injection, but no boundary crossed.
-            # Low / Untrusted is below it -> not an escalation at all.
-            # Unreadable stays HIGH: an unmeasured boundary must not read as absent.
-            $sev = if ($intRid -lt 0)          { 'HIGH' }
-                   elseif ($intRid -ge 0x3000) { 'HIGH' }
-                   elseif ($intRid -ge 0x2000) { 'MEDIUM' }
-                   else                        { 'LOW' }
-
-            $boundary = switch ($sev) {
-                'HIGH'   { if ($intRid -lt 0) {
-                               'the integrity level could not be read, so whether this crosses a privilege boundary is unmeasured and the finding is rated as if it does'
-                           } else {
-                               "this process runs at $intLabel integrity, above the granted principal, so the grant is a privilege-escalation primitive"
-                           } }
-                'MEDIUM' { "this process runs at $intLabel integrity, the same level as the granted principal, so injecting into it is code execution in a context the caller already has rather than an escalation" }
-                default  { "this process runs at $intLabel integrity, BELOW the granted principal, so the grant is not an escalation path" }
-            }
+        foreach ($g in @($takeover.Grants)) {
+            $sidVal  = "$($g.Sid)"
+            $acct    = "$($g.Account)"
+            $granted = @($g.Rights)
+            $rate    = Resolve-TcpkProcessGrantRating -Sid $sidVal -TokenRid $intRid -Label $label
+            $note    = "target integrity: $intLabel"
+            if ($rate.Stopped) { $note = "$note, its label stops a lower caller" }
 
             New-TcpkFinding -Module 'runtime' -RuleId 'process.dacl-injectable' `
-                -Severity $sev -Confidence 'Confirmed' `
-                -Title "$($p.Name) process DACL grants injection rights to $acct (target integrity: $intLabel)" `
+                -Severity $rate.Severity -Confidence $rate.Confidence `
+                -Title "$($p.Name) process DACL grants injection rights to $acct ($note)" `
                 -File "$($p.Name) (PID $($p.Id))" `
-                -Evidence "$acct ($sidVal) -> $($granted -join ', '); target integrity=$intLabel" `
+                -Evidence "$acct ($sidVal) -> $($granted -join ', '); target integrity=$intLabel; object label=$labelText" `
                 -Cwe @('CWE-732','CWE-269') `
-                -Description ('A low-privileged group is granted process rights that allow code injection ' +
-                    'or a DACL rewrite on this process. Severity is set by the measured integrity level, ' +
-                    'not assumed: ' + $boundary + '. The rights themselves are the same in every case; what ' +
-                    'changes is whether using them gains the attacker anything they did not already have.') `
+                -Description ('The DACL of this process grants a low-privileged group rights that allow code ' +
+                    'injection or a DACL rewrite. Severity follows the measured integrity levels: ' +
+                    $rate.Why + '.') `
                 -Fix 'Do not loosen the default process DACL. Remove explicit grants to Users/Everyone/Authenticated Users.'
         }
     }

@@ -12,17 +12,33 @@ BeforeAll {
 }
 
 Describe 'F1: Resolve-TcpkTargetProcess' {
-    It 'resolves a shipped exe that matches a running process' {
+    It 'resolves a shipped exe whose running process image is under the target' {
+        InModuleScope TCPK {
+            $rp = (Get-Process -Id $PID).ProcessName
+            $dir = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-proc-" + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            $script:f1Exe = Join-Path $dir "$rp.exe"
+            Set-Content -LiteralPath $script:f1Exe -Value 'x' -Encoding ASCII
+            # This pwsh really runs from elsewhere; report its image as the shipped exe so the
+            # name match and the image-under-path check both pass. Other pwsh processes stay
+            # unreadable, so they count as outside.
+            Mock Get-TcpkProcessImagePath { if ($Process.Id -eq $PID) { $script:f1Exe } else { $null } }
+            try {
+                $r = Resolve-TcpkTargetProcess -Path $dir -IdTerms @($rp)
+                $r | Should -Not -BeNullOrEmpty
+                $r.Name | Should -Be $rp
+                $r.ProcId | Should -Be $PID
+            } finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    It 'does not resolve a same-named process whose image is outside the target' {
         InModuleScope TCPK {
             $rp = (Get-Process -Id $PID).ProcessName
             $dir = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-proc-" + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $dir "$rp.exe") -Value 'x' -Encoding ASCII
             try {
-                $r = Resolve-TcpkTargetProcess -Path $dir -IdTerms @($rp)
-                $r | Should -Not -BeNullOrEmpty
-                $r.Name | Should -Be $rp
-                $r.ProcId | Should -Not -BeNullOrEmpty
+                Resolve-TcpkTargetProcess -Path $dir -IdTerms @($rp) | Should -BeNullOrEmpty
             } finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }

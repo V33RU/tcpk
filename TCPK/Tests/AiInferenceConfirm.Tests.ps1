@@ -1107,20 +1107,16 @@ Describe 'Confirm-TcpkAiInferenceServer: transport limits' {
         Set-AiMock -Mock $script:main -Mode '401'
         Set-AiMock -Mock $script:other -Mode 'ollama' -Version '0.1.1'
         $exe = (Get-Process -Id $PID).Path
-        $oldLower = [Environment]::GetEnvironmentVariable('http_proxy')
-        $oldUpper = [Environment]::GetEnvironmentVariable('HTTP_PROXY')
-        $out = ''
-        try {
-            $proxy = "http://127.0.0.1:$($script:other.Port)"
-            [Environment]::SetEnvironmentVariable('http_proxy', $proxy)
-            [Environment]::SetEnvironmentVariable('HTTP_PROXY', $proxy)
-            $cmd = "Import-Module '$($script:psd1)' -Force; Enable-TcpkExploit -Acknowledge | Out-Null; " +
-                   "'RULES=' + ((Confirm-TcpkAiInferenceServer -Endpoint '$($script:ep)' -TimeoutMs 3000 | ForEach-Object { `$_.RuleId }) -join ',')"
-            $out = (& $exe -NoProfile -Command $cmd | Out-String)
-        } finally {
-            [Environment]::SetEnvironmentVariable('http_proxy', $oldLower)
-            [Environment]::SetEnvironmentVariable('HTTP_PROXY', $oldUpper)
-        }
+        # Set in the child only. .NET reads http_proxy once per process, at the first web request, and
+        # PowerShell's telemetry can make that request at any moment. Set here, even for a few seconds,
+        # it can send every later HTTP test in this process to a proxy that is gone.
+        $proxy = "http://127.0.0.1:$($script:other.Port)"
+        $cmd = "`$env:http_proxy = '$proxy'; `$env:HTTP_PROXY = '$proxy'; " +
+               "Import-Module '$($script:psd1)' -Force; Enable-TcpkExploit -Acknowledge | Out-Null; " +
+               "'PROXY=' + `$env:http_proxy; " +
+               "'RULES=' + ((Confirm-TcpkAiInferenceServer -Endpoint '$($script:ep)' -TimeoutMs 3000 | ForEach-Object { `$_.RuleId }) -join ',')"
+        $out = (& $exe -NoProfile -Command $cmd | Out-String)
+        $out | Should -Match ([regex]::Escape("PROXY=$proxy"))
         $out | Should -Match 'RULES=aiserver\.reachable-authed'
         $out | Should -Not -Match 'unauth-reachable|probllama'
         @(Get-AiLog $script:other).Count | Should -Be 0

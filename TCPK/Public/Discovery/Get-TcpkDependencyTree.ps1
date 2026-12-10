@@ -10,10 +10,11 @@ function Get-TcpkDependencyTree {
 
     Resolution order used (matching Windows loader behavior):
       1. Application directory  (same directory as the root PE)
-      2. System32               (%SystemRoot%\System32)
-      3. SysWOW64               (%SystemRoot%\SysWOW64)  -- if root PE is 32-bit
-      4. Windows directory      (%SystemRoot%)
-      5. PATH directories       ($env:PATH split)
+      2. System32               (%SystemRoot%\System32, or SysWOW64 if the root PE is 32-bit)
+      3. Windows directory      (%SystemRoot%)
+      4. PATH directories       (the system PATH, which every process has; the PATH of the
+                                 scanning user is not used). An entry on a share is never
+                                 opened; -Verbose names it.
 
     Resolution status per DLL node:
       FOUND-APPDIR   -- resolved to application directory
@@ -29,9 +30,17 @@ function Get-TcpkDependencyTree {
     Each node also reports:
       IsDelayLoad    -- true if the DLL is delay-imported (wider hijack window)
       HijackRisk     -- NONE / MEDIUM / HIGH based on resolution position + writability
-                        HIGH   : MISSING, or FOUND-APPDIR and AppDir is writable by current user
-                        MEDIUM : FOUND-PATH
-                        NONE   : FOUND-SYSTEM32 or FOUND-WINDOWS (protected locations)
+                        HIGH   : MISSING; or a standard user can write the application
+                                 directory and the name is taken from there (FOUND-APPDIR) or
+                                 searched for there first (FOUND-SYSTEM32, FOUND-WINDOWS and
+                                 FOUND-PATH, unless it is a KnownDLL)
+                        MEDIUM : FOUND-PATH; FOUND-APPDIR when no standard user can write the
+                                 directory or its permissions were not read
+                        NONE   : a KnownDLL, an API set, and FOUND-SYSTEM32 or FOUND-WINDOWS
+                                 otherwise
+
+    Who can write the application directory is read from its permissions, by SID. Nothing is
+    written to it.
 
     The tree is built recursively up to $MaxDepth levels. Circular imports are
     detected and not followed again (marked Circular = true).
@@ -78,16 +87,15 @@ function Get-TcpkDependencyTree {
     $sys32    = [IO.Path]::Combine($env:SystemRoot, 'System32')
     $wow64    = [IO.Path]::Combine($env:SystemRoot, 'SysWOW64')
     $winDir   = $env:SystemRoot
-    $pathDirs = ($env:PATH -split ';') | Where-Object { $_ -and (Test-Path $_) }
+    Clear-TcpkDllResolveCache
+    $pathDirs = @(foreach ($pd in @(Get-TcpkMachinePathDirs)) {
+        $bar = Get-TcpkPathEntryBar -Dir $pd
+        if ($bar) { Write-Verbose "Get-TcpkDependencyTree: PATH entry '$pd' not searched ($bar)"; continue }
+        $pd
+    })
 
-    # Application directory writability (affects HijackRisk classification)
-    $appDirWritable = $false
-    try {
-        $testFile = [IO.Path]::Combine($appDir, "_tcpk_wrtest_$(Get-Random).tmp")
-        [IO.File]::WriteAllBytes($testFile, [byte[]]@())
-        [IO.File]::Delete($testFile)
-        $appDirWritable = $true
-    } catch {}
+    # Can a standard user add a file to the application directory? (affects HijackRisk)
+    $appDirWritable = [bool](Get-TcpkDllLoadDirWritable -Dir $appDir).Writable
 
     # ---- Parse imports and delay-imports from a PE file using Read-TcpkPe ----
     # Read-TcpkPe returns Imports and DelayImports as arrays of DLL NAME STRINGS.
@@ -120,6 +128,9 @@ function Get-TcpkDependencyTree {
         if ($rootPe -and $rootPe.PSObject.Properties['IsPE32Plus'] -and -not $rootPe.IsPE32Plus) { $rootBits = '32' }
     } catch { }
     $knownDlls = (Get-TcpkKnownDllSet -Bitness $rootBits).Set
+    # The system directory a process of this bitness sees.
+    $sysDir = $sys32
+    if ($rootBits -eq '32' -and (Test-TcpkDllResolveOs64)) { $sysDir = $wow64 }
 
     # ---- Resolve a DLL name to a physical path using the search order ----
     function _ResolveDll([string]$dllName) {
@@ -139,16 +150,13 @@ function Get-TcpkDependencyTree {
             return @{ Status='MISSING'; ResolvedPath='' }
         }
         if ($knownDlls.Contains($dllName)) {
-            foreach ($d in @($sys32, $wow64)) {
-                $full = [IO.Path]::Combine($d, $dllName)
-                if ([IO.File]::Exists($full)) { return @{ Status='FOUND-SYSTEM32'; ResolvedPath=$full } }
-            }
-            return @{ Status='FOUND-SYSTEM32'; ResolvedPath='' }
+            $full = [IO.Path]::Combine($sysDir, $dllName)
+            if ([IO.File]::Exists($full)) { return @{ Status='FOUND-SYSTEM32'; ResolvedPath=$full; Known=$true } }
+            return @{ Status='FOUND-SYSTEM32'; ResolvedPath=''; Known=$true }
         }
         $candidates = @(
             @{ Status='FOUND-APPDIR';   Dir=$appDir }
-            @{ Status='FOUND-SYSTEM32'; Dir=$sys32  }
-            @{ Status='FOUND-SYSTEM32'; Dir=$wow64  }
+            @{ Status='FOUND-SYSTEM32'; Dir=$sysDir }
             @{ Status='FOUND-WINDOWS';  Dir=$winDir }
         )
         foreach ($c in $candidates) {
@@ -158,7 +166,7 @@ function Get-TcpkDependencyTree {
             }
         }
         foreach ($pd in $pathDirs) {
-            $full = [IO.Path]::Combine($pd, $dllName)
+            $full = [IO.Path]::Combine((Get-TcpkLoaderViewDir -Dir $pd -Bitness $rootBits), $dllName)
             if ([IO.File]::Exists($full)) {
                 return @{ Status='FOUND-PATH'; ResolvedPath=$full }
             }
@@ -167,13 +175,11 @@ function Get-TcpkDependencyTree {
     }
 
     # ---- Classify hijack risk ----
-    function _HijackRisk([string]$status, [bool]$isDelay) {
-        switch ($status) {
-            'MISSING'      { return 'HIGH'   }
-            'FOUND-APPDIR' { if ($appDirWritable) { return 'HIGH' } else { return 'MEDIUM' } }
-            'FOUND-PATH'   { return 'MEDIUM' }
-            default        { return 'NONE'   }
-        }
+    function _HijackRisk($resolution) {
+        if ($resolution.Known -or $resolution.Status -eq 'API-SET') { return 'NONE' }
+        if ($resolution.Status -eq 'MISSING' -or $appDirWritable) { return 'HIGH' }
+        if ($resolution.Status -eq 'FOUND-APPDIR' -or $resolution.Status -eq 'FOUND-PATH') { return 'MEDIUM' }
+        return 'NONE'
     }
 
     # Known OS / redistributable DLLs to skip recursion into (they have no app-specific imports)
@@ -216,7 +222,7 @@ function Get-TcpkDependencyTree {
             $isDelay = $imp.IsDelay
 
             $resolution = _ResolveDll $dllName
-            $risk       = _HijackRisk $resolution.Status $isDelay
+            $risk       = _HijackRisk $resolution
 
             $alreadySeen = $visited.Contains($dllName)
             $null = $visited.Add($dllName)

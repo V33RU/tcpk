@@ -1,20 +1,34 @@
 function Test-TcpkComObjects {
 <#
 .SYNOPSIS
-    E06. COM objects registered in HKCR\CLSID pointing at the target.
+    E06. COM classes whose server belongs to the target.
 
 .DESCRIPTION
-    Surveys HKCR\CLSID\{guid}\InprocServer32\(default) and
-    LocalServer32\(default) for values that name the target product or
-    install path. Each match is a cross-process IPC endpoint other processes
-    can invoke by CLSID.
+    Lists the InprocServer32, InprocHandler32 and LocalServer32 registrations of the target. A
+    LocalServer32 server takes calls from other processes. An in-process server or handler is loaded
+    into the process that activates it. A registration is a place to look at and not a weakness:
+    Test-TcpkComHijack judges the files and keys, Test-TcpkComPrivilegeEscalation who may call.
+
+    HKLM\SOFTWARE\Classes\CLSID and the scanning user's HKCU\SOFTWARE\Classes\CLSID are searched in
+    the 64-bit and the 32-bit view. A 32-bit component is registered in the 32-bit view only.
+
+    Rules:
+      com.InprocServer32, com.InprocHandler32, com.LocalServer32  INFO  one per class and server
+      comobjects.unread                                           INFO  a search or key that failed
 
 .PARAMETER NameLike
-    Substring to match in the (default) value (case-insensitive).
+    Text to look for in the server value (case-insensitive). Used without -Path, or when -Path is a
+    directory such as Program Files that holds many products.
 
 .PARAMETER Path
-    Target install dir. When set, only COM servers whose binary resolves INSIDE this
-    dir are reported -- excludes System32 / DriverStore CLSIDs a generic token matched.
+    Target install directory. Only servers whose file is in it are reported. Servers are found by
+    this directory, so no name is needed.
+
+.EXAMPLE
+    Test-TcpkComObjects -Path 'C:\Program Files\Acme'
+
+.EXAMPLE
+    Test-TcpkComObjects -NameLike acme
 
 .OUTPUTS
     [TcpkFinding]
@@ -24,55 +38,71 @@ function Test-TcpkComObjects {
 
     if (-not (Assert-TcpkWindows 'Test-TcpkComObjects')) { return }
 
-    $terms = Get-TcpkNameTerms -NameLike $NameLike
-    if (-not $terms.Count) { return }
-
-    # PSDrive enumeration of HKCR\CLSID (50k+ keys) is prohibitively slow.
-    # Use reg.exe query with substring filter on value data -- native, completes in
-    # seconds. /f takes a single pattern, so run it once per term and merge the lines.
-    $regOut = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($term in $terms) {
-        $o = & reg.exe query 'HKCR\CLSID' /s /f "$term" /d 2>$null
-        if ($o -and $LASTEXITCODE -eq 0) { foreach ($l in $o) { $regOut.Add($l) } }
+    $names = @(Get-TcpkNameTerms -NameLike $NameLike)
+    $root = Get-TcpkLoadPointRoot -Path $Path
+    $find = Get-TcpkComRootTerms -Root $root
+    if (-not $find.Terms.Count) {
+        if (-not $names.Count) { return }
+        $find = [pscustomobject]@{ Terms = $names; Needles = @(); ShortRoot = '' }
     }
-    if (-not $regOut.Count) { return }
+    $views = @('64', '32')
+    if (-not (Test-TcpkDllResolveOs64)) { $views = @('32') }
 
-    $currentKey = $null
-    $seen = @{}   # dedupe: the same CLSID can surface under more than one term query
-    foreach ($line in $regOut) {
-        if ($line -match '^HKEY_CLASSES_ROOT\\(.+)$') {
-            $currentKey = $matches[1]
-            continue
+    $unread = New-Object 'System.Collections.Generic.List[string]'
+    $seen = @{}
+    foreach ($hive in 'HKLM', 'HKCU') {
+        # A user can have classes in one view and no such key in the other, and reg.exe then prints
+        # nothing, as it does for a failure. A key that could not be opened is still searched.
+        $here = @($views | Where-Object {
+            $top = Read-TcpkRegKeyRaw -Key "$hive\SOFTWARE\Classes\CLSID" -View $_ -ValueName @('')
+            $top.Exists -or -not $top.Ok
+        })
+        $r = Find-TcpkComClassIds -Hive $hive -Views $here -Terms $find.Terms -Needles $find.Needles
+        foreach ($u in $r.Unread) { $unread.Add($u) }
+        foreach ($clsid in $r.Ids) {
+            $c = Get-TcpkComClass -Clsid $clsid -Hive $hive
+            foreach ($u in $c.Unread) { $unread.Add($u) }
+            foreach ($s in $c.Servers) {
+                $file = ConvertFrom-TcpkComShortRoot -Path $s.Target.Path -ShortRoot $find.ShortRoot -Root $root
+                # A value in the scanning user's own hive can use that user's variables.
+                if (-not $file -and $hive -eq 'HKCU' -and $s.Raw.Contains('%')) {
+                    $own = [System.Environment]::ExpandEnvironmentVariables($s.Raw)
+                    if ($s.SubKey -eq 'LocalServer32') { $file = (Resolve-TcpkLoadPointCommand -Command $own).Path } else { $file = (Resolve-TcpkLoadPointDll -Value $own).Path }
+                }
+                if ($Path) {
+                    if (-not $file -or -not (Test-TcpkPathUnderTarget -Value "`"$file`"" -InstallDir $root)) { continue }
+                } elseif (-not (Test-TcpkTermMatch -Text $s.Raw -Terms $names)) { continue }
+                $id = "$hive|$($s.SubKey)|$clsid|$file|$($s.Raw)".ToLowerInvariant()
+                if ($seen.ContainsKey($id)) { continue }
+                $seen[$id] = $true
+
+                # NOTE: the RuleId is built dynamically and resolves to 'com.InprocServer32',
+                # 'com.LocalServer32' or 'com.InprocHandler32'. A grep for those literals will
+                # NOT find them here. Keep the names in this comment so rule-ID censuses and
+                # the _Attack/_Category/_Finding mapping tables stay in sync with what is emitted.
+                $what = 'A program that activates this COM class loads the file into its own process, with its own rights. Input reaches it from whatever that program opens or is sent.'
+                $fix = 'Check how the methods handle input that the calling program took from elsewhere.'
+                if ($s.SubKey -eq 'LocalServer32') {
+                    $what = 'Other processes can activate this COM object by CLSID. Treat all method arguments as cross-process attacker-controllable.'
+                    $fix = 'Audit each method for input validation; consider DCOM LaunchPermission constraints.'
+                }
+                # What was measured is that the class is registered, which is so on every healthy install.
+                New-TcpkFinding -Module 'runtime' -RuleId "com.$($s.SubKey)" `
+                    -Severity 'INFO' -Confidence 'Confirmed' `
+                    -Title "COM $($s.SubKey) CLSID $clsid -> $($s.Raw)" `
+                    -File $clsid -Evidence "$($s.Raw); hive=$hive; view=$($s.Views -join ','); path=$file" `
+                    -Cwe @('CWE-668') `
+                    -Description $what -Fix $fix
+            }
         }
-        # Value line format: "    (Default)    REG_SZ    <value>" (with multiple spaces)
-        if ($line -match '^\s+\(Default\)\s+REG_[A-Z_]+\s+(.+)$' -and $currentKey) {
-            $val = $matches[1]
-            if (-not (Test-TcpkTermMatch -Text $val -Terms $terms)) { continue }
-            # Attribute strictly: only COM servers whose binary lives inside the target
-            # install dir are the target's. Excludes System32 / DriverStore CLSIDs a
-            # generic token matched (SurfaceCaptureAPO, LanguageComponentsInstaller, ...).
-            if ($Path -and -not (Test-TcpkPathUnderTarget -Value $val -InstallDir $Path)) { continue }
-            # Distinguish InprocServer32 vs LocalServer32 based on the current key path
-            $serverType = if ($currentKey -match '\\InprocServer32') { 'InprocServer32' }
-                          elseif ($currentKey -match '\\LocalServer32') { 'LocalServer32' }
-                          else { continue }
-            $clsid = if ($currentKey -match '^CLSID\\([^\\]+)') { $matches[1] } else { $currentKey }
-
-            $dedupKey = "$serverType|$clsid"
-            if ($seen.ContainsKey($dedupKey)) { continue }
-            $seen[$dedupKey] = $true
-
-            # NOTE: the RuleId is built dynamically and resolves to 'com.InprocServer32',
-            # 'com.LocalServer32' or 'com.InprocHandler32'. A grep for those literals will
-            # NOT find them here. Keep the names in this comment so rule-ID censuses and
-            # the _Attack/_Category/_Finding mapping tables stay in sync with what is emitted.
-            New-TcpkFinding -Module 'runtime' -RuleId "com.$serverType" `
-                -Severity 'MEDIUM' -Confidence 'Confirmed' `
-                -Title "COM $serverType CLSID $clsid -> $val" `
-                -File $clsid -Evidence $val `
-                -Cwe @('CWE-668') `
-                -Description 'Other processes can activate this COM object by CLSID. Treat all method arguments as cross-process attacker-controllable.' `
-                -Fix 'Audit each method for input validation; consider DCOM LaunchPermission constraints.'
-        }
+    }
+    if ($unread.Count) {
+        $show = @($unread | Select-Object -First 10 | ForEach-Object { ConvertTo-TcpkEvidenceText $_ }) -join ' | '
+        New-TcpkFinding -Module 'runtime' -RuleId 'comobjects.unread' -Severity 'INFO' -Confidence 'Skipped' `
+            -Title "COM registrations that could not be read: $($unread.Count)" `
+            -File $root `
+            -Evidence "not-read=$($unread.Count); first=$show" `
+            -Description 'These registry searches or keys failed, so COM classes of the target may be missing from the list.' `
+            -Fix 'Run the scan elevated.'
     }
 }

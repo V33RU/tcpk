@@ -249,6 +249,10 @@ function Clear-TcpkCecilCache {
     $script:TcpkTaintedFieldCache = @{}
     $script:TcpkCrossAsmCache = @{}
     $script:TcpkCSharpCache = @{}
+    # Load sites, assembly references and appSettings of Test-TcpkReflectionLoading (_ManagedLoad.ps1).
+    $script:TcpkManagedSiteCache = @{}
+    $script:TcpkManagedRefCache = @{}
+    $script:TcpkManagedConfigCache = @{}
 }
 
 # Find a method whose name (or a method that references a token) matches a needle,
@@ -363,12 +367,24 @@ $script:TcpkIlConditionalOps = @(
     'blt','blt.s','blt.un','blt.un.s','bne.un','bne.un.s','switch'
 )
 $script:TcpkIlCompareOps = @('ceq','cgt','cgt.un','clt','clt.un')
+# Opcodes that only appear with try/catch/finally. The IL text carries no handler
+# boundaries, so a handler path (catch { return true; } around return Check(c)) cannot
+# be followed and the verdict stays open.
+$script:TcpkIlExceptionOps = @('leave','leave.s','endfinally','endfilter','throw','rethrow')
+# Calls that can sit in an accept-all callback without deciding anything: console,
+# debug and trace output, string building and the usual logging libraries. Any other
+# call may reject the certificate by throwing, so it keeps the verdict open.
+$script:TcpkIlBenignCallRx = '^((System\.Console|System\.Diagnostics\.(Debug|Trace|TraceSource)|System\.String|System\.Text\.StringBuilder|System\.Runtime\.CompilerServices\.DefaultInterpolatedStringHandler|System\.Object|System\.Enum|System\.ValueType)::|System\.Array::Empty|(Microsoft\.Extensions\.Logging|NLog|Serilog|log4net)\.[\w\./`]+::|System\.Security\.Cryptography\.X509Certificates\.X509Certificate2?::(get_(Subject|Issuer|Thumbprint|SerialNumber|NotAfter|NotBefore|FriendlyName)|GetCertHashString|GetSerialNumberString|GetName|GetIssuerName|ToString)$)'
 
 # Deterministic Phase-2 verdict on a cert-validation callback's IL.
-# Input is the IL text produced by Get-TcpkMethodIl (header lines prefixed with
-# //, one instruction per line). Renders 'unconditional-true' ONLY when the body
-# provably cannot return false: returns Boolean, loads constant 1 (true), returns,
-# and contains no conditional branch and no comparison opcode. Never throws.
+# Input is the IL text produced by Get-TcpkMethodIl or Get-TcpkTlsCallbackVerdicts
+# (header lines prefixed with //, one instruction per line). Renders
+# 'unconditional-true' ONLY when the body provably cannot return false: it returns
+# Boolean, runs as one straight line (no conditional branch, comparison or exception
+# handling), every ret returns the constant 1 itself (directly or through the
+# debug-build stloc/br.s/ldloc shuffle), and the only calls are ones that cannot reject
+# the certificate. A ldc.i4.1 that is a call argument and a ret that returns a call
+# result is not proof. Never throws.
 #
 # This is the bytecode proof that turns a tls-bypass.* / callsites.* finding from
 # Inferred to Confirmed: e.g. `(sender,cert,chain,errors) => true` compiles to
@@ -381,9 +397,12 @@ function Test-TcpkIlReturnsTrueUnconditionally {
     $hasRet    = $false
     $hasOne    = $false
     $hasZero   = $false
+    $truncated = $false
     $branchOp  = $null
     $compareOp = $null
+    $excOp     = $null
     $ops       = New-Object System.Collections.Generic.List[string]
+    $body      = New-Object System.Collections.Generic.List[object]
 
     foreach ($raw in ($Il -split "`r?`n")) {
         $line = $raw.Trim()
@@ -392,27 +411,30 @@ function Test-TcpkIlReturnsTrueUnconditionally {
             if ($line -match 'returns\s+Boolean\b') { $isBool = $true }
             continue
         }
+        if ($line.StartsWith('...')) { $truncated = $true; continue }
         $tok = $line -split '\s+', 2
         $op  = $tok[0].ToLowerInvariant()
         $arg = if ($tok.Count -gt 1) { $tok[1].Trim() } else { '' }
         if ($op -eq 'nop') { continue }
         $ops.Add($op)
 
+        $one = $false
         switch ($op) {
-            'ret'      { $hasRet  = $true; continue }
-            'ldc.i4.1' { $hasOne  = $true; continue }
-            'ldc.i4.0' { $hasZero = $true; continue }
+            'ret'      { $hasRet  = $true }
+            'ldc.i4.1' { $hasOne  = $true; $one = $true }
+            'ldc.i4.0' { $hasZero = $true }
             { $_ -eq 'ldc.i4' -or $_ -eq 'ldc.i4.s' } {
                 if ($arg -match '^-?\d+') {
                     $n = [int]$matches[0]
-                    if     ($n -eq 1) { $hasOne  = $true }
+                    if     ($n -eq 1) { $hasOne  = $true; $one = $true }
                     elseif ($n -eq 0) { $hasZero = $true }
                 }
-                continue
             }
         }
+        $body.Add([pscustomobject]@{ Op = $op; Arg = $arg; One = $one; Text = ("$op $arg".Trim() -replace '\s+', ' ') })
         if (-not $branchOp  -and $script:TcpkIlConditionalOps -contains $op) { $branchOp  = $op }
         if (-not $compareOp -and $script:TcpkIlCompareOps     -contains $op) { $compareOp = $op }
+        if (-not $excOp     -and $script:TcpkIlExceptionOps   -contains $op) { $excOp     = $op }
     }
 
     $verdict = 'inconclusive'
@@ -433,9 +455,20 @@ function Test-TcpkIlReturnsTrueUnconditionally {
         $verdict = 'returns-false-possible'
         $reason  = 'loads constant 0 (false) on some path; cannot prove it always returns true.'
     }
+    elseif ($truncated) {
+        $reason = 'the IL listing was truncated, so the whole body could not be checked.'
+    }
+    elseif ($excOp) {
+        $reason = "uses exception handling ('$excOp'); a handler path can return a different value than the straight-line code."
+    }
     elseif ($hasOne -and $hasRet) {
-        $verdict = 'unconditional-true'
-        $reason  = 'body loads constant 1 (true) and returns, with no conditional branch or comparison: the callback accepts every certificate unconditionally.'
+        $gap = Get-TcpkIlStraightLineTrueGap -Body $body
+        if ($gap) {
+            $reason = $gap
+        } else {
+            $verdict = 'unconditional-true'
+            $reason  = 'body returns constant 1 (true) on its only path, with no conditional branch, comparison or call that could reject: the callback accepts every certificate unconditionally.'
+        }
     }
 
     [pscustomobject]@{
@@ -449,6 +482,70 @@ function Test-TcpkIlReturnsTrueUnconditionally {
         CompareOp  = $compareOp
         Opcodes    = ($ops -join ' ')
     }
+}
+
+# For a branch-free body (parsed by Test-TcpkIlReturnsTrueUnconditionally), say why it
+# is NOT proven to return the constant true, or '' when it is. Checks that every br
+# falls through to the next instruction, that each ret returns ldc.i4.1 itself, and that
+# no call can reject the certificate by throwing.
+function Get-TcpkIlStraightLineTrueGap {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Body)
+
+    $n = $Body.Count
+    for ($i = 0; $i -lt $n; $i++) {
+        $e = $Body[$i]
+        if ($e.Op -eq 'br' -or $e.Op -eq 'br.s') {
+            # Cecil prints the target as 'IL_0012: ldloc.0'. A bare label (hand-written
+            # listing) cannot be checked and is taken as the next instruction.
+            if ($e.Arg -match '^IL_[0-9A-Fa-f]+:\s*(.+)$') {
+                $want = ($matches[1].Trim() -replace '\s+', ' ')
+                if ($i + 1 -ge $n -or $Body[$i + 1].Text -ne $want) {
+                    return "jumps over code ('$($e.Text)'), so the body is not one straight line."
+                }
+            }
+        }
+        if ($e.Op -in 'jmp','calli') { return "uses '$($e.Op)', which this prover does not follow." }
+    }
+
+    $rets = 0
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($Body[$i].Op -ne 'ret') { continue }
+        $rets++
+        $p = $i - 1
+        $ok = $false
+        if ($p -ge 0 -and $Body[$p].One) { $ok = $true }
+        elseif ($p -ge 0 -and $Body[$p].Op -match '^ldloc(\.[0-3]|\.s)?$') {
+            $slot = Get-TcpkIlTextLocalSlot $Body[$p]
+            $p--
+            if ($p -ge 0 -and ($Body[$p].Op -eq 'br' -or $Body[$p].Op -eq 'br.s')) { $p-- }
+            if ($p -ge 1 -and $Body[$p].Op -match '^stloc(\.[0-3]|\.s)?$' -and
+                (Get-TcpkIlTextLocalSlot $Body[$p]) -eq $slot -and $Body[$p - 1].One) { $ok = $true }
+        }
+        if (-not $ok) {
+            $src = if ($i -ge 1) { $Body[$i - 1].Text } else { '(nothing)' }
+            return "the value returned is not the constant true (ret follows '$src'), so the result can come from a call or argument."
+        }
+    }
+    if ($rets -eq 0) { return 'no ret found.' }
+
+    foreach ($e in $Body) {
+        if ($e.Op -notin 'call','callvirt','newobj') { continue }
+        $callee = ''
+        if ($e.Arg -match '^\S+\s+(\S+?::[^\s\(]+)\(') { $callee = $matches[1] }
+        if (-not $callee -or $callee -notmatch $script:TcpkIlBenignCallRx) {
+            $shown = if ($callee) { $callee } else { $e.Arg }
+            return "calls $shown, which can reject the certificate by throwing; the IL does not prove every certificate is accepted."
+        }
+    }
+    return ''
+}
+
+# Local slot named by an ldloc/stloc line in IL text: 'ldloc.0' and 'ldloc.s V_0' both
+# give 'V_0'.
+function Get-TcpkIlTextLocalSlot {
+    param($Entry)
+    if ($Entry.Op -match '^(ld|st)loc\.([0-3])$') { return "V_$($matches[2])" }
+    return "$($Entry.Arg)"
 }
 
 # Scan every method body in an assembly for a call / callvirt / newobj instruction
@@ -1440,7 +1537,12 @@ function Get-TcpkCallsiteSinkMap {
         'ldap-query'                 = @{ Inj = $true;  Sinks = @(@{T='System.DirectoryServices.DirectorySearcher'},@{T='System.DirectoryServices.DirectoryEntry'}) }
         'xaml-objectdataprovider-rce'= @{ Inj = $true;  Sinks = @(@{T='XamlReader'},@{T='XamlServices'},@{T='ObjectDataProvider'}) }
         'path-traversal-build'       = @{ Inj = $true;  Sinks = @(@{T='System.IO.Path';M='Combine'},@{T='System.IO.Path';M='GetFullPath'},@{T='ZipFile'}) }
-        'reflection-load'            = @{ Inj = $true;  Sinks = @(@{T='System.Reflection.Assembly';M='Load'},@{T='System.Reflection.Assembly';M='LoadFrom'},@{T='System.Reflection.Assembly';M='LoadFile'},@{T='System.Reflection.Assembly';M='UnsafeLoadFrom'},@{T='System.Activator';M='CreateInstanceFrom'},@{T='System.AppDomain';M='Load'}) }
+        # The same load calls Get-TcpkManagedLoadSites follows to a path ($script:TcpkIlLoadSinkMap),
+        # plus Assembly.Load and AppDomain.Load, which take bytes or a name and no path.
+        'reflection-load'            = @{ Inj = $true;  Sinks = @(@{T='System.Reflection.Assembly';M='Load'},@{T='System.Reflection.Assembly';M='LoadFrom'},@{T='System.Reflection.Assembly';M='LoadFile'},@{T='System.Reflection.Assembly';M='UnsafeLoadFrom'},@{T='System.Activator';M='CreateInstanceFrom'},@{T='System.AppDomain';M='Load'},
+                                                             @{T='System.AppDomain';M='CreateInstanceFrom'},@{T='System.AppDomain';M='CreateInstanceFromAndUnwrap'},@{T='System.AppDomain';M='ExecuteAssembly'},@{T='System.AppDomain';M='add_AssemblyResolve'},
+                                                             @{T='System.Runtime.Loader.AssemblyLoadContext';M='LoadFromAssemblyPath'},@{T='System.Runtime.Loader.AssemblyLoadContext';M='LoadUnmanagedDllFromPath'},@{T='System.Runtime.Loader.AssemblyLoadContext';M='add_Resolving'},
+                                                             @{T='System.Runtime.InteropServices.NativeLibrary';M='Load'},@{T='System.Runtime.InteropServices.NativeLibrary';M='TryLoad'},@{T='System.ComponentModel.Composition.Hosting.DirectoryCatalog'}) }
         'weak-symmetric-crypto'      = @{ Inj = $false; Sinks = @(@{T='DESCryptoServiceProvider'},@{T='TripleDESCryptoServiceProvider'},@{T='RC2CryptoServiceProvider'},@{T='Cryptography.DES'},@{T='Cryptography.TripleDES'},@{T='Cryptography.RC2'}) }
         'weak-hash-md5-sha1'         = @{ Inj = $false; Sinks = @(@{T='Cryptography.MD5'},@{T='MD5CryptoServiceProvider'},@{T='SHA1Managed'},@{T='SHA1CryptoServiceProvider'},@{T='Cryptography.SHA1'}) }
         'weak-rng'                   = @{ Inj = $false; Sinks = @(@{T='System.Random'}) }
@@ -1507,13 +1609,18 @@ function Get-TcpkCallsiteSinkApiRegex {
 #                    per the CommandLineToArgvW rules, so a metacharacter inside an element
 #                    cannot split it into a second argument.
 #   allowlist-regex  An anchored Regex.IsMatch whose literal pattern starts '^' and ends
-#                    '$', AND whose result actually branches around the sink.
+#                    '$', whose result feeds the next branch so that only a MATCH reaches
+#                    the sink, on the same argument or local the sink then loads
+#                    (Get-TcpkIlRegexGuardGap).
 #
 # WHAT DOES NOT COUNT, and is recorded as a weak control on a still-established path:
 # quoting by concatenation (an embedded quote closes it), deny-lists (Replace/Trim/
-# Substring), unanchored regex ('[a-z]+' matches "a & calc.exe"), a regex whose result is
-# never branched on, URL encoders in front of a process sink, and UseShellExecute=false on
-# its own (the callee still parses its own command line).
+# Substring, or return-when-IsMatch), unanchored regex ('[a-z]+' matches "a & calc.exe"),
+# an anchored pattern that still admits any character ('^-.*$'), a regex whose result is
+# never branched on or that tests some other value, URL encoders in front of a process
+# sink, UseShellExecute=false on its own (the callee still parses its own command line),
+# and ArgumentList when the tainted value is not a list element (the file name, or a
+# sink that is not a process launch at all).
 function Get-TcpkIlNeutralizer {
     [CmdletBinding()]
     param(
@@ -1606,27 +1713,18 @@ function Get-TcpkIlNeutralizer {
                 if ($weak.Count -lt 4) { $weak.Add('Regex.IsMatch (pattern not anchored ^...$, so it constrains only a substring)') }
                 continue
             }
-            # Dominance: a conditional branch between the guard and the sink must either
-            # jump PAST the sink, or the path between it and the sink must abort. Without
-            # this the guard may be testing something else entirely, which is the single
-            # largest false-refutation risk.
-            $dominates = $false
-            for ($b = $k + 1; $b -lt $SinkIndex; $b++) {
-                $bi = $Instrs[$b]
-                $bop = ''
-                try { $bop = "$($bi.OpCode.Name)" } catch { continue }
-                if ($bop -eq 'throw' -or $bop -eq 'ret') { $dominates = $true; break }
-                if ($bop -notlike 'br*' -and $bop -notlike 'b*') { continue }
-                $tgt = $bi.Operand -as [Mono.Cecil.Cil.Instruction]
-                if ($null -eq $tgt) { continue }
-                $tOff = -1
-                try { $tOff = [int]$tgt.Offset } catch { continue }
-                if ($tOff -gt $sinkOffset) { $dominates = $true; break }
+            if (Test-TcpkRegexAdmitsAnyChar $pat) {
+                if ($weak.Count -lt 4) { $weak.Add('Regex.IsMatch (anchored, but the pattern admits arbitrary characters)') }
+                continue
             }
-            if ($dominates) {
+            # The guard has to decide whether THIS value reaches THIS sink. Merely sitting
+            # before it next to some ret/throw is not enough: return-when-matches is a
+            # deny-list, and a check on another variable constrains nothing here.
+            $gap = Get-TcpkIlRegexGuardGap -Instrs $Instrs -GuardIndex $k -SinkIndex $SinkIndex -SinkRef $SinkRef
+            if (-not $gap) {
                 $anchoredGuard = $pat
             } else {
-                if ($weak.Count -lt 4) { $weak.Add('Regex.IsMatch (anchored, but its result does not branch around the sink)') }
+                if ($weak.Count -lt 4) { $weak.Add("Regex.IsMatch (anchored, but $gap)") }
             }
         }
     }
@@ -1646,6 +1744,40 @@ function Get-TcpkIlNeutralizer {
     }
 
     if ($sawArgList -and -not $sawSetArguments) {
+        # The flag is method-wide, but ArgumentList only escapes list elements. A tainted
+        # file name (ctor or set_FileName), working directory, or a sink of another family
+        # in the same method gets nothing from it, so only the list getter itself counts.
+        $sinkIsArgList = $false
+        try {
+            $sinkIsArgList = ("$($SinkRef.DeclaringType.FullName)" -eq 'System.Diagnostics.ProcessStartInfo' -and
+                              "$($SinkRef.Name)" -eq 'get_ArgumentList')
+        } catch { $sinkIsArgList = $false }
+        # and the getter has to feed a non-constant element into Add/Insert; otherwise the
+        # taint on this site came from some other statement, not from a list element
+        if ($sinkIsArgList) {
+            $feeds = $false; $dynSeen = $false
+            for ($f = $SinkIndex + 1; $f -lt $Instrs.Count -and $f -le $SinkIndex + 12; $f++) {
+                $fop = "$($Instrs[$f].OpCode.Name)"
+                if ($fop -eq 'nop') { continue }
+                if ($fop -eq 'call' -or $fop -eq 'callvirt') {
+                    $fr = $Instrs[$f].Operand -as [Mono.Cecil.MethodReference]
+                    if ($fr -and "$($fr.DeclaringType.FullName)".StartsWith('System.Collections.ObjectModel.Collection`1') -and
+                        "$($fr.Name)" -in 'Add','Insert') { $feeds = $dynSeen; break }
+                    $dynSeen = $true; continue
+                }
+                if ($script:TcpkIlDynLoads -contains $fop) { $dynSeen = $true; continue }
+                if ($script:TcpkIlConstLoads -contains $fop) { continue }
+                break
+            }
+            if (-not $feeds) { $sinkIsArgList = $false }
+        }
+        if (-not $sinkIsArgList) {
+            $sinkShown = ''
+            try { $sinkShown = "$($SinkRef.DeclaringType.Name)::$($SinkRef.Name)" } catch { }
+            return [pscustomobject]@{ Kind = 'none'; Name = ''
+                Detail = ("ArgumentList is used in this method, but the tainted value reaches $sinkShown, " +
+                          'which per-element argument escaping does not cover. ' + $weakDetail).Trim() }
+        }
         if ($sawShellTarget) {
             return [pscustomobject]@{ Kind = 'none'; Name = ''
                 Detail = ('ArgumentList is used, but a shell or script-host target appears in this method, ' +
@@ -1671,6 +1803,304 @@ function Get-TcpkIlNeutralizer {
             Detail = ('Arguments assigned as a single string. ' + $weakDetail).Trim() }
     }
     return [pscustomobject]@{ Kind = 'none'; Name = ''; Detail = $weakDetail }
+}
+
+# Slot key for an instruction that loads, stores or takes the address of an argument
+# or local: 'a<N>' or 'l<N>', $null for anything else. Arguments use the IL slot number
+# (Sequence), so ldarg.1 and ldarg.s of the first parameter agree.
+function Get-TcpkIlSlotKey {
+    param($Ins)
+    $op = ''
+    try { $op = "$($Ins.OpCode.Name)" } catch { return $null }
+    if ($op -match '^ldarg\.([0-3])$') { return "a$($matches[1])" }
+    if ($op -in 'ldarg','ldarg.s','starg','starg.s','ldarga','ldarga.s') {
+        $pd = $Ins.Operand -as [Mono.Cecil.ParameterDefinition]
+        if ($pd) { return "a$($pd.Sequence)" }
+        return $null
+    }
+    if ($op -in 'ldloca','ldloca.s') {
+        $vd = $Ins.Operand -as [Mono.Cecil.Cil.VariableDefinition]
+        if ($vd) { return "l$($vd.Index)" }
+        return $null
+    }
+    $li = Get-TcpkIlLocalIndex $Ins
+    if ($li -ge 0) { return "l$li" }
+    return $null
+}
+
+# Does an anchored pattern still let any character through? A top-level '|' anchors only
+# its outer branches, and '.', a negated class or \S \W \D \P admit shell and quote
+# metacharacters, so such a pattern is not an allow-list.
+function Test-TcpkRegexAdmitsAnyChar {
+    param([string]$Pattern)
+    $depth = 0; $inClass = $false
+    for ($i = 0; $i -lt $Pattern.Length; $i++) {
+        $c = $Pattern[$i]
+        if ($c -eq '\') {
+            if ($i + 1 -lt $Pattern.Length -and 'SWDP'.IndexOf($Pattern[$i + 1]) -ge 0) { return $true }
+            $i++; continue
+        }
+        if ($inClass) { if ($c -eq ']') { $inClass = $false }; continue }
+        if ($c -eq '[') {
+            $inClass = $true
+            if ($i + 1 -lt $Pattern.Length -and $Pattern[$i + 1] -eq '^') { return $true }
+            # a ']' right after '[' is a literal, not the end of the class
+            if ($i + 1 -lt $Pattern.Length -and $Pattern[$i + 1] -eq ']') { $i++ }
+            continue
+        }
+        if ($c -eq '(') { $depth++; continue }
+        if ($c -eq ')') { if ($depth -gt 0) { $depth-- }; continue }
+        if ($c -eq '.') { return $true }
+        if ($c -eq '|' -and $depth -eq 0) { return $true }
+    }
+    return $false
+}
+
+# Why the Regex.IsMatch call at $GuardIndex does NOT prove an allow-list on the value at
+# the sink, or '' when it does. Proven means all of:
+#   - the IsMatch result feeds the next conditional branch (through the debug-build
+#     stloc/ldloc pair and any ldc.i4.0/ceq negation), so the branch tests this match;
+#   - the NON-matching side of that branch runs straight to ret/throw without touching
+#     the sink (return-when-matches is a deny-list and fails here);
+#   - nothing else jumps or falls into the code between that branch and the sink, so the
+#     check cannot be skipped;
+#   - the tested value is a plain argument or local, is not reassigned before the sink,
+#     reaches a text parameter of the sink, and no other non-constant value reaches a
+#     text parameter (the receiver and a SqlConnection-style parameter may be dynamic).
+function Get-TcpkIlRegexGuardGap {
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Instrs,
+        [Parameter(Mandatory)][int]$GuardIndex,
+        [Parameter(Mandatory)][int]$SinkIndex,
+        [AllowNull()][object]$SinkRef
+    )
+    $n = $Instrs.Count
+    if ($GuardIndex -lt 0 -or $SinkIndex -le $GuardIndex -or $SinkIndex -ge $n) { return 'the check does not come before the sink' }
+    $opAt = { param($x) "$($Instrs[$x].OpCode.Name)" }
+    $at = @{}
+    for ($x = 0; $x -lt $n; $x++) { $at[[int]$Instrs[$x].Offset] = $x }
+
+    # the tested value: the load in front of the pattern ldstr
+    $j = $GuardIndex - 1
+    while ($j -ge 0 -and (& $opAt $j) -eq 'nop') { $j-- }
+    $j--
+    while ($j -ge 0 -and (& $opAt $j) -eq 'nop') { $j-- }
+    if ($j -lt 0 -or (& $opAt $j) -notmatch '^(ldarg|ldloc)(\.[0-3]|\.s)?$') { return 'the tested value is not a plain argument or local' }
+    $slot = Get-TcpkIlSlotKey $Instrs[$j]
+    if (-not $slot) { return 'the tested value is not a plain argument or local' }
+
+    # follow the bool to the branch that consumes it
+    $neg = $false
+    $b = $GuardIndex + 1
+    while ($b -lt $n) {
+        $op = & $opAt $b
+        if ($op -eq 'nop') { $b++; continue }
+        if ($op -eq 'ldc.i4.0' -and $b + 1 -lt $n -and (& $opAt ($b + 1)) -eq 'ceq') { $neg = -not $neg; $b += 2; continue }
+        if ($op -match '^stloc(\.[0-3]|\.s)?$') {
+            $c = $b + 1
+            while ($c -lt $n -and (& $opAt $c) -eq 'nop') { $c++ }
+            if ($c -lt $n -and (& $opAt $c) -match '^ldloc(\.[0-3]|\.s)?$' -and
+                (Get-TcpkIlSlotKey $Instrs[$c]) -eq (Get-TcpkIlSlotKey $Instrs[$b])) { $b = $c + 1; continue }
+        }
+        break
+    }
+    if ($b -ge $SinkIndex) { return 'its result does not branch before the sink' }
+    $bop = & $opAt $b
+    if ($bop -notin 'brtrue','brtrue.s','brfalse','brfalse.s') { return 'its result does not feed a branch' }
+    $tgt = $Instrs[$b].Operand -as [Mono.Cecil.Cil.Instruction]
+    if ($null -eq $tgt -or -not $at.ContainsKey([int]$tgt.Offset)) { return 'its branch target could not be resolved' }
+    # taken on a match when brtrue tests the plain result or brfalse tests its negation
+    $jumpOnMatch = (($bop -like 'brtrue*') -ne $neg)
+    $miss = if ($jumpOnMatch) { $b + 1 } else { $at[[int]$tgt.Offset] }
+
+    # the non-matching path must leave without reaching the sink
+    $p = $miss; $steps = 0; $left = $false
+    while ($p -ge 0 -and $p -lt $n -and $steps -lt 256) {
+        $steps++
+        if ($p -eq $SinkIndex) { return 'a non-matching value reaches the sink (deny-list polarity)' }
+        $op = & $opAt $p
+        if ($op -in 'ret','throw','rethrow') { $left = $true; break }
+        if ($op -in 'br','br.s','leave','leave.s') {
+            $t2 = $Instrs[$p].Operand -as [Mono.Cecil.Cil.Instruction]
+            if ($null -eq $t2 -or -not $at.ContainsKey([int]$t2.Offset)) { break }
+            $p = $at[[int]$t2.Offset]; continue
+        }
+        if ($script:TcpkIlConditionalOps -contains $op -or $op -in 'endfinally','endfilter','jmp') { break }
+        $p++
+    }
+    if (-not $left) { return 'the non-matching path cannot be shown to leave before the sink' }
+
+    # nothing may enter (branch, sink] except from inside that stretch
+    $lo = [int]$Instrs[$b].Offset; $hi = [int]$Instrs[$SinkIndex].Offset
+    $inner = New-Object 'System.Collections.Generic.HashSet[int]'
+    for ($x = 0; $x -lt $n; $x++) {
+        $o = $Instrs[$x].Operand
+        $targets = @()
+        $one = $o -as [Mono.Cecil.Cil.Instruction]
+        if ($one) { $targets = @([int]$one.Offset) }
+        else {
+            $many = $o -as [Mono.Cecil.Cil.Instruction[]]
+            if ($many) { $targets = @($many | ForEach-Object { [int]$_.Offset }) }
+        }
+        if (-not $targets.Count) { continue }
+        if ($x -ge $b -and $x -lt $SinkIndex) { foreach ($t in $targets) { [void]$inner.Add($t) }; continue }
+        foreach ($t in $targets) {
+            if ($t -gt $lo -and $t -le $hi) { return 'other code jumps between the check and the sink' }
+        }
+    }
+    # a block that cannot be fallen into is reached by a jump or an exception handler
+    for ($x = $b + 1; $x -le $SinkIndex; $x++) {
+        if ((& $opAt ($x - 1)) -in 'br','br.s','leave','leave.s','ret','throw','rethrow','endfinally','endfilter','jmp') {
+            if (-not $inner.Contains([int]$Instrs[$x].Offset)) { return 'code between the check and the sink can be entered without passing it' }
+        }
+    }
+
+    # the tested value must reach the sink unchanged
+    for ($x = $GuardIndex + 1; $x -lt $SinkIndex; $x++) {
+        if ((& $opAt $x) -match '^(starg|stloc|ldarga|ldloca)') {
+            if ((Get-TcpkIlSlotKey $Instrs[$x]) -eq $slot) { return 'the tested value is reassigned before the sink' }
+        }
+    }
+
+    # and be the only non-constant text the sink gets. The taint scan cannot say which
+    # load carried the taint, so a second dynamic value in a text parameter could be the
+    # tainted one (Process.Start(fileField, arg), Path.Combine(_root, name)). In the
+    # receiver or in a parameter that holds no text (SqlConnection, an enum) it cannot.
+    $np = 0; $hasThis = $false
+    try {
+        $np = $SinkRef.Parameters.Count
+        $hasThis = ((& $opAt $SinkIndex) -ne 'newobj' -and $SinkRef.HasThis -and -not $SinkRef.ExplicitThis)
+    } catch { return 'the sink arguments could not be mapped' }
+    $operands = $np + [int]$hasThis
+    # walk back by stack effect until the instructions found produce exactly the
+    # operands, so the window is the argument expressions and nothing else
+    $ws = $SinkIndex; $need = $operands; $x = $SinkIndex - 1
+    while ($need -gt 0) {
+        if ($x -le $b -or ($SinkIndex - $x) -gt 64) { return 'the value passed to the sink could not be traced back to the tested value' }
+        $eff = Get-TcpkIlStackEffect $Instrs[$x]
+        if ($null -eq $eff) { return 'the value passed to the sink could not be traced back to the tested value' }
+        $need = $need - $eff[1] + $eff[0]
+        $ws = $x; $x--
+    }
+    # replay it. T: carries the tested value. O: carries some other non-constant value.
+    # A value taken from before the window (an initializer's dup) counts as other.
+    $stack = New-Object 'System.Collections.Generic.List[object]'
+    # the window is straight-line code, so a slot stored in it holds that value when it is
+    # loaded again (the legacy csc fills an array initializer through a temp local)
+    $stored = @{}
+    for ($y = $ws; $y -lt $SinkIndex; $y++) {
+        $ins = $Instrs[$y]; $op = & $opAt $y
+        $eff = Get-TcpkIlStackEffect $ins
+        $in = New-Object 'System.Collections.Generic.List[object]'
+        for ($z = 0; $z -lt $eff[0]; $z++) {
+            if ($stack.Count) { $in.Add($stack[$stack.Count - 1]); $stack.RemoveAt($stack.Count - 1) }
+            else { $in.Add([pscustomobject]@{ T = $false; O = $true }) }
+        }
+        # $in[0] is the top of the stack
+        if ($op -like 'stelem*') { $in[2].T = ($in[2].T -or $in[0].T); $in[2].O = ($in[2].O -or $in[0].O); continue }
+        if ($op -match '^st(loc|arg)') {
+            $k = Get-TcpkIlSlotKey $ins
+            if ($k) { $stored[$k] = $in[0] }
+            continue
+        }
+        if ($eff[1] -eq 0) { continue }
+        if ($op -match '^(ldarg|ldloc)(\.[0-3]|\.s)?$') {
+            $k = Get-TcpkIlSlotKey $ins
+            if ($k -and $stored.ContainsKey($k)) { $stack.Add($stored[$k]); continue }
+        }
+        # same object pushed back, so an array filled after a dup or cast is seen by
+        # every copy of it
+        if ($op -eq 'dup') { $stack.Add($in[0]); $stack.Add($in[0]); continue }
+        if ($op -in 'box','castclass','isinst','unbox.any' -or $op -like 'conv.*') { $stack.Add($in[0]); continue }
+        $anyT = $false; $anyO = $false
+        foreach ($v in $in) { if ($v.T) { $anyT = $true }; if ($v.O) { $anyO = $true } }
+        if ($script:TcpkIlConstLoads -contains $op -or $op -eq 'newarr') { $e = [pscustomobject]@{ T = $false; O = $false } }
+        elseif ($op -match '^(ldarg|ldloc)(\.[0-3]|\.s)?$') {
+            $isT = ((Get-TcpkIlSlotKey $ins) -eq $slot)
+            $e = [pscustomobject]@{ T = $isT; O = (-not $isT) }
+        }
+        else {
+            # string concatenation keeps its inputs; any other call or load yields a new
+            # value whose characters the guard no longer bounds
+            $isCat = $false
+            if ($op -eq 'call') {
+                $cr = $ins.Operand -as [Mono.Cecil.MethodReference]
+                $isCat = ($cr -and "$($cr.DeclaringType.FullName)" -eq 'System.String' -and "$($cr.Name)" -in 'Concat','Format')
+            }
+            if ($isCat) { $e = [pscustomobject]@{ T = $anyT; O = $anyO } }
+            else        { $e = [pscustomobject]@{ T = $anyT; O = $true } }
+        }
+        $stack.Add($e)
+    }
+    if ($stack.Count -lt $operands) { return 'the sink arguments could not be mapped' }
+    $base = $stack.Count - $operands + [int]$hasThis
+    $seen = $false
+    for ($q = 0; $q -lt $np; $q++) {
+        $e = $stack[$base + $q]
+        $pt = $null; try { $pt = $SinkRef.Parameters[$q].ParameterType } catch { }
+        if (-not (Test-TcpkIlTypeCarriesText $pt)) { continue }
+        if ($e.O) { return 'another non-constant value is passed to the sink' }
+        if ($e.T) { $seen = $true }
+    }
+    if (-not $seen) { return 'the tested value is not the one passed to the sink' }
+
+    # An allow-listed program file name is still attacker-chosen: whatever matches the
+    # pattern on PATH runs. Same rule as the Process.Start(String) disqualifier, applied
+    # to the file-name parameter of the other overloads and of ProcessStartInfo.
+    $fileNameSink = $false
+    try {
+        $sd = "$($SinkRef.DeclaringType.FullName)"; $sn = "$($SinkRef.Name)"; $p0 = ''
+        if ($np -gt 0) { $p0 = "$($SinkRef.Parameters[0].ParameterType.FullName)" }
+        $fileNameSink = ($p0 -eq 'System.String') -and (
+            ($sd -eq 'System.Diagnostics.Process' -and $sn -eq 'Start') -or
+            ($sd -eq 'System.Diagnostics.ProcessStartInfo' -and $sn -in '.ctor','set_FileName'))
+    } catch { $fileNameSink = $false }
+    if ($fileNameSink -and $stack[$base].T) { return 'the tested value is the program file name, which an allow-list does not make safe' }
+    return ''
+}
+
+# Stack effect of one instruction inside a sink's argument expressions, as @(pops,
+# pushes), or $null for anything else: branches, returns and arithmetic end the replay.
+function Get-TcpkIlStackEffect {
+    param($Ins)
+    $op = ''
+    try { $op = "$($Ins.OpCode.Name)" } catch { return $null }
+    # prefixes such as constrained. and tail.
+    if ($op -eq 'nop' -or $op.EndsWith('.')) { return @(0, 0) }
+    if ($script:TcpkIlConstLoads -contains $op -or $op -match '^ld(arg|loc)a?(\.[0-3]|\.s)?$' -or
+        $op -in 'ldsfld','ldsflda','ldtoken','ldftn') { return @(0, 1) }
+    if ($op -in 'ldfld','ldflda','ldlen','box','unbox','unbox.any','castclass','isinst','ldobj','newarr','ldvirtftn' -or
+        $op -like 'conv.*' -or $op -like 'ldind.*') { return @(1, 1) }
+    if ($op -eq 'dup') { return @(1, 2) }
+    if ($op -like 'ldelem*') { return @(2, 1) }
+    if ($op -like 'stelem*') { return @(3, 0) }
+    if ($op -eq 'pop' -or $op -eq 'stsfld' -or $op -match '^st(loc|arg)') { return @(1, 0) }
+    if ($op -eq 'stfld') { return @(2, 0) }
+    if ($op -in 'call','callvirt','newobj') {
+        $r = $Ins.Operand -as [Mono.Cecil.MethodReference]
+        if ($null -eq $r) { return $null }
+        $pc = $r.Parameters.Count
+        if ($op -eq 'newobj') { return @($pc, 1) }
+        if ($r.HasThis -and -not $r.ExplicitThis) { $pc++ }
+        $push = 1
+        if ("$($r.ReturnType.FullName)" -eq 'System.Void') { $push = 0 }
+        return @($pc, $push)
+    }
+    return $null
+}
+
+# Can a sink parameter of this type carry attacker text? Strings, objects, chars,
+# pointers, collections, streams, generics and anything unresolved can. A connection,
+# transaction, encoding, enum or number cannot.
+function Test-TcpkIlTypeCarriesText {
+    param($Type)
+    if ($null -eq $Type) { return $true }
+    if ($Type -is [Mono.Cecil.TypeSpecification] -or $Type -is [Mono.Cecil.GenericParameter]) { return $true }
+    $fn = ''
+    try { $fn = "$($Type.FullName)" } catch { return $true }
+    if (-not $fn) { return $true }
+    return ($fn -match '^System\.(String|Object|Char|IntPtr|UIntPtr|Uri|Text\.StringBuilder|I[A-Z]\w*)$' -or
+            $fn -match '^System\.(Collections|IO|Xml)\.')
 }
 
 function Get-TcpkCallsiteUsage {
@@ -2228,6 +2658,596 @@ function Get-TcpkDllSearchWidenVerdicts {
             }
         }
         return $out.ToArray()
+    } finally {
+        if ($asm) { $asm.Dispose() }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# WHERE A LOAD CALL READS FROM. Used by Test-TcpkReflectionLoading for the dllload.* rules.
+#
+# For every call to a load API this rebuilds how the path argument is put together, from what the
+# IL shows: a string literal, Path.Combine and String.Concat of parts, Environment.GetFolderPath with
+# a constant folder, the application base directory, the location of the assembly itself, a variable
+# read with Environment.GetEnvironmentVariable or expanded with ExpandEnvironmentVariables, an
+# appSettings key, the temp directory, and the files a Directory.GetFiles / EnumerateFiles call
+# lists. Nothing is resolved against the host here: the result is a tree of parts (a shape) that the
+# check resolves for the loading account.
+#
+# HOW A VALUE IS FOLLOWED (data flow, not a pattern match):
+#   - The instruction that pushed an argument is found by walking back from the call and counting
+#     the stack effect of every instruction on the way. The walk gives up (the value is 'dynamic') at
+#     an instruction a branch can jump to and at the start of an exception handler, where the stack
+#     can come from more than one place, and at any instruction whose stack effect it does not know.
+#   - A local is followed when the method stores it exactly once and never takes its address: every
+#     load of it then reads what that one store wrote. A field is followed when the module stores it
+#     exactly once and never takes its address. A parameter is not followed ('param').
+#   - The element of a GetFiles array (ldelem) and the Current of an enumerator over a GetFiles or
+#     EnumerateFiles result are files of that listing. A load whose argument is such an element loads
+#     the files of that directory that match the pattern: the plugin-folder pattern, followed through
+#     a foreach loop by the rules above, not guessed from the two calls being in one method.
+#
+# LOADER FACTS (documented .NET behaviour):
+#   - Assembly.LoadFrom / LoadFile / UnsafeLoadFrom, AssemblyLoadContext.LoadFromAssemblyPath,
+#     Activator.CreateInstanceFrom, AppDomain.CreateInstanceFrom(AndUnwrap) and AppDomain.ExecuteAssembly
+#     load the file their path argument names.
+#   - NativeLibrary.Load / TryLoad, AssemblyLoadContext.LoadUnmanagedDllFromPath and LoadLibrary load
+#     the file a full path names. A bare name is searched for, which this does not follow.
+#   - A DirectoryCatalog loads every file of its directory that matches its search pattern (*.dll when
+#     none is given). A relative directory is taken relative to AppDomain.BaseDirectory.
+
+$script:TcpkIlLoadSinkMap = @{
+    'System.Reflection.Assembly::LoadFrom'                                = 'file'
+    'System.Reflection.Assembly::LoadFile'                                = 'file'
+    'System.Reflection.Assembly::UnsafeLoadFrom'                          = 'file'
+    'System.Runtime.Loader.AssemblyLoadContext::LoadFromAssemblyPath'     = 'file'
+    'System.Activator::CreateInstanceFrom'                                = 'file'
+    'System.AppDomain::CreateInstanceFrom'                                = 'file'
+    'System.AppDomain::CreateInstanceFromAndUnwrap'                       = 'file'
+    'System.AppDomain::ExecuteAssembly'                                   = 'file'
+    'System.Runtime.Loader.AssemblyLoadContext::LoadUnmanagedDllFromPath' = 'native'
+    'System.Runtime.InteropServices.NativeLibrary::Load'                  = 'native'
+    'System.Runtime.InteropServices.NativeLibrary::TryLoad'               = 'native'
+    'System.ComponentModel.Composition.Hosting.DirectoryCatalog::.ctor'   = 'dir'
+    # Bytes or an assembly name, no path (left out of path resolution), and registered resolvers:
+    # listed for the inventory only.
+    'System.Reflection.Assembly::Load'                                    = 'bytes'
+    'System.AppDomain::Load'                                              = 'bytes'
+    'System.AppDomain::add_AssemblyResolve'                               = 'handler'
+    'System.Runtime.Loader.AssemblyLoadContext::add_Resolving'            = 'handler'
+}
+# P/Invoke entry points that load a native file by path or add a directory to the DLL search.
+$script:TcpkIlPinvokeLoadRx = '^(LoadLibrary(Ex)?[AW]?|LoadPackagedLibrary|SetDllDirectory[AW]?|AddDllDirectory)$'
+# Calls that write a file: the value is the index among the System.String parameters of the path written.
+$script:TcpkIlWriteSinkMap = @{
+    'System.IO.File::WriteAllBytes' = 0; 'System.IO.File::Create' = 0; 'System.IO.File::OpenWrite' = 0
+    'System.IO.File::Copy' = 1; 'System.IO.File::Move' = 1; 'System.IO.FileStream::.ctor' = 0
+}
+$script:TcpkIlListingApis = @{
+    'System.IO.Directory::GetFiles' = 1; 'System.IO.Directory::EnumerateFiles' = 1
+    'System.IO.Directory::GetFileSystemEntries' = 1; 'System.IO.Directory::EnumerateFileSystemEntries' = 1
+    'System.IO.DirectoryInfo::GetFiles' = 1; 'System.IO.DirectoryInfo::EnumerateFiles' = 1
+}
+# Method names the site scan looks at at all. A call whose method name is not here is skipped before
+# anything else is computed, which keeps the scan of a large assembly cheap.
+$script:TcpkIlLoadScanNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+foreach ($n in 'LoadFrom', 'LoadFile', 'UnsafeLoadFrom', 'LoadFromAssemblyPath', 'CreateInstanceFrom', 'CreateInstanceFromAndUnwrap',
+               'ExecuteAssembly', 'LoadUnmanagedDllFromPath', 'Load', 'TryLoad', '.ctor', 'add_AssemblyResolve', 'add_Resolving',
+               'WriteAllBytes', 'Create', 'OpenWrite', 'Copy', 'Move', 'GetFiles', 'EnumerateFiles', 'GetFileSystemEntries', 'EnumerateFileSystemEntries') {
+    [void]$script:TcpkIlLoadScanNames.Add($n)
+}
+# A check of the file before it is loaded: its signature, its strong name or its public key.
+$script:TcpkIlVerifyRx = '(X509Certificate::CreateFromSignedFile|AssemblyName::GetPublicKeyToken|AssemblyName::GetAssemblyName|::WinVerifyTrust|::StrongNameSignatureVerification(Ex)?|SignedCms::CheckSignature)$'
+
+# "Declaring.Type::Name" of a call target, generic arguments of the type left out.
+function Get-TcpkIlMethodKey {
+    param($Ref)
+    $dt = $Ref.DeclaringType
+    if ($dt -is [Mono.Cecil.GenericInstanceType]) { $dt = $dt.ElementType }
+    return "$($dt.FullName)::$($Ref.Name)"
+}
+
+# One node of a path shape. K kind, V value, C child shapes. Plain strings only, so it outlives Dispose.
+function New-TcpkIlShape {
+    param([string]$K, [string]$V = '', [object[]]$C = @())
+    [pscustomobject]@{ K = $K; V = $V; C = @($C) }
+}
+
+# Stack effect @(pop, push) for the backward walk: Get-TcpkIlStackEffect plus conditional branches
+# and arithmetic. $null for anything else, which ends the walk.
+function Get-TcpkIlArgEffect {
+    param($Ins)
+    $e = Get-TcpkIlStackEffect $Ins
+    if ($null -ne $e) { return $e }
+    $op = "$($Ins.OpCode.Name)"
+    if ($op -match '^(brtrue|brfalse)(\.s)?$') { return @(1, 0) }
+    if ($op -match '^(beq|bne\.un|bge|bgt|ble|blt)(\.un)?(\.s)?$') { return @(2, 0) }
+    if ($op -match '^(add|sub|mul|div|rem|and|or|xor|shl|shr|ceq|cgt|clt)(\.un|\.ovf|\.ovf\.un)?$') { return @(2, 1) }
+    if ($op -eq 'neg' -or $op -eq 'not') { return @(1, 1) }
+    return $null
+}
+
+# What the walk needs to know about one method body, built once per method:
+#   Instrs  the instructions;  Bar  indexes another instruction can jump to, and handler starts
+#   Stores  local index -> indexes of its stores;  Addr  locals whose address is taken
+function Get-TcpkIlMethodInfo {
+    param($Ctx, $Method)
+    $key = "$($Method.FullName)"
+    if ($Ctx.Methods.ContainsKey($key)) { return $Ctx.Methods[$key] }
+    $instrs = @($Method.Body.Instructions)
+    $pos = @{}
+    for ($i = 0; $i -lt $instrs.Count; $i++) { $pos[$instrs[$i].Offset] = $i }
+    $bar = New-Object 'System.Collections.Generic.HashSet[int]'
+    $stores = @{}
+    $addr = New-Object 'System.Collections.Generic.HashSet[int]'
+    for ($i = 0; $i -lt $instrs.Count; $i++) {
+        $ins = $instrs[$i]
+        $op = "$($ins.OpCode.Name)"
+        $to = $ins.Operand -as [Mono.Cecil.Cil.Instruction]
+        if ($to -and $pos.ContainsKey($to.Offset)) { [void]$bar.Add($pos[$to.Offset]) }
+        elseif ($ins.Operand -is [Mono.Cecil.Cil.Instruction[]]) { foreach ($x in $ins.Operand) { if ($x -and $pos.ContainsKey($x.Offset)) { [void]$bar.Add($pos[$x.Offset]) } } }
+        if ($op -like 'stloc*') {
+            $li = Get-TcpkIlLocalIndex $ins
+            if ($li -ge 0) {
+                if (-not $stores.ContainsKey($li)) { $stores[$li] = New-Object 'System.Collections.Generic.List[int]' }
+                $stores[$li].Add($i)
+            }
+        } elseif ($op -like 'ldloca*') {
+            $v = $ins.Operand -as [Mono.Cecil.Cil.VariableDefinition]
+            if ($v) { [void]$addr.Add($v.Index) }
+        }
+    }
+    foreach ($h in @($Method.Body.ExceptionHandlers)) {
+        foreach ($x in @($h.TryStart, $h.HandlerStart, $h.FilterStart)) { if ($x -and $pos.ContainsKey($x.Offset)) { [void]$bar.Add($pos[$x.Offset]) } }
+    }
+    $info = [pscustomobject]@{ Method = $Method; Instrs = $instrs; Bar = $bar; Stores = $stores; Addr = $addr }
+    $Ctx.Methods[$key] = $info
+    return $info
+}
+
+# Index of the instruction that pushed the value $Depth places below the top of the stack just
+# before instruction $Index runs, or -1 when that is not one place in straight-line code.
+function Get-TcpkIlProducer {
+    param($Info, [int]$Index, [int]$Depth)
+    if ($Index -le 0 -or $Info.Bar.Contains($Index)) { return -1 }
+    $need = $Depth
+    $instrs = $Info.Instrs
+    for ($j = $Index - 1; $j -ge 0 -and ($Index - $j) -le 256; $j--) {
+        $e = Get-TcpkIlArgEffect $instrs[$j]
+        if ($null -eq $e) { return -1 }
+        if ($need -lt $e[1]) {
+            if ("$($instrs[$j].OpCode.Name)" -eq 'dup') { return (Get-TcpkIlProducer -Info $Info -Index $j -Depth 0) }
+            return $j
+        }
+        $need = $need - $e[1] + $e[0]
+        if ($Info.Bar.Contains($j)) { return -1 }
+    }
+    return -1
+}
+
+# Field full name -> stores of that field anywhere in the module (an address taken counts twice, so
+# such a field is never followed). Built on first use for one assembly.
+function Get-TcpkIlFieldStores {
+    param($Ctx)
+    if ($null -ne $Ctx.Fields) { return $Ctx.Fields }
+    $map = @{}
+    foreach ($t in $Ctx.Types) {
+        foreach ($m in $t.Methods) {
+            if (-not $m.HasBody) { continue }
+            $instrs = $m.Body.Instructions
+            for ($i = 0; $i -lt $instrs.Count; $i++) {
+                $op = "$($instrs[$i].OpCode.Name)"
+                if ($op -ne 'stsfld' -and $op -ne 'stfld' -and $op -ne 'ldflda' -and $op -ne 'ldsflda') { continue }
+                $f = $instrs[$i].Operand -as [Mono.Cecil.FieldReference]
+                if (-not $f) { continue }
+                $k = "$($f.FullName)"
+                if (-not $map.ContainsKey($k)) { $map[$k] = New-Object 'System.Collections.Generic.List[object]' }
+                $map[$k].Add([pscustomobject]@{ M = $m; I = $i })
+                if ($op -like '*flda') { $map[$k].Add([pscustomobject]@{ M = $m; I = -1 }) }
+            }
+        }
+    }
+    $Ctx.Fields = $map
+    return $map
+}
+
+# Shape of the value instruction $Index of a method pushes. See the top of this section.
+function ConvertTo-TcpkIlShape {
+    param($Ctx, $Info, [int]$Index, [int]$Depth = 0)
+    if ($Index -lt 0) { return (New-TcpkIlShape 'dynamic' 'merge') }
+    if ($Depth -gt 12 -or $Ctx.Budget -le 0) { return (New-TcpkIlShape 'dynamic' 'limit') }
+    $Ctx.Budget--
+    $ins = $Info.Instrs[$Index]
+    $op = "$($ins.OpCode.Name)"
+    $sub = { param([int]$At, [int]$Slot) ConvertTo-TcpkIlShape -Ctx $Ctx -Info $Info -Index (Get-TcpkIlProducer -Info $Info -Index $At -Depth $Slot) -Depth ($Depth + 1) }
+
+    if ($op -eq 'ldstr') { return (New-TcpkIlShape 'literal' "$($ins.Operand)") }
+    if ($op -eq 'ldnull') { return (New-TcpkIlShape 'null') }
+    $i4 = Get-TcpkIlI4Value $ins
+    if ($null -ne $i4) { return (New-TcpkIlShape 'int' "$i4") }
+    if ($op -match '^ldarg(\.[0-3]|\.s)?$') {
+        $n = -1
+        if ($op -match '^ldarg\.([0-3])$') { $n = [int]$matches[1] }
+        else { $pd = $ins.Operand -as [Mono.Cecil.ParameterDefinition]; if ($pd) { $n = $pd.Sequence } }
+        if ($Info.Method.HasThis -and $n -eq 0) { return (New-TcpkIlShape 'this') }
+        return (New-TcpkIlShape 'param' "$n")
+    }
+    if ($op -match '^ldloc(\.[0-3]|\.s)?$') {
+        $li = Get-TcpkIlLocalIndex $ins
+        if ($li -lt 0 -or $Info.Addr.Contains($li)) { return (New-TcpkIlShape 'dynamic' 'local-address') }
+        $st = $Info.Stores[$li]
+        if (-not $st -or $st.Count -ne 1) { return (New-TcpkIlShape 'dynamic' 'local-stores') }
+        $seen = "$($Info.Method.FullName)|$($st[0])"
+        if (-not $Ctx.Seen.Add($seen)) { return (New-TcpkIlShape 'dynamic' 'cycle') }
+        try { return (& $sub $st[0] 0) } finally { [void]$Ctx.Seen.Remove($seen) }
+    }
+    if ($op -eq 'ldsfld' -or $op -eq 'ldfld') {
+        $fd = $ins.Operand -as [Mono.Cecil.FieldDefinition]
+        if (-not $fd) { return (New-TcpkIlShape 'dynamic' 'field') }
+        $st = (Get-TcpkIlFieldStores -Ctx $Ctx)["$($fd.FullName)"]
+        if (-not $st -or $st.Count -ne 1 -or $st[0].I -lt 0 -or -not $st[0].M.HasBody) { return (New-TcpkIlShape 'dynamic' 'field-stores') }
+        $fi = Get-TcpkIlMethodInfo -Ctx $Ctx -Method $st[0].M
+        $seen = "$($st[0].M.FullName)|$($st[0].I)"
+        if (-not $Ctx.Seen.Add($seen)) { return (New-TcpkIlShape 'dynamic' 'cycle') }
+        try { return (ConvertTo-TcpkIlShape -Ctx $Ctx -Info $fi -Index (Get-TcpkIlProducer -Info $fi -Index $st[0].I -Depth 0) -Depth ($Depth + 1)) }
+        finally { [void]$Ctx.Seen.Remove($seen) }
+    }
+    if ($op -eq 'castclass' -or $op -eq 'isinst' -or $op -eq 'unbox.any') { return (& $sub $Index 0) }
+    if ($op -like 'ldelem*') {
+        $arr = & $sub $Index 1
+        if ($arr.K -eq 'filelist') { return (New-TcpkIlShape 'element' '' @($arr)) }
+        return (New-TcpkIlShape 'dynamic' 'array-element')
+    }
+    if ($op -ne 'call' -and $op -ne 'callvirt' -and $op -ne 'newobj') { return (New-TcpkIlShape 'dynamic' $op) }
+
+    $r = $ins.Operand -as [Mono.Cecil.MethodReference]
+    if (-not $r) { return (New-TcpkIlShape 'dynamic' $op) }
+    $key = Get-TcpkIlMethodKey $r
+    $n = $r.Parameters.Count
+    $types = @(foreach ($p in $r.Parameters) { "$($p.ParameterType.FullName)" })
+    $arg = { param([int]$P) & $sub $Index ($n - 1 - $P) }
+    switch ($key) {
+        'System.IO.Path::Combine' {
+            if ($n -lt 2 -or @($types | Where-Object { $_ -ne 'System.String' }).Count) { return (New-TcpkIlShape 'dynamic' 'combine-array') }
+            return (New-TcpkIlShape 'combine' '' @(for ($p = 0; $p -lt $n; $p++) { & $arg $p }))
+        }
+        'System.String::Concat' {
+            if ($n -lt 2 -or $n -gt 4 -or @($types | Where-Object { $_ -ne 'System.String' -and $_ -ne 'System.Object' }).Count) { return (New-TcpkIlShape 'dynamic' 'concat-array') }
+            return (New-TcpkIlShape 'concat' '' @(for ($p = 0; $p -lt $n; $p++) { & $arg $p }))
+        }
+        'System.IO.Path::GetFullPath'      { if ($n -eq 1) { return (& $arg 0) } }
+        'System.IO.Path::GetDirectoryName' { if ($n -eq 1) { return (New-TcpkIlShape 'parent' '' @(& $arg 0)) } }
+        'System.IO.Path::GetFileName'      { if ($n -eq 1) { return (New-TcpkIlShape 'leaf' '' @(& $arg 0)) } }
+        'System.IO.Path::GetTempPath'      { return (New-TcpkIlShape 'temp') }
+        'System.IO.Path::GetTempFileName'  { return (New-TcpkIlShape 'tempfile') }
+        'System.IO.Path::GetRandomFileName' { return (New-TcpkIlShape 'random') }
+        'System.Guid::NewGuid'             { return (New-TcpkIlShape 'random') }
+        'System.Guid::ToString'            { return (New-TcpkIlShape 'random') }
+        'System.Environment::GetFolderPath' {
+            $a = & $arg 0
+            if ($a.K -eq 'int') { return (New-TcpkIlShape 'folder' $a.V) }
+        }
+        'System.Environment::GetEnvironmentVariable' {
+            if ($n -eq 1) { $a = & $arg 0; if ($a.K -eq 'literal') { return (New-TcpkIlShape 'env' $a.V) } }
+        }
+        'System.Environment::ExpandEnvironmentVariables' { if ($n -eq 1) { return (New-TcpkIlShape 'expand' '' @(& $arg 0)) } }
+        'System.Environment::get_CurrentDirectory' { return (New-TcpkIlShape 'cwd') }
+        'System.IO.Directory::GetCurrentDirectory' { return (New-TcpkIlShape 'cwd') }
+        'System.AppDomain::get_BaseDirectory'      { return (New-TcpkIlShape 'appbase') }
+        'System.AppContext::get_BaseDirectory'     { return (New-TcpkIlShape 'appbase') }
+        'System.Windows.Forms.Application::get_StartupPath'    { return (New-TcpkIlShape 'appbase') }
+        'System.Windows.Forms.Application::get_ExecutablePath' { return (New-TcpkIlShape 'appexe') }
+        'System.Reflection.Assembly::get_Location' { return (Get-TcpkIlLocationShape -Info $Info -Index $Index) }
+        'System.Configuration.ConfigurationManager::get_AppSettings'  { return (New-TcpkIlShape 'appsettings') }
+        'System.Configuration.ConfigurationSettings::get_AppSettings' { return (New-TcpkIlShape 'appsettings') }
+        'System.Collections.Specialized.NameValueCollection::get_Item' {
+            if ($n -eq 1 -and $types[0] -eq 'System.String') {
+                $owner = & $sub $Index 1
+                $a = & $arg 0
+                if ($owner.K -eq 'appsettings' -and $a.K -eq 'literal') { return (New-TcpkIlShape 'config' $a.V) }
+            }
+        }
+        'System.IO.DirectoryInfo::.ctor' { if ($n -eq 1 -and $types[0] -eq 'System.String') { return (New-TcpkIlShape 'dirinfo' '' @(& $arg 0)) } }
+        'System.Collections.Generic.IEnumerable`1::GetEnumerator' {
+            $owner = & $sub $Index 0
+            if ($owner.K -eq 'filelist') { return (New-TcpkIlShape 'enumerator' '' @($owner)) }
+        }
+        'System.Collections.Generic.IEnumerator`1::get_Current' {
+            $owner = & $sub $Index 0
+            if ($owner.K -eq 'enumerator') { return (New-TcpkIlShape 'element' '' @($owner.C[0])) }
+        }
+        'System.IO.FileSystemInfo::get_FullName' { $owner = & $sub $Index 0; if ($owner.K -eq 'element') { return $owner } }
+        'System.IO.FileInfo::get_FullName'       { $owner = & $sub $Index 0; if ($owner.K -eq 'element') { return $owner } }
+        'System.Linq.Enumerable::ToArray'        { $a = & $arg 0; if ($a.K -eq 'filelist') { return $a } }
+        default {
+            if ($script:TcpkIlListingApis.ContainsKey($key)) {
+                $pat = New-TcpkIlShape 'literal' '*'
+                $si = @(for ($p = 0; $p -lt $n; $p++) { if ($types[$p] -eq 'System.String') { $p } })
+                if ($key -like 'System.IO.DirectoryInfo::*') {
+                    $owner = & $sub $Index $n
+                    if ($owner.K -ne 'dirinfo') { return (New-TcpkIlShape 'dynamic' 'directory-info') }
+                    if ($si.Count -ge 1) { $pat = & $arg $si[0] }
+                    return (New-TcpkIlShape 'filelist' $key @($owner.C[0], $pat))
+                }
+                if ($si.Count -lt 1 -or $si[0] -ne 0) { return (New-TcpkIlShape 'dynamic' 'listing') }
+                if ($si.Count -ge 2) { $pat = & $arg $si[1] }
+                return (New-TcpkIlShape 'filelist' $key @((& $arg 0), $pat))
+            }
+        }
+    }
+    return (New-TcpkIlShape 'dynamic' $key)
+}
+
+# Assembly.Location of whom: the entry assembly (the program), this assembly, or something else.
+function Get-TcpkIlLocationShape {
+    param($Info, [int]$Index)
+    $p = Get-TcpkIlProducer -Info $Info -Index $Index -Depth 0
+    if ($p -lt 0) { return (New-TcpkIlShape 'dynamic' 'location') }
+    $pr = $Info.Instrs[$p].Operand -as [Mono.Cecil.MethodReference]
+    if (-not $pr) { return (New-TcpkIlShape 'dynamic' 'location') }
+    $pk = Get-TcpkIlMethodKey $pr
+    if ($pk -eq 'System.Reflection.Assembly::GetEntryAssembly') { return (New-TcpkIlShape 'appexe') }
+    if ($pk -eq 'System.Reflection.Assembly::GetExecutingAssembly') { return (New-TcpkIlShape 'asmfile') }
+    if ($pk -eq 'System.Type::get_Assembly') {
+        # typeof(T).Assembly: this assembly only when T is defined in it.
+        $q = Get-TcpkIlProducer -Info $Info -Index $p -Depth 0
+        if ($q -ge 0) {
+            $qr = $Info.Instrs[$q].Operand -as [Mono.Cecil.MethodReference]
+            if ($qr -and (Get-TcpkIlMethodKey $qr) -eq 'System.Type::GetTypeFromHandle') {
+                $t = Get-TcpkIlProducer -Info $Info -Index $q -Depth 0
+                if ($t -ge 0 -and "$($Info.Instrs[$t].OpCode.Name)" -eq 'ldtoken' -and $Info.Instrs[$t].Operand -is [Mono.Cecil.TypeDefinition]) { return (New-TcpkIlShape 'asmfile') }
+            }
+        }
+    }
+    return (New-TcpkIlShape 'dynamic' 'location')
+}
+
+# Text of a shape: a path with {placeholders} for the parts that depend on the host or the run.
+function Format-TcpkIlShape {
+    param($Shape)
+    if ($null -eq $Shape) { return '{?}' }
+    $kids = @(foreach ($c in @($Shape.C)) { Format-TcpkIlShape $c })
+    switch ("$($Shape.K)") {
+        'literal'    { return "$($Shape.V)" }
+        'combine'    { return ($kids -join '\') }
+        'concat'     { return ($kids -join '') }
+        'expand'     { return "{expand:$($kids -join '')}" }
+        'parent'     { return "{directory-of:$($kids -join '')}" }
+        'leaf'       { return "{name-of:$($kids -join '')}" }
+        'dirinfo'    { return ($kids -join '') }
+        'filelist'   { return "{files:$($kids[0])|$($kids[1])}" }
+        'enumerator' { return ($kids -join '') }
+        'element'    { return "{each:$($kids -join '')}" }
+        'folder' {
+            $nm = "$($Shape.V)"
+            try { $nm = "$([Enum]::ToObject([System.Environment+SpecialFolder], [int]$Shape.V))" } catch { $nm = "$($Shape.V)" }
+            return "{folder:$nm}"
+        }
+        default { if ("$($Shape.V)") { return "{$($Shape.K):$($Shape.V)}" } return "{$($Shape.K)}" }
+    }
+}
+
+# Index of the $Nth System.String parameter of a call target, -1 when there is none.
+function Get-TcpkIlStringParam {
+    param($Ref, [int]$Nth = 0)
+    $seen = 0
+    for ($p = 0; $p -lt $Ref.Parameters.Count; $p++) {
+        if ("$($Ref.Parameters[$p].ParameterType.FullName)" -ne 'System.String') { continue }
+        if ($seen -eq $Nth) { return $p }
+        $seen++
+    }
+    return -1
+}
+
+# Calls in one method, and in the methods of this module it calls, that check a file before it is
+# loaded (signature, strong name, public key token). '' when there are none.
+function Get-TcpkIlVerifyCall {
+    param($Method, [int]$MaxCallees = 20)
+    $todo = New-Object 'System.Collections.Generic.List[object]'
+    $todo.Add($Method)
+    $done = 0
+    for ($k = 0; $k -lt $todo.Count -and $k -le $MaxCallees; $k++) {
+        $m = $todo[$k]
+        if (-not $m.HasBody) { continue }
+        foreach ($ins in $m.Body.Instructions) {
+            $op = "$($ins.OpCode.Name)"
+            if ($op -ne 'call' -and $op -ne 'callvirt' -and $op -ne 'newobj') { continue }
+            $r = $ins.Operand -as [Mono.Cecil.MethodReference]
+            if (-not $r) { continue }
+            $key = Get-TcpkIlMethodKey $r
+            $md = $r -as [Mono.Cecil.MethodDefinition]
+            if ($md -and $md.IsPInvokeImpl -and $md.PInvokeInfo) {
+                $ep = "$($md.PInvokeInfo.EntryPoint)"; if (-not $ep) { $ep = "$($md.Name)" }
+                $key = "pinvoke::$ep"
+            }
+            if ($key -match $script:TcpkIlVerifyRx) { return ($key -split '::')[-1] }
+            if ($k -eq 0 -and $md -and $md.HasBody -and $todo.Count -le $MaxCallees -and -not $todo.Contains($md)) { $todo.Add($md) }
+        }
+    }
+    return ''
+}
+
+# Every call in a managed assembly that loads code from a path, or writes a file, with the shape of
+# that path. Reads the file and disposes it again; the result holds plain values only.
+# Returns [pscustomobject]@{ Ok; Managed; Error; Name; EntryPoint; Framework; Refs; Sites; Costura;
+#   UsesTemp; Capped }.
+#   Managed  $false: not a .NET assembly (nothing to read, not an error)
+#   Ok       $false with Managed: the metadata or IL could not be read; Error says why
+#   Sites    @({ Kind; Api; Key; Type; Method; Token; Shape; Text; Pattern; Via; Verify })
+#            Kind  file     a load of the file the path names
+#                  native   the same for a native DLL
+#                  dir      a load of the files of a directory: Via 'element' (a listed file is loaded,
+#                           followed through the IL), 'catalog' (DirectoryCatalog), 'cooccur' (a
+#                           listing and a load in one method that the IL does not connect)
+#                  native-dir  a directory added to the DLL search (SetDllDirectory, AddDllDirectory)
+#                  handler  a resolver is registered; no path
+#                  bytes    Assembly.Load / AppDomain.Load: bytes or an assembly name, no path
+#                  write    a file is written (only when the assembly uses the temp directory)
+#   Costura  '32\<name>' or '64\<name>' for each native DLL a Costura build carries as a costura32.* or
+#            costura64.* resource
+function Get-TcpkManagedLoadSites {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$DllPath, [int]$MaxSites = 200)
+    $res = [pscustomobject]@{ Ok = $false; Managed = $false; Error = ''; Name = ''; EntryPoint = $false; Framework = ''; Refs = @(); Sites = @(); Costura = @(); UsesTemp = $false; Capped = $false }
+    if (-not (Initialize-TcpkCecil)) { $res.Error = 'Mono.Cecil is not available'; return $res }
+    if (-not (Test-Path -LiteralPath $DllPath -PathType Leaf)) { $res.Error = 'file not found'; return $res }
+    $asm = $null
+    try { $asm = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($DllPath) }
+    catch [System.BadImageFormatException] { return $res }
+    catch { $res.Managed = $true; $res.Error = "metadata not read: $($_.Exception.GetBaseException().Message)"; return $res }
+    $res.Managed = $true
+    try {
+        $mod = $asm.MainModule
+        $res.Name = "$($asm.Name.Name)"
+        $res.EntryPoint = ($null -ne $mod.EntryPoint)
+        $res.Refs = @(foreach ($a in $mod.AssemblyReferences) { "$($a.Name)" })
+        foreach ($ca in $asm.CustomAttributes) {
+            if ("$($ca.AttributeType.FullName)" -eq 'System.Runtime.Versioning.TargetFrameworkAttribute' -and $ca.ConstructorArguments.Count) { $res.Framework = "$($ca.ConstructorArguments[0].Value)" }
+        }
+        $res.Costura = @(foreach ($rs in $mod.Resources) {
+            $m = [regex]::Match("$($rs.Name)", '^costura(?<b>32|64)\.(?<n>.+?\.dll)(?:\.compressed)?$', 'IgnoreCase')
+            if ($m.Success) { "$($m.Groups['b'].Value)\$($m.Groups['n'].Value.ToLowerInvariant())" }
+        })
+        $refKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        foreach ($mr in $mod.GetMemberReferences()) { if ($mr -is [Mono.Cecil.MethodReference]) { [void]$refKeys.Add((Get-TcpkIlMethodKey $mr)) } }
+        $res.UsesTemp = $refKeys.Contains('System.IO.Path::GetTempPath') -or $refKeys.Contains('System.IO.Path::GetTempFileName')
+        $types = @($mod.GetTypes())
+        $pinv = @{}
+        foreach ($t in $types) {
+            foreach ($m in $t.Methods) {
+                if (-not $m.IsPInvokeImpl -or -not $m.PInvokeInfo) { continue }
+                $ep = "$($m.PInvokeInfo.EntryPoint)"; if (-not $ep) { $ep = "$($m.Name)" }
+                if ($ep -match $script:TcpkIlPinvokeLoadRx) { $pinv["$($m.FullName)"] = $ep }
+            }
+        }
+        $wantLoad = $pinv.Count -gt 0
+        if (-not $wantLoad) { foreach ($k in $script:TcpkIlLoadSinkMap.Keys) { if ($refKeys.Contains($k)) { $wantLoad = $true; break } } }
+        if (-not $wantLoad) { $res.Ok = $true; return $res }
+
+        $ctx = @{ Types = $types; Methods = @{}; Fields = $null; Budget = 0; Seen = (New-Object 'System.Collections.Generic.HashSet[string]') }
+        $sites = New-Object 'System.Collections.Generic.List[object]'
+        $lists = @{}     # method full name -> indexes of listing calls
+        $ftn = @{}       # method full name -> full names of methods it takes the address of
+        $byName = @{}    # method full name -> method
+        foreach ($t in $types) {
+            if (Test-TcpkCheckBudgetExpired) { $res.Capped = $true; Write-Verbose "Get-TcpkManagedLoadSites: budget reached in $DllPath"; break }
+            foreach ($m in $t.Methods) {
+                if (-not $m.HasBody) { continue }
+                $instrs = $m.Body.Instructions
+                $info = $null
+                for ($i = 0; $i -lt $instrs.Count; $i++) {
+                    $ins = $instrs[$i]
+                    $opn = $ins.OpCode.Name
+                    if ($opn -ne 'call' -and $opn -ne 'callvirt' -and $opn -ne 'newobj' -and $opn -ne 'ldftn') { continue }
+                    $r = $ins.Operand -as [Mono.Cecil.MethodReference]
+                    if (-not $r) { continue }
+                    $mk = "$($m.FullName)"
+                    if ($opn -eq 'ldftn') {
+                        if (-not $ftn.ContainsKey($mk)) { $ftn[$mk] = New-Object 'System.Collections.Generic.List[string]' }
+                        $ftn[$mk].Add("$($r.FullName)")
+                        $ftn[$mk].Add((Get-TcpkIlMethodKey $r))
+                        continue
+                    }
+                    $kind = ''; $key = ''; $api = ''
+                    if ($pinv.Count -and $pinv.ContainsKey("$($r.FullName)")) {
+                        $key = "pinvoke::$($pinv["$($r.FullName)"])"; $api = $pinv["$($r.FullName)"]
+                        $kind = 'native'; if ($api -like '*Directory*') { $kind = 'native-dir' }
+                    } elseif ($script:TcpkIlLoadScanNames.Contains("$($r.Name)")) {
+                        if ("$($r.Name)" -eq '.ctor' -and @('DirectoryCatalog', 'FileStream', 'DirectoryInfo') -notcontains "$($r.DeclaringType.Name)") { continue }
+                        $key = Get-TcpkIlMethodKey $r
+                        if ($script:TcpkIlListingApis.ContainsKey($key)) {
+                            if (-not $lists.ContainsKey($mk)) { $lists[$mk] = New-Object 'System.Collections.Generic.List[int]' }
+                            $lists[$mk].Add($i); $byName[$mk] = $m
+                            continue
+                        }
+                        if ($script:TcpkIlLoadSinkMap.ContainsKey($key)) { $kind = $script:TcpkIlLoadSinkMap[$key] }
+                        elseif ($res.UsesTemp -and $script:TcpkIlWriteSinkMap.ContainsKey($key)) { $kind = 'write' }
+                        $api = ($key -replace '^.*\.([^.]+::)', '$1') -replace '::\.ctor$', '' -replace '::', '.'
+                    }
+                    if (-not $kind) { continue }
+                    if ($sites.Count -ge $MaxSites) { $res.Capped = $true; continue }
+                    $byName[$mk] = $m
+                    $site = [pscustomobject]@{ Kind = $kind; Api = $api; Key = $key; Type = "$($t.FullName)"; Method = "$($m.Name)"; MethodKey = $mk
+                        Token = ('0x{0:X8}' -f $m.MetadataToken.ToInt32()); Shape = $null; Text = ''; Pattern = ''; Via = 'direct'; Verify = '' }
+                    if ($kind -ne 'handler' -and $kind -ne 'bytes') {
+                        $nth = 0; if ($kind -eq 'write') { $nth = $script:TcpkIlWriteSinkMap[$key] }
+                        $p = Get-TcpkIlStringParam -Ref $r -Nth $nth
+                        if ($p -lt 0) { continue }
+                        if (-not $info) { $info = Get-TcpkIlMethodInfo -Ctx $ctx -Method $m }
+                        $n = $r.Parameters.Count
+                        if ($key -eq 'System.IO.FileStream::.ctor') {
+                            # Only a mode that creates or truncates writes the file: CreateNew 1, Create 2,
+                            # OpenOrCreate 4, Truncate 5, Append 6.
+                            if ($n -lt 2 -or "$($r.Parameters[1].ParameterType.FullName)" -ne 'System.IO.FileMode') { continue }
+                            $mi = Get-TcpkIlProducer -Info $info -Index $i -Depth ($n - 2)
+                            $mv = $null; if ($mi -ge 0) { $mv = Get-TcpkIlI4Value $info.Instrs[$mi] }
+                            if (@(1, 2, 4, 5, 6) -notcontains $mv) { continue }
+                        }
+                        $ctx.Budget = 400
+                        $site.Shape = ConvertTo-TcpkIlShape -Ctx $ctx -Info $info -Index (Get-TcpkIlProducer -Info $info -Index $i -Depth ($n - 1 - $p))
+                        if ($kind -eq 'dir') {
+                            $site.Via = 'catalog'
+                            $site.Pattern = '*.dll'
+                            $pp = Get-TcpkIlStringParam -Ref $r -Nth 1
+                            if ($pp -ge 0) {
+                                $ps = ConvertTo-TcpkIlShape -Ctx $ctx -Info $info -Index (Get-TcpkIlProducer -Info $info -Index $i -Depth ($n - 1 - $pp))
+                                $site.Pattern = Format-TcpkIlShape $ps
+                            }
+                        } elseif (($kind -eq 'file' -or $kind -eq 'native') -and $site.Shape.K -eq 'element') {
+                            # A file of a listing: the load reads every file of that directory.
+                            $site.Kind = 'dir'; $site.Via = 'element'
+                            $site.Pattern = Format-TcpkIlShape $site.Shape.C[0].C[1]
+                            $site.Shape = $site.Shape.C[0].C[0]
+                        }
+                        $site.Text = Format-TcpkIlShape $site.Shape
+                    }
+                    $sites.Add($site)
+                }
+            }
+        }
+
+        # A listing and a load in one method that the IL does not connect, or a listing beside a
+        # delegate to a load (a method group, or a lambda that loads its parameter). A lead only.
+        $paramLoads = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($s in $sites) { if (($s.Kind -eq 'file' -or $s.Kind -eq 'native') -and $s.Shape -and $s.Shape.K -eq 'param') { [void]$paramLoads.Add($s.MethodKey) } }
+        foreach ($mk in @($lists.Keys)) {
+            $loose = @($sites | Where-Object { $_.MethodKey -eq $mk -and ($_.Kind -eq 'file' -or $_.Kind -eq 'native') -and $_.Shape -and @('dynamic', 'param', 'merge') -contains $_.Shape.K })
+            $viaFtn = $false
+            if ($ftn.ContainsKey($mk)) { foreach ($x in $ftn[$mk]) { if ($script:TcpkIlLoadSinkMap.ContainsKey($x) -or $paramLoads.Contains($x)) { $viaFtn = $true; break } } }
+            if (-not $loose.Count -and -not $viaFtn) { continue }
+            $m = $byName[$mk]
+            $info = Get-TcpkIlMethodInfo -Ctx $ctx -Method $m
+            foreach ($i in $lists[$mk]) {
+                if ($sites.Count -ge $MaxSites) { $res.Capped = $true; break }
+                $ctx.Budget = 400
+                $ls = ConvertTo-TcpkIlShape -Ctx $ctx -Info $info -Index $i
+                if ($ls.K -ne 'filelist') { continue }
+                # A listing that cannot return a DLL or a program ('*.log', '*.xml') says nothing
+                # about a load call beside it. A pattern the IL does not give ({...}) is kept.
+                $pt = Format-TcpkIlShape $ls.C[1]
+                if (-not $pt.Contains('{') -and -not ($pt.EndsWith('*') -or $pt -like '*.dll' -or $pt -like '*.exe')) {
+                    Write-Verbose "Get-TcpkManagedLoadSites: listing '$pt' in $mk left out: it cannot return a DLL"
+                    continue
+                }
+                $sites.Add([pscustomobject]@{ Kind = 'dir'; Api = ((Get-TcpkIlMethodKey $info.Instrs[$i].Operand) -replace '^.*\.([^.]+::)', '$1' -replace '::', '.'); Key = ''
+                    Type = "$($m.DeclaringType.FullName)"; Method = "$($m.Name)"; MethodKey = $mk; Token = ('0x{0:X8}' -f $m.MetadataToken.ToInt32())
+                    Shape = $ls.C[0]; Text = (Format-TcpkIlShape $ls.C[0]); Pattern = (Format-TcpkIlShape $ls.C[1]); Via = 'cooccur'; Verify = '' })
+            }
+        }
+
+        # A check of the file before the load, in the loading method or one it calls.
+        $verify = @{}
+        foreach ($s in $sites) {
+            if ($s.Kind -eq 'handler' -or $s.Kind -eq 'write' -or $s.Kind -eq 'bytes') { continue }
+            if (-not $verify.ContainsKey($s.MethodKey)) { $verify[$s.MethodKey] = Get-TcpkIlVerifyCall -Method $byName[$s.MethodKey] }
+            $s.Verify = $verify[$s.MethodKey]
+        }
+        $res.Sites = $sites.ToArray()
+        $res.Ok = $true
+        return $res
+    } catch {
+        $res.Error = "IL not read: $($_.Exception.GetBaseException().Message)"
+        return $res
     } finally {
         if ($asm) { $asm.Dispose() }
     }

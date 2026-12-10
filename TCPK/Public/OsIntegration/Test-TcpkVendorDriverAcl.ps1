@@ -19,9 +19,13 @@ function Test-TcpkVendorDriverAcl {
 
     Rules (rule id / severity / confidence):
       driver.kernel-pe-confirmed          INFO    Confirmed  Shape gate: .sys is a real kernel PE
-      driver.sys-file-dacl-writable       HIGH    Confirmed  Users/Auth Users write on the .sys itself
-      driver.sys-folder-dacl-writable     HIGH    Confirmed  Users/Auth Users write on the parent folder
-      driver.service-regkey-dacl-writable HIGH    Confirmed  Users/Auth Users write on Services\<Name>
+      driver.sys-file-dacl-writable       HIGH    Confirmed  A standard user can overwrite the .sys itself
+      driver.sys-folder-dacl-writable     HIGH    Confirmed  A standard user can swap the .sys through its folder
+      driver.service-regkey-dacl-writable HIGH    Confirmed  A standard user can rewrite values of Services\<Name>
+                                          MEDIUM  Inferred   A standard user can only create subkeys under it
+                                          INFO               The service is tied to the target by name only
+      driver.dacl-unreadable              INFO    Skipped    An ACL or an installed driver could not be read,
+                                                             so it was not judged
       driver.imagepath-outside-system32   INFO    Confirmed  Type 1/2 service ImagePath outside System32\drivers
       driver.inf-registers-kernel-service MEDIUM  Confirmed  INF install section registers a boot/system/auto driver
       driver.inf-missing-catalog          MEDIUM  Confirmed  INF Version section names no CatalogFile
@@ -29,12 +33,19 @@ function Test-TcpkVendorDriverAcl {
       driver.vendor-known-package         INFO    Confirmed  Basename matches a curated vendor dictionary
       driver.jungo-windriver-shipped      HIGH    Inferred   windrvr6.sys shipped (Jungo WinDriver, BYOVD staple)
 
-    dangerRights mask (files):
-      WriteData (0x2), DeleteSubdirectoriesAndFiles (0x40), Delete (0x10000),
-      WriteDac (0x40000), WriteOwner (0x80000), GenericAll (0x10000000),
-      GenericWrite (0x40000000)
-    Excludes WriteAttributes / WriteEA (commonly granted, not a plant primitive) and
-    AppendData/FILE_ADD_SUBDIRECTORY (creates a subfolder, cannot replace the .sys).
+    Writability is decided by SID and access mask, after inherit-only ACEs are dropped and
+    denied rights removed. Low-privilege SIDs are the well-known ones plus Domain Users. A NULL
+    DACL counts as full access for everyone.
+      file     WriteData, WriteDAC or WriteOwner on the .sys overwrites it
+      folder   removing the .sys (FILE_DELETE_CHILD on the folder or DELETE on the file) AND
+               adding a file to the folder swaps it. Either one alone does not; a folder under
+               -Path that only accepts new files is reported by install-dir.user-writable.
+      key      KEY_SET_VALUE, WriteDAC or WriteOwner on the service key rewrites ImagePath
+    WriteAttributes, WriteEA and AppendData change no driver bytes and are not counted.
+
+    A driver service is attributed to the target when its image lies under -Path or is a
+    byte-identical copy of a .sys under -Path. A matching name alone is host state, and so is an
+    installed driver that could not be read for the comparison; the evidence then says so.
 
 .PARAMETER Path
     Install directory or a single .sys file.
@@ -56,51 +67,24 @@ function Test-TcpkVendorDriverAcl {
     if (-not (Assert-TcpkWindows 'Test-TcpkVendorDriverAcl')) { return }
     if (-not (Test-Path -LiteralPath $Path)) { return }
 
-    # ---- file rights mask -----------------------------------------------------------
-    # Reused verbatim from Test-TcpkRegistryLoadPoints.ps1:155-165 rationale. Excludes
-    # WriteAttributes / WriteEA (not a plant primitive) and AppendData (FILE_ADD_SUBDIRECTORY
-    # on a directory).
-    $fileDangerMask =
-        0x00000002 -bor 0x00000040 -bor 0x00010000 -bor
-        0x00040000 -bor 0x00080000 -bor 0x10000000 -bor 0x40000000
+    $unread = New-Object 'System.Collections.Generic.List[string]'
+    # The tree and the installed drivers may have changed since the last run in this session.
+    Clear-TcpkTreeTwinCache
 
-    # ---- registry rights mask -------------------------------------------------------
-    # SetValue (0x2), CreateSubKey (0x4), Delete (0x10000), ChangePermissions (0x40000),
-    # TakeOwnership (0x80000), plus generic bits that might survive an unmapped SDDL.
-    # Deliberately excludes QueryValues (0x1), EnumerateSubKeys (0x8), Notify (0x10),
-    # ReadPermissions (0x20000) - all read-only. Do NOT AND against FullControl (0xF003F);
-    # that value includes the read-only bits and would fire on any ReadKey ACE.
-    $regDangerMask =
-        0x00000002 -bor 0x00000004 -bor 0x00010000 -bor
-        0x00040000 -bor 0x00080000 -bor 0x10000000 -bor 0x40000000
-
-    # ---- risky principals -----------------------------------------------------------
-    # Compare on both the friendly name (locale-dependent) and the SID (portable).
-    # Shared list from Private\_ObjSecurity.ps1, which is a superset of what this file
-    # used to declare (it adds ANONYMOUS, Guests and the AppContainer package SIDs).
-    $riskySids = $script:TcpkLowPrivSids
-    $riskyNameRx = '(?i)\b(Everyone|Authenticated Users|Users|INTERACTIVE|BUILTIN\\(Users|Power Users))\b'
-
-    function _AceIsRisky([Security.AccessControl.AccessRule]$ace, [int]$mask) {
-        if ($ace.AccessControlType -ne 'Allow') { return $false }
-        $id = $null
-        try { $id = $ace.IdentityReference } catch { return $false }
-        $sid = $null
-        try {
-            if ($id -is [Security.Principal.SecurityIdentifier]) { $sid = $id.Value }
-            else { $sid = ($id.Translate([Security.Principal.SecurityIdentifier])).Value }
-        } catch { }
-        $matched = $false
-        if ($sid -and ($riskySids -contains $sid)) { $matched = $true }
-        elseif ($id.Value -match $riskyNameRx)      { $matched = $true }
-        if (-not $matched) { return $false }
-        # Right property differs: FileSystemRights on files, RegistryRights on registry.
-        $rightsVal = 0
-        try {
-            if ($ace.PSObject.Properties['FileSystemRights']) { $rightsVal = [int]$ace.FileSystemRights }
-            elseif ($ace.PSObject.Properties['RegistryRights']) { $rightsVal = [int]$ace.RegistryRights }
-        } catch { }
-        return (($rightsVal -band $mask) -ne 0)
+    # The file a driver service loads, from its ImagePath. The kernel takes '\SystemRoot\...',
+    # '\??\C:\...' and a path relative to the Windows directory ('System32\drivers\x.sys', the
+    # form most INF-installed drivers use). With no ImagePath it loads
+    # System32\drivers\<service name>.sys.
+    function _DriverImage([string]$ImagePath, [string]$ServiceName) {
+        $sysRoot = "$env:SystemRoot".TrimEnd('\')
+        $v = [Environment]::ExpandEnvironmentVariables("$ImagePath").Trim().Trim('"')
+        if (-not $v) { return "$sysRoot\System32\drivers\$ServiceName.sys" }
+        $oic = [System.StringComparison]::OrdinalIgnoreCase
+        if ($v.StartsWith('\??\')) { return $v.Substring(4) }
+        if ($v.StartsWith('\SystemRoot\', $oic)) { return "$sysRoot\" + $v.Substring(12) }
+        if ($v.Length -ge 2 -and $v[1] -eq ':') { return $v }
+        if ($v.StartsWith('\')) { return $v }
+        return "$sysRoot\$v"
     }
 
     # ---- vendor driver dictionary ---------------------------------------------------
@@ -129,15 +113,8 @@ function Test-TcpkVendorDriverAcl {
     }
 
     # ---- enumerate .sys candidates --------------------------------------------------
-    $sysFiles = @()
-    try {
-        $item = Get-Item -LiteralPath $Path -ErrorAction Stop
-        if ($item.PSIsContainer) {
-            $sysFiles = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Filter '*.sys' -ErrorAction SilentlyContinue)
-        } elseif ($item.Extension -ieq '.sys') {
-            $sysFiles = @($item)
-        }
-    } catch { }
+    $treeFiles = @(Get-TcpkChildItemSafe -Path $Path -File | Where-Object { $_ })
+    $sysFiles = @($treeFiles | Where-Object { $_.Extension -ieq '.sys' })
 
     $seenFolders = @{}
     $kernelSysConfirmed = New-Object 'System.Collections.Generic.List[object]'
@@ -174,49 +151,38 @@ function Test-TcpkVendorDriverAcl {
             -Fix 'No fix required. This finding scopes the DACL rules that follow.'
 
         # ---- driver.sys-file-dacl-writable ------------------------------------------
-        try {
-            $acl = Get-Acl -LiteralPath $s.FullName -ErrorAction Stop
-            $bad = @($acl.Access | Where-Object { _AceIsRisky $_ $fileDangerMask })
-            if ($bad.Count -gt 0) {
-                $grant = ($bad | ForEach-Object { "$($_.IdentityReference) -> $($_.FileSystemRights) (inherited=$($_.IsInherited))" } | Select-Object -First 4) -join '; '
-                New-TcpkFinding -Module 'os' -RuleId 'driver.sys-file-dacl-writable' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
-                    -Title "Kernel driver is non-admin writable: $($s.Name)" `
-                    -File $s.FullName -Evidence $grant `
-                    -Cwe @('CWE-732','CWE-1188','CWE-427') `
-                    -Description ("A confirmed kernel .sys carries an Allow ACE granting a non-admin principal " +
-                        "(Users / Authenticated Users / Everyone / INTERACTIVE) one of the file rights that permit " +
-                        "replacing the file bytes (WriteData, DeleteSubdirectoriesAndFiles on the parent, Delete, " +
-                        "WriteDac, WriteOwner, GenericAll, GenericWrite). An attacker replaces the bytes; at next " +
-                        "boot the modified driver loads with kernel privileges. WriteAttributes and AppendData are " +
-                        "excluded from the mask because they do not permit a swap.") `
-                    -Fix 'Restrict the .sys DACL to admin-only write (SYSTEM + BUILTIN\Administrators). Remove explicit grants to Users / Authenticated Users; inherit from a protected parent (e.g. Program Files) rather than declaring an explicit ACE.'
-            }
-        } catch { }
+        $rep = Get-TcpkFileReplaceGrants -Path $s.FullName
+        if ($rep.Overwrite.Count -gt 0) {
+            New-TcpkFinding -Module 'os' -RuleId 'driver.sys-file-dacl-writable' `
+                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Title "Kernel driver is non-admin writable: $($s.Name)" `
+                -File $s.FullName -Evidence "item=file; $(@($rep.Overwrite | Select-Object -First 4) -join '; ')" `
+                -Cwe @('CWE-732','CWE-1188','CWE-427') `
+                -Description ("The DACL of a confirmed kernel .sys lets a standard user overwrite the file " +
+                    "(WriteData), or rewrite its DACL or owner and then overwrite it. An attacker replaces the " +
+                    "bytes; the next time the driver is loaded the replacement runs with kernel privileges, " +
+                    "subject to the driver signing policy of the host. Delete, WriteAttributes and AppendData " +
+                    "are not counted because none of them changes the bytes of the file.") `
+                -Fix 'Restrict the .sys DACL to admin-only write (SYSTEM + BUILTIN\Administrators). Remove explicit grants to Users / Authenticated Users; inherit from a protected parent (e.g. Program Files) rather than declaring an explicit ACE.'
+        }
+        if (-not $rep.Ok) { $unread.Add($s.FullName) }
 
         # ---- driver.sys-folder-dacl-writable ----------------------------------------
-        $dir = Split-Path -Parent $s.FullName
-        if ($dir -and -not $seenFolders.ContainsKey($dir.ToLowerInvariant())) {
-            $seenFolders[$dir.ToLowerInvariant()] = $true
-            try {
-                $facl = Get-Acl -LiteralPath $dir -ErrorAction Stop
-                $badF = @($facl.Access | Where-Object { _AceIsRisky $_ $fileDangerMask })
-                if ($badF.Count -gt 0) {
-                    $grant = ($badF | ForEach-Object { "$($_.IdentityReference) -> $($_.FileSystemRights) (inherited=$($_.IsInherited))" } | Select-Object -First 4) -join '; '
-                    New-TcpkFinding -Module 'os' -RuleId 'driver.sys-folder-dacl-writable' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
-                        -Title "Parent folder of a kernel driver is non-admin writable: $(Split-Path -Leaf $dir)" `
-                        -File $dir -Evidence "$grant | child driver: $($s.Name)" `
-                        -Cwe @('CWE-732','CWE-1188','CWE-427') `
-                        -Description ("The directory that hosts a confirmed kernel .sys carries an Allow ACE " +
-                            "granting a non-admin principal write on the folder. FILE_ADD_FILE (WriteData) OR " +
-                            "FILE_DELETE_CHILD (DeleteSubdirectoriesAndFiles) is enough to swap the driver even " +
-                            "when the .sys DACL itself would refuse: the attacker deletes the driver and drops a " +
-                            "replacement with a new DACL. IsInherited is recorded so a maintainer can trace whether " +
-                            "the noise came from a broad parent grant.") `
-                        -Fix 'Restrict the folder to admin-only write. If the grant is inherited, fix the closest ancestor rather than adding a deny ACE.'
-                }
-            } catch { }
+        # Once per folder, for the first driver in it that can be swapped. Whether one can be
+        # depends on the DACL of that driver too, so a folder is not settled by its first driver.
+        $dk = "$($rep.Dir)".ToLowerInvariant()
+        if ($rep.Swap.Count -gt 0 -and -not $seenFolders.ContainsKey($dk)) {
+            $seenFolders[$dk] = $true
+            New-TcpkFinding -Module 'os' -RuleId 'driver.sys-folder-dacl-writable' `
+                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Title "Parent folder of a kernel driver is non-admin writable: $(Split-Path -Leaf $rep.Dir)" `
+                -File $rep.Dir -Evidence "item=dir; $(@($rep.Swap | Select-Object -First 4) -join '; '); child driver: $($s.Name)" `
+                -Cwe @('CWE-732','CWE-1188','CWE-427') `
+                -Description ("A standard user can remove the kernel driver from this folder and create a file " +
+                    "with the same name, even when the DACL of the .sys refuses a write. Removing takes " +
+                    "FILE_DELETE_CHILD on the folder or DELETE on the file, creating takes FILE_ADD_FILE on the " +
+                    "folder, and both were measured for the same user.") `
+                -Fix 'Restrict the folder to admin-only write. If the grant is inherited, fix the closest ancestor rather than adding a deny ACE.'
         }
 
         # ---- driver.jungo-windriver-shipped -----------------------------------------
@@ -252,14 +218,9 @@ function Test-TcpkVendorDriverAcl {
         }
     }
 
-    if ($kernelSysConfirmed.Count -eq 0) { }  # nothing else to check that depends on a real driver being present
-
     # ---- INF-based rules ------------------------------------------------------------
     # Static parse of every INF under the install tree. Cheap: INFs are small.
-    $infs = @()
-    try {
-        $infs = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Filter '*.inf' -ErrorAction SilentlyContinue)
-    } catch { }
+    $infs = @($treeFiles | Where-Object { $_.Extension -ieq '.inf' })
 
     foreach ($inf in $infs) {
         $infText = $null
@@ -337,11 +298,7 @@ function Test-TcpkVendorDriverAcl {
     # testsigning ON or turns nointegritychecks ON. Note: this is Inferred (script
     # reachability from an installer action is not proven here).
     $scriptExts = @('.ps1','.bat','.cmd','.vbs','.js','.iss','.wxs')
-    $scripts = @()
-    try {
-        $scripts = @(Get-ChildItem -LiteralPath $Path -Recurse -File -ErrorAction SilentlyContinue |
-                     Where-Object { $scriptExts -contains $_.Extension.ToLowerInvariant() -and $_.Length -lt 262144 })
-    } catch { }
+    $scripts = @($treeFiles | Where-Object { $scriptExts -contains $_.Extension.ToLowerInvariant() -and $_.Length -lt 262144 })
     foreach ($scr in $scripts) {
         $body = $null
         try { $body = [IO.File]::ReadAllText($scr.FullName) } catch { continue }
@@ -383,7 +340,7 @@ function Test-TcpkVendorDriverAcl {
             $isOurs = ($sysBasenames -contains $keyNameLc)
             if (-not $isOurs -and $terms.Count -and (Test-TcpkTermMatch -Text $keyName -Terms $terms)) { $isOurs = $true }
             if (-not $isOurs) {
-                # ImagePath-based fallback: does the ImagePath point INTO the install tree?
+                # ImagePath-based fallback: does the ImagePath name a shipped .sys?
                 $ip = "$($props.ImagePath)"
                 if ($ip) {
                     $ipNorm = ($ip -replace '^\\SystemRoot\\','' -replace '^\\\?\?\\','').ToLowerInvariant()
@@ -394,43 +351,72 @@ function Test-TcpkVendorDriverAcl {
             }
             if (-not $isOurs) { continue }
 
+            # Is this service the target's? Yes when the image it loads lies under -Path or is a
+            # byte-identical copy of a .sys under -Path (an installer that copies the driver to
+            # System32\drivers). A matching service or file name alone is host state.
+            $keyPath = "HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$keyName"
+            $img = _DriverImage "$($props.ImagePath)" $keyName
+            $tie = '"' + $img + '"'
+            $notCompared = ''
+            if (-not (Test-TcpkPathUnderTarget -Value $tie -InstallDir $Path)) {
+                $twin = Find-TcpkTreeTwin -SystemPath $img -Root $Path
+                if ($twin.Found) { $tie = '"' + @($twin.Twins)[0] + '"' }
+                elseif (-not $twin.Ok) { $notCompared = "$($twin.Reason)" }
+            }
+            $match = "Driver service '$keyName' matched the target by name"
+
             # DACL check
-            $keyAcl = $null
-            try { $keyAcl = Get-Acl -LiteralPath $k.PSPath -ErrorAction Stop } catch { }
-            if ($keyAcl) {
-                $badR = @($keyAcl.Access | Where-Object { _AceIsRisky $_ $regDangerMask })
-                if ($badR.Count -gt 0) {
-                    $grant = ($badR | ForEach-Object { "$($_.IdentityReference) -> $($_.RegistryRights) (inherited=$($_.IsInherited))" } | Select-Object -First 4) -join '; '
-                    New-TcpkFinding -Module 'os' -RuleId 'driver.service-regkey-dacl-writable' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
-                        -Title "Kernel driver service key is non-admin writable: $keyName" `
-                        -File ($k.PSPath -replace 'Microsoft\.PowerShell\.Core\\Registry::','') `
-                        -Evidence $grant `
-                        -Cwe @('CWE-732','CWE-1188') `
-                        -Description ("HKLM\SYSTEM\CurrentControlSet\Services\$keyName holds Type=$($props.Type) " +
-                            "(1=kernel, 2=file-system driver) and its DACL grants a non-admin principal a right " +
-                            "that permits changing the ImagePath (SetValue), the DACL itself (WriteDac), or the " +
-                            "owner (WriteOwner). An attacker rewrites ImagePath to point at their own file and " +
-                            "loads unsigned code as SYSTEM at next boot.") `
-                        -Fix 'Restrict the service key DACL to SYSTEM + BUILTIN\Administrators write. Read for authenticated users if the tooling needs it; do not grant write.'
+            $kg = Get-TcpkKeyWriteGrants -Key $keyPath -Need 'Any'
+            if (-not $kg.Ok) {
+                $unread.Add($keyPath)
+            } elseif (@($kg.GrantRecords).Count -gt 0) {
+                # CreateSubKey alone leaves ImagePath as it is. It allows a Performance subkey whose
+                # Library DLL is loaded by performance counter readers; that such a reader runs on
+                # this host is not measured, so it is a lead.
+                $setters = @($kg.GrantRecords | Where-Object { @($_.Rights | Where-Object { $_ -ne 'CreateSubKey' }).Count -gt 0 })
+                $sev = 'HIGH'; $conf = 'Confirmed'
+                $what = "lets a standard user change ImagePath (SetValue), or rewrite the DACL or the owner and " +
+                    "then change it. An attacker points ImagePath at another file, which is loaded with kernel " +
+                    "privileges at the next driver start, subject to the driver signing policy of the host."
+                if (-not $setters.Count) {
+                    $sev = 'MEDIUM'; $conf = 'Inferred'
+                    $what = "lets a standard user create subkeys but not change ImagePath. A Performance subkey " +
+                        "created there names a Library DLL that performance counter readers load, some of which " +
+                        "run as SYSTEM. Whether one reads this service's counters on this host was not measured."
                 }
+                $ev = "$(@($kg.Grants | Select-Object -First 4) -join '; '); image=$img"
+                if ($notCompared) {
+                    $ev = "$ev; image-compare=$notCompared"
+                    $what = "$what The installed driver could not be compared with the shipped ones ($notCompared), so " +
+                        "whether this service belongs to the target is open."
+                    $unread.Add("$img (not compared with the shipped drivers: $notCompared)")
+                }
+                $sa = Resolve-TcpkHostStateBasis -ImagePath $tie -TargetRoot $Path -ActionableSeverity $sev -Subject $keyPath -MatchDetail $match
+                New-TcpkFinding -Module 'os' -RuleId 'driver.service-regkey-dacl-writable' `
+                    -Severity $sa.Severity -Confidence $conf `
+                    -Title "Kernel driver service key is non-admin writable: $keyName" `
+                    -File $keyPath `
+                    -Evidence $ev `
+                    -Cwe @('CWE-732','CWE-1188') `
+                    -AttributionBasis $sa.Basis -Subject $sa.Subject `
+                    -Description ("HKLM\SYSTEM\CurrentControlSet\Services\$keyName holds Type=$($props.Type) " +
+                        "(1=kernel, 2=file-system driver) and its DACL " + $what) `
+                    -Fix 'Restrict the service key DACL to SYSTEM + BUILTIN\Administrators write. Read for authenticated users if the tooling needs it; do not grant write.'
             }
 
             # ImagePath outside System32\drivers
             $ip = "$($props.ImagePath)"
             if ($ip) {
-                # Normalise \SystemRoot\, \??\C:\, and unquoted-path splits before comparing.
-                $ipCanonical = $ip.Trim().Trim('"')
-                $ipCanonical = $ipCanonical -replace '^\\SystemRoot\\','C:\Windows\' -replace '^\\\?\?\\',''
-                $ipLc = $ipCanonical.ToLowerInvariant()
-                $inSystem32 = $ipLc.StartsWith("$($env:SystemRoot)\system32\drivers\".ToLowerInvariant()) -or
-                              $ipLc.StartsWith('c:\windows\system32\drivers\')
+                $drvDir = "$env:SystemRoot".TrimEnd('\') + '\System32\drivers\'
+                $inSystem32 = $img.StartsWith($drvDir, [System.StringComparison]::OrdinalIgnoreCase)
                 if (-not $inSystem32) {
+                    $sa = Resolve-TcpkHostStateBasis -ImagePath $tie -TargetRoot $Path -ActionableSeverity 'INFO' -Subject $keyPath -MatchDetail $match
                     New-TcpkFinding -Module 'os' -RuleId 'driver.imagepath-outside-system32' `
                         -Severity 'INFO' -Confidence 'Confirmed' `
                         -Title "Kernel driver service ImagePath outside System32\drivers: $keyName" `
-                        -File ($k.PSPath -replace 'Microsoft\.PowerShell\.Core\\Registry::','') `
-                        -Evidence "ImagePath=$ip" `
+                        -File $keyPath `
+                        -Evidence "ImagePath=$ip; image=$img" `
+                        -AttributionBasis $sa.Basis -Subject $sa.Subject `
                         -Description ("The service key names a driver image that does not live under " +
                             "%SystemRoot%\System32\drivers. Legitimate for some vendor drivers, but a non-standard " +
                             "location is worth pairing with the folder-DACL rule above: if the containing folder " +
@@ -439,5 +425,14 @@ function Test-TcpkVendorDriverAcl {
                 }
             }
         }
+    }
+
+    if ($unread.Count) {
+        New-TcpkFinding -Module 'os' -RuleId 'driver.dacl-unreadable' `
+            -Severity 'INFO' -Confidence 'Skipped' `
+            -Title "Driver ACLs or images that could not be read: $($unread.Count)" `
+            -File $Path -Evidence "count=$($unread.Count); $(@($unread | Select-Object -First 5) -join '; ')" `
+            -Description 'The ACL of these driver files, folders or service keys, or the installed driver itself, could not be read with the rights of this scan, so they were not judged. This is not a clean result.' `
+            -Fix 'Run the scan elevated to read the rest.'
     }
 }

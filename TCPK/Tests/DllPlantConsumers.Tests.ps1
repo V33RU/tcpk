@@ -77,30 +77,25 @@ Describe 'Get-TcpkExploitPlan lists one proxy-DLL item per importer, no duplicat
     }
 }
 
-Describe 'Get-TcpkAttackGraph prim.hijackname recognises the dllsearch rules' {
+Describe 'Get-TcpkAttackGraph joins the dllsearch rules relationally' {
 
-    It 'reaches code execution from dllsearch.phantom-dll + a writable load dir' {
-        $g = @(@(
-            (New-PlantFinding 'dllsearch.phantom-dll'),
-            (New-PlantFinding 'install-dir.user-writable' 'MEDIUM' 'C:\App')
-        ) | Get-TcpkAttackGraph)
-        ($g | Where-Object { $_.RuleId -eq 'attackgraph.reachable-goal' -and $_.Title -match 'Code execution' }) | Should -Not -BeNullOrEmpty
+    It 'raises a privileged-loader goal from <_> when the finding records boundary=true' -ForEach @(
+        'dllsearch.phantom-dll', 'dllsearch.delayload-phantom', 'pe-imports.phantom'
+    ) {
+        $f = New-PlantFinding $_
+        $f | Add-Member -NotePropertyName Evidence -NotePropertyValue 'load-dir writable=true; loader=service:Acme:LocalSystem; loader-class=system; boundary=true'
+        $g = @(@($f) | Get-TcpkAttackGraph)
+        ($g | Where-Object { $_.RuleId -eq 'attackgraph.dll-plant-privileged-loader' }) | Should -Not -BeNullOrEmpty
     }
 
-    It 'reaches code execution from dllsearch.delayload-phantom + a writable load dir' {
+    It 'raises nothing from <_> next to an unrelated writable dir' -ForEach @(
+        'dllsearch.phantom-dll', 'dllsearch.delayload-phantom', 'pe-imports.phantom'
+    ) {
         $g = @(@(
-            (New-PlantFinding 'dllsearch.delayload-phantom'),
-            (New-PlantFinding 'acl.user-writable' 'MEDIUM' 'C:\App')
-        ) | Get-TcpkAttackGraph)
-        ($g | Where-Object { $_.RuleId -eq 'attackgraph.reachable-goal' -and $_.Title -match 'Code execution' }) | Should -Not -BeNullOrEmpty
-    }
-
-    It 'still reaches code execution from the native pe-imports.phantom rule (regression)' {
-        $g = @(@(
-            (New-PlantFinding 'pe-imports.phantom'),
+            (New-PlantFinding $_),
             (New-PlantFinding 'install-dir.user-writable' 'MEDIUM' 'C:\App')
         ) | Get-TcpkAttackGraph)
-        ($g | Where-Object { $_.RuleId -eq 'attackgraph.reachable-goal' -and $_.Title -match 'Code execution' }) | Should -Not -BeNullOrEmpty
+        ($g | Where-Object { $_.RuleId -eq 'attackgraph.reachable-goal' -or $_.RuleId -eq 'attackgraph.dll-plant-privileged-loader' }) | Should -BeNullOrEmpty
     }
 
     It 'a phantom name with no writable dir does not reach a goal' {

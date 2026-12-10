@@ -5040,13 +5040,13 @@ $btnDecBrowse.Add_Click({
     $ofd = New-Object System.Windows.Forms.OpenFileDialog
     $ofd.Filter = '.NET assemblies (*.dll;*.exe)|*.dll;*.exe|All files (*.*)|*.*'
     $seed = "$($txtTarget.Text)"
-    if ($seed -and (Test-Path -LiteralPath $seed)) { $ofd.InitialDirectory = if (Test-Path -LiteralPath $seed -PathType Leaf) { Split-Path -LiteralPath $seed -Parent } else { $seed } }
+    if ($seed -and (Test-Path -LiteralPath $seed)) { $ofd.InitialDirectory = if (Test-Path -LiteralPath $seed -PathType Leaf) { [IO.Path]::GetDirectoryName($seed) } else { $seed } }
     if ($ofd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $cmbDecDll.Text = $ofd.FileName; Load-DecAssembly $ofd.FileName }
 })
 $btnDecScan.Add_Click({
     $base = "$($txtTarget.Text)"
     if (-not $base) { $lblDecStatus.Text = 'Set a target at the top first.'; return }
-    if (Test-Path -LiteralPath $base -PathType Leaf) { $base = Split-Path -LiteralPath $base -Parent }
+    if (Test-Path -LiteralPath $base -PathType Leaf) { $base = [IO.Path]::GetDirectoryName($base) }
     if (-not (Test-Path -LiteralPath $base)) { $lblDecStatus.Text = "Target path not found: $base"; return }
     $lblDecStatus.Text = 'Scanning for assemblies...'; [System.Windows.Forms.Application]::DoEvents()
     $found = @(Get-ChildItem -LiteralPath $base -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.dll' -or $_.Extension -eq '.exe' } | Sort-Object FullName | Select-Object -First 800)
@@ -6112,7 +6112,8 @@ $btnGraphBuild.Add_Click({
         if (-not $mod) { throw 'TCPK module is not loaded in this session.' }
         $res = & $mod {
             param($p)
-            $raw = @(Read-TcpkFindingsJson -Path $p)
+            # Aggregated rows are expanded from findings-full.json so the path joins see each file.
+            $raw = @(Read-TcpkGraphFindingRows -OutDir (Split-Path -Parent $p))
             $findings = @(ConvertTo-TcpkFindingObject -Raw $raw)
             [pscustomobject]@{
                 Count   = $findings.Count
@@ -6135,12 +6136,22 @@ $btnGraphBuild.Add_Click({
         $btnGraphCopy.Enabled = $false
         return
     }
-    $goals = @($graphFindings | Where-Object { $_.RuleId -eq 'attackgraph.reachable-goal' })
+    # Every attackgraph.* finding except the diagram and the no-path record is a goal: the
+    # recipe goals (reachable-goal) and the relational joins (privileged-writable-image,
+    # uiaccess-plantable, dll-plant-privileged-loader).
+    $goals = @($graphFindings | Where-Object { "$($_.RuleId)" -like 'attackgraph.*' -and $_.RuleId -ne 'attackgraph.render' -and $_.RuleId -ne 'attackgraph.no-path' })
     $render = $graphFindings | Where-Object { $_.RuleId -eq 'attackgraph.render' } | Select-Object -First 1
     $noPath = $graphFindings | Where-Object { $_.RuleId -eq 'attackgraph.no-path' } | Select-Object -First 1
+    # Findings the graph could not judge, one NOT JUDGED line per rule, outside the diagram.
+    $notes = @()
+    $last = @($render, $noPath | Where-Object { $_ })
+    if ($last.Count) { $notes = @([regex]::Matches("$($last[0].Description)", '(?m)^NOT JUDGED: [^\r\n]+') | ForEach-Object { $_.Value }) }
+    foreach ($n in $notes) { Write-LogLine "Graph: $n" ([System.Drawing.Color]::FromArgb(241,196,15)) }
+    $noteHint = ''
+    if ($notes.Count) { $noteHint = " Some findings were not judged, see the log." }
     $lvGoals.Items.Clear()
     if ($noPath) {
-        $lblGraphStatus.Text = "No end-to-end attack path correlated from $findingCount findings."
+        $lblGraphStatus.Text = "No end-to-end attack path correlated from $findingCount findings.$noteHint"
         $txtMermaid.Text = "(no attack paths found -- individual findings may still matter)"
         $btnGraphCopy.Enabled = $false
         return
@@ -6160,7 +6171,7 @@ $btnGraphBuild.Add_Click({
     }
     $txtMermaid.Text = if ($mermaid) { $mermaid } else { "(no diagram)" }
     $btnGraphCopy.Enabled = [bool]$mermaid
-    $lblGraphStatus.Text = "$($goals.Count) reachable goal(s) from $findingCount findings. $($render.Evidence -replace '\s+', ' ')"
+    $lblGraphStatus.Text = "$($goals.Count) reachable goal(s) from $findingCount findings. $($render.Evidence -replace '\s+', ' ').$noteHint"
 })
 $btnGraphCopy.Add_Click({
     $src = $txtMermaid.Text

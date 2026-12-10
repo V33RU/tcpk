@@ -219,6 +219,11 @@ BeforeAll {
             param($p, $checks, $win, $sys, $live, $grants)
             $script:TT_Win = $win; $script:TT_Sys = @($sys); $script:TT_Live = @($live); $script:TT_Grants = $grants
             Mock Test-TcpkDllResolveOnWindows { $script:TT_Win }
+            Mock Get-TcpkTargetComHosts { [pscustomobject]@{ State = 'evaluated'; Hosts = @(); Unread = @() } }
+            # The services and tasks of this host are not read, so a writable directory stays HIGH.
+            Mock Get-TcpkLoaderHostIndex { $s = 'not-evaluated'; if ($script:TT_Win) { $s = 'failed' }; [pscustomobject]@{ Map = @{}; Services = $s; Tasks = $s; ServiceDlls = $s } }
+            Mock Get-TcpkMachinePathPlantDirs { }
+            Mock Get-TcpkMachinePathGaps { }
             Mock Test-TcpkDllResolveOs64 { $true }
             Mock Get-TcpkPlantGrants { if ($null -eq $script:TT_Grants) { throw 'ACL read failed' }; $script:TT_Grants }
             Mock Test-TcpkDllInSystemDirs { if (-not $script:TT_Win) { return $null }; return ($script:TT_Sys -contains $Stem) }
@@ -439,7 +444,9 @@ Describe 'System32 name that is not a KnownDLL' {
         foreach ($f in $r) {
             Get-Stem $f | Should -Be 'version.dll'
             $f.ObsValue | Should -Be 'app-dir-lead'
-            $f.Severity | Should -Be 'MEDIUM'
+            # LOW: present in System32 and the load directory is not writable, so the search
+            # never reaches CWD or PATH and only a relocated copy of the binary loads a plant.
+            $f.Severity | Should -Be 'LOW'
             $f.Evidence | Should -Match 'system-resolved=true'
             $f.Evidence | Should -Match 'reason=system32-appdir-precedes'
         }
@@ -568,7 +575,10 @@ Describe 'Fold determinism through aggregation and redundancy' {
         $labels = @(Get-OccurrenceLabels $out | Sort-Object)
         $labels | Should -Be $script:FoldWant
         @($out | Where-Object RuleId -eq 'pe-imports.phantom').Count | Should -Be 0
-        @($out | Where-Object RuleId -eq 'dllsearch.phantom-dll').Count | Should -Be 1
+        # One aggregate per severity: with Windows mocked the System32 names are LOW and the
+        # phantoms MEDIUM, and the aggregator does not merge across severities.
+        $sevs = @($raw | Where-Object RuleId -eq 'dllsearch.phantom-dll' | ForEach-Object { "$($_.Severity)" } | Sort-Object -Unique)
+        @($out | Where-Object RuleId -eq 'dllsearch.phantom-dll').Count | Should -Be $sevs.Count
     }
 
     It 'leaves one survivor per import through the default Resolve-TcpkFindings pipeline (order=<name>)' -ForEach @(
