@@ -33,6 +33,7 @@ function Get-TcpkKevSet {
         return , $set
     }
     $why = ''
+    Add-TcpkTls12Protocol   # www.cisa.gov refuses TLS 1.0 and 1.1 (_Osv.ps1)
     try {
         $old = $ProgressPreference
         $ProgressPreference = 'SilentlyContinue'

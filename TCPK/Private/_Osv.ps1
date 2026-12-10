@@ -302,6 +302,26 @@ function Test-TcpkConnectionFailure {
     return ((Get-TcpkConnectionFailureKind $Failure) -in 'connect', 'timeout')
 }
 
+# Windows PowerShell 5.1 sends Invoke-RestMethod over [Net.ServicePointManager]::SecurityProtocol,
+# which on a .NET Framework install without the strong-crypto setting is Ssl3, Tls: no TLS 1.2.
+# NVD and the CISA KEV feed refuse TLS 1.0 and 1.1 (protocol_version alert, checked 2026-12-11)
+# while api.osv.dev still accepts TLS 1.0, so OSV answers and NVD fails in the same run. TLS 1.2
+# is added to what is allowed. The value is never replaced, and 0 (SystemDefault: the OS
+# decides, TLS 1.3 included) is left alone. pwsh 7 does not read ServicePointManager for
+# Invoke-RestMethod (it negotiates TLS 1.2 or 1.3 itself), so there this changes nothing.
+function Add-TcpkTls12Protocol {
+    [CmdletBinding()] param()
+    try {
+        $sp  = [Net.ServicePointManager]::SecurityProtocol
+        $t12 = [Net.SecurityProtocolType]::Tls12
+        if ([int]$sp -ne 0 -and ([int]$sp -band [int]$t12) -eq 0) {
+            [Net.ServicePointManager]::SecurityProtocol = $sp -bor $t12
+        }
+    } catch {
+        Write-Verbose "TLS 1.2 could not be added to the allowed protocols: $($_.Exception.Message)"
+    }
+}
+
 # The HTTP status code a failed web request carries (pwsh 7 HttpResponseException, Windows
 # PowerShell 5.1 WebException with a Response), or 0 when there is none.
 function Get-TcpkHttpStatusCode {
