@@ -1243,6 +1243,15 @@ function Invoke-TcpkAudit {
                     $fix = "Upgrade the bundled $rt to $onto. " +
                            "The Node.js version string is a lead: the $rt release can backport Node.js fixes without changing it, " +
                            "so check the release notes of the shipped $rt release for $($m.Cve) before treating it as affected. Ref: $ref"
+                } elseif ($isLead -and "$($m.Title)" -match '^(\S+) \S+ \(framework-dependent\): ') {
+                    # The .NET runtime a framework-dependent app runs on (runtimeconfig.json): one
+                    # lead for all of its OSV advisories. The app does not ship it; the machine does.
+                    $fw = $matches[1]
+                    $rtLine = (("$($m.ShippedVersion)" -split '\.') | Select-Object -First 2) -join '.'
+                    $onto = "its latest $rtLine patch ($noFix)"
+                    if ($fixedV) { $onto = "$fixedV or later" }
+                    $fix = "Update the $fw $rtLine runtime on every machine that runs this app to $onto ('dotnet --list-runtimes' shows the installed ones). " +
+                           "The app does not ship this runtime: the vendor can only raise the lowest version it accepts (RuntimeFrameworkVersion, written to runtimeconfig.json) or publish the app self-contained. Ref: $ref"
                 } elseif ($isLead) {
                     $fix = "Version-based lead: confirm the shipped $($m.Package) version first. If it is affected, upgrade $($m.Package) to $upTo. Ref: $ref"
                 }
@@ -1253,6 +1262,10 @@ function Invoke-TcpkAudit {
                     # Get-TcpkVerifyHint keys its recipe on this: the host exe's FileVersion says nothing about the Node.js inside.
                     if ("$($m.Package)" -match '^(?i)node(\.js)?$') { $ev += ' (Node.js version string read from the runtime executable)' }
                     elseif ("$($m.Package)" -ieq 'chrome' -and "$($m.Title)" -match '^Chromium ') { $ev += " (Chromium version string read from the runtime binary; $(@($m.Aliases).Count) NVD CVE(s) grouped in this lead)" }
+                    elseif ("$($m.Title)" -match ' \(framework-dependent\): ') {
+                        # Not shipped: the version is the lowest the app accepts, not one on disk.
+                        $ev = ($ev -replace '^shipped (\S+);', 'asks for $1 or later;') + " (framework-dependent .NET runtime, not shipped with the app; $($m.GroupCount) OSV advisories grouped in this lead)"
+                    }
                 }
                 if ($kevUnknown -and -not $m.Kev) { $ev += '; CISA KEV: unknown (the KEV list could not be read this run)' }
 
