@@ -51,3 +51,6 @@ Thumbs.db
 
 # Local LLM config may hold an API key - never commit
 **/llm-config.json
+
+# WebView2 profile of the hybrid GUI (cache, local storage, crash dumps)
+GUI-Hybrid/.webview2-data/

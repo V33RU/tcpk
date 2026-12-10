@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TCPK - Hybrid GUI (preview)</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="bridge-banner" class="banner" role="alert" hidden>The host bridge is not available. Start the GUI with TCPK-Hybrid.bat.</div>
+
+<header class="topbar">
+  <h1 id="app-title">TCPK <span class="sub">Hybrid GUI (preview)</span></h1>
+  <span id="header-status" class="header-status" role="status">Idle</span>
+  <button type="button" id="theme-toggle" class="btn">Light theme</button>
+</header>
+
+<div class="layout">
+  <nav class="nav" aria-label="Views">
+    <div id="nav" role="tablist" aria-orientation="vertical" aria-label="Views">
+      <button type="button" role="tab" id="nav-target" aria-controls="view-target" aria-selected="true" tabindex="0"><kbd>1</kbd> Target</button>
+      <button type="button" role="tab" id="nav-scan" aria-controls="view-scan" aria-selected="false" tabindex="-1"><kbd>2</kbd> Scan</button>
+      <button type="button" role="tab" id="nav-triage" aria-controls="view-triage" aria-selected="false" tabindex="-1"><kbd>3</kbd> Triage</button>
+      <button type="button" role="tab" id="nav-prove" aria-controls="view-prove" aria-selected="false" tabindex="-1"><kbd>4</kbd> Prove</button>
+      <button type="button" role="tab" id="nav-report" aria-controls="view-report" aria-selected="false" tabindex="-1"><kbd>5</kbd> Report</button>
+    </div>
+    <p class="nav-hint">Alt+1 to Alt+5 switch views.</p>
+  </nav>
+
+  <main id="main">
+
+    <!-- Target -->
+    <section id="view-target" class="view" role="tabpanel" aria-labelledby="h-target">
+      <h2 id="h-target" tabindex="-1">Target</h2>
+      <div class="panel">
+        <div class="field">
+          <label for="target-path">Folder or file to scan</label>
+          <div class="row">
+            <input type="text" id="target-path" class="mono grow" spellcheck="false" autocomplete="off" placeholder="C:\Program Files\Vendor\App">
+            <button type="button" id="btn-browse-folder" class="btn">Browse folder</button>
+            <button type="button" id="btn-browse-file" class="btn">Browse file</button>
+          </div>
+        </div>
+        <div class="row wrap">
+          <div class="field">
+            <label for="profile">Profile</label>
+            <select id="profile">
+              <option value="Quick">Quick</option>
+              <option value="Standard" selected>Standard</option>
+              <option value="Full">Full</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="process-name">Process name (optional)</label>
+            <input type="text" id="process-name" class="mono" spellcheck="false" autocomplete="off" maxlength="128" placeholder="app.exe">
+          </div>
+          <div class="field check">
+            <input type="checkbox" id="online-cve" checked>
+            <label for="online-cve">Look up CVEs online</label>
+          </div>
+        </div>
+        <div class="row">
+          <button type="button" id="btn-start" class="btn primary">Start scan</button>
+        </div>
+        <p id="target-error" class="error" role="alert" hidden></p>
+      </div>
+
+      <h3>Recent runs</h3>
+      <div class="panel">
+        <p id="recent-empty" class="empty">No runs yet. Results of finished scans show up here.</p>
+        <ul id="recent-runs" class="runs"></ul>
+      </div>
+    </section>
+
+    <!-- Scan -->
+    <section id="view-scan" class="view" role="tabpanel" aria-labelledby="h-scan" hidden>
+      <h2 id="h-scan" tabindex="-1">Scan</h2>
+      <p id="scan-empty" class="empty">No scan has run yet. Pick a target and press Start scan.</p>
+      <div id="scan-panel" hidden>
+        <div class="panel">
+          <div class="row wrap between">
+            <div>
+              <div><span class="label">State</span> <strong id="scan-state">Idle</strong></div>
+              <div><span class="label">Target</span> <span id="scan-target" class="mono"></span></div>
+              <div><span class="label">Run</span> <span id="scan-run" class="mono"></span></div>
+            </div>
+            <div class="row">
+              <button type="button" id="btn-pause" class="btn" disabled>Pause</button>
+              <button type="button" id="btn-cancel" class="btn danger" disabled>Cancel</button>
+            </div>
+          </div>
+          <progress id="scan-progress" max="100" value="0" aria-label="Scan progress"></progress>
+          <div class="stats">
+            <div><span class="label">Checks</span> <span id="scan-count">0 / 0 checks</span></div>
+            <div><span class="label">Progress</span> <span id="scan-percent">0%</span></div>
+            <div><span class="label">Elapsed</span> <span id="scan-elapsed">-</span></div>
+            <div><span class="label">ETA</span> <span id="scan-eta">-</span></div>
+          </div>
+          <div><span class="label">Current check</span> <span id="scan-current" class="mono">-</span></div>
+          <div><span class="label">Slow file</span> <span id="scan-slow" class="mono">-</span></div>
+          <p id="scan-error" class="error" role="alert" hidden></p>
+          <div id="scan-done" class="done" hidden>
+            <span id="scan-done-text"></span>
+            <button type="button" id="btn-open-triage" class="btn primary" hidden>Open in Triage</button>
+          </div>
+        </div>
+
+        <div class="tiles" aria-label="Findings by severity">
+          <div class="tile tile-critical"><span class="tile-n" id="count-critical">0</span><span class="tile-l">Critical</span></div>
+          <div class="tile tile-high"><span class="tile-n" id="count-high">0</span><span class="tile-l">High</span></div>
+          <div class="tile tile-medium"><span class="tile-n" id="count-medium">0</span><span class="tile-l">Medium</span></div>
+          <div class="tile tile-low"><span class="tile-n" id="count-low">0</span><span class="tile-l">Low</span></div>
+          <div class="tile tile-info"><span class="tile-n" id="count-info">0</span><span class="tile-l">Info</span></div>
+        </div>
+
+        <h3>Findings as they arrive</h3>
+        <div class="panel">
+          <p id="feed-empty" class="empty">No findings yet.</p>
+          <ol id="scan-feed" class="feed"></ol>
+          <p id="feed-more" class="muted" hidden></p>
+        </div>
+
+        <details id="log-details" class="panel">
+          <summary>Log (<span id="log-count">0</span> lines)</summary>
+          <p id="log-more" class="muted" hidden></p>
+          <div id="scan-log" class="log mono" aria-live="off"></div>
+        </details>
+      </div>
+
+      <dialog id="cancel-dialog" aria-labelledby="cancel-title">
+        <h3 id="cancel-title">Cancel the scan?</h3>
+        <p>The audit stops and no further checks run. Findings written so far stay in the output folder.</p>
+        <div class="row end">
+          <button type="button" id="cancel-no" class="btn">Keep scanning</button>
+          <button type="button" id="cancel-yes" class="btn danger">Cancel scan</button>
+        </div>
+      </dialog>
+    </section>
+
+    <!-- Triage -->
+    <section id="view-triage" class="view" role="tabpanel" aria-labelledby="h-triage" hidden>
+      <h2 id="h-triage" tabindex="-1">Triage</h2>
+      <p class="muted">Run <span id="triage-run" class="mono">-</span></p>
+      <div class="filters">
+        <div class="chip-group"><span class="label">Severity</span><div id="chips-sev" class="chips" role="group" aria-label="Severity filter"></div></div>
+        <div class="chip-group"><span class="label">Category</span><div id="chips-cat" class="chips" role="group" aria-label="Category filter"></div></div>
+        <div class="chip-group"><span class="label">Evidence grade</span><div id="chips-conf" class="chips" role="group" aria-label="Evidence grade filter"></div></div>
+        <div class="row">
+          <label for="search" class="label">Search</label>
+          <input type="search" id="search" class="grow" spellcheck="false" autocomplete="off" placeholder="Title, rule, file or evidence. Press / to focus, Esc to clear.">
+          <span id="triage-count" class="muted" role="status"></span>
+        </div>
+      </div>
+      <p id="triage-status" class="empty">No run loaded. Start a scan, or open a recent run from Target.</p>
+      <div id="triage-main" class="triage-grid" hidden>
+        <div class="table-wrap panel">
+          <table id="findings-table" role="grid" aria-label="Findings">
+            <thead>
+              <tr>
+                <th id="th-severity" scope="col" aria-sort="descending"><button type="button" id="sort-severity" class="sort">Severity</button></th>
+                <th id="th-confidence" scope="col" aria-sort="none"><button type="button" id="sort-confidence" class="sort">Confidence</button></th>
+                <th id="th-rule" scope="col" aria-sort="none"><button type="button" id="sort-rule" class="sort">Rule</button></th>
+                <th id="th-title" scope="col" aria-sort="none"><button type="button" id="sort-title" class="sort">Title</button></th>
+                <th id="th-file" scope="col" aria-sort="none"><button type="button" id="sort-file" class="sort">File</button></th>
+              </tr>
+            </thead>
+            <tbody id="findings-body"></tbody>
+          </table>
+          <p id="table-more" class="muted" hidden></p>
+        </div>
+        <div class="detail-wrap panel" aria-label="Finding detail">
+          <p id="detail-empty" class="empty">Select a finding to see its details. Up and Down move, Enter opens.</p>
+          <div id="detail-body" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Prove -->
+    <section id="view-prove" class="view" role="tabpanel" aria-labelledby="h-prove" hidden>
+      <h2 id="h-prove" tabindex="-1">Prove</h2>
+      <p class="muted">Manual verification for the selected finding. Detection only: there is no exploit or proof-of-concept action here.</p>
+      <p id="prove-empty" class="empty">Select a finding in Triage first.</p>
+      <div id="prove-body" class="panel" hidden></div>
+    </section>
+
+    <!-- Report -->
+    <section id="view-report" class="view" role="tabpanel" aria-labelledby="h-report" hidden>
+      <h2 id="h-report" tabindex="-1">Report</h2>
+      <p id="report-empty" class="empty">No run loaded. Finish a scan, or open a recent run from Target.</p>
+      <div id="report-body" hidden>
+        <div class="panel">
+          <div><span class="label">Run</span> <span id="report-run" class="mono"></span></div>
+          <div><span class="label">Output folder</span> <span id="report-outdir" class="mono"></span></div>
+          <div class="row">
+            <button type="button" id="btn-open-folder" class="btn">Open output folder</button>
+          </div>
+          <p id="report-status" class="error" role="alert" hidden></p>
+        </div>
+        <div id="report-counts" class="tiles" aria-label="Findings by severity"></div>
+        <div class="panel">
+          <table class="formats" aria-label="Report formats">
+            <thead>
+              <tr><th scope="col">Format</th><th scope="col">File</th><th scope="col">Availability</th><th scope="col"><span class="sr-only">Action</span></th></tr>
+            </thead>
+            <tbody id="report-formats"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script src="js/render.js"></script>
+<script src="js/bridge.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
