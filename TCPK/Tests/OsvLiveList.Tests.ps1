@@ -3,13 +3,16 @@
 #   a) a component with a cached list and records still gets a NEW advisory from the live list
 #   b) an unchanged 'modified' reuses the cached record (no GET), a changed one is fetched again
 #   c) next_page_token is followed and every page's advisories are returned
-#   d) 1500 components go out as two querybatch requests (OSV documents at most 1000 per request)
+#   d) 179 components go out as querybatch requests of at most 50
 #   e) 80 advisories are all fetched by default; an explicit -MaxDetail still truncates
 #   f) a failed list request is answered from the saved list (dated, incomplete), or not at all
 #   g) one connection-level failure stops further OSV requests in the run (and NVD, KEV); a
-#      timeout does so only before the host answered, or after three timeouts in a row
+#      timeout does so only before the host answered (OSV list requests: three in a row), or
+#      after three timeouts in a row
 #   h) the cache lives under the work dir only, never %LOCALAPPDATA%; written whole, fails open
 #   i) -RefreshCve fetches every record again, and Get-TcpkCveMatches passes it through
+#   j) one slow querybatch request loses only its own components; the other requests are
+#      still sent and answered live
 #
 # Offline. Invoke-RestMethod is mocked by a small fake of the two OSV endpoints (POST
 # /v1/querybatch returning results[i].vulns = [{id, modified}] plus next_page_token, GET
@@ -39,6 +42,7 @@ BeforeAll {
                 Posts    = (New-Object 'System.Collections.Generic.List[string]')
                 Gets     = (New-Object 'System.Collections.Generic.List[string]')
                 FailPost = $null  # thrown on POST when set
+                FailPostAt = @{}  # POST number (1-based, counted over the test) -> thrown on that POST only
                 FailGet  = $null  # thrown on GET when set
                 FailGetIds = @{}  # advisory id -> thrown on the GET of that id only
             }
@@ -73,6 +77,7 @@ BeforeAll {
             if ("$Method" -eq 'Post') {
                 $f.Posts.Add("$Body")
                 if ($null -ne $f.FailPost) { throw $f.FailPost }
+                if ($f.FailPostAt.ContainsKey($f.Posts.Count)) { throw $f.FailPostAt[$f.Posts.Count] }
                 $res = @(foreach ($x in @(($Body | ConvertFrom-Json).queries)) {
                     $k = "$("$($x.package.name)".ToLowerInvariant())|$($x.version)"
                     $all = @()
@@ -253,17 +258,17 @@ Describe 'OSV live list and cache' {
 
     Describe 'd) querybatch chunking' {
 
-        It 'sends 1500 components as two requests of at most 1000 queries' {
+        It 'sends 179 components as four requests of at most 50 queries' {
             $r = InModuleScope TCPK {
                 Mock Invoke-RestMethod { Invoke-TcpkTestOsvFake -Method $Method -Uri $Uri -Body $Body }
-                $c = @(1..1500 | ForEach-Object { @{ Name = ('demo-{0:D4}' -f $_); Version = '1.0.0' } })
+                $c = @(1..179 | ForEach-Object { @{ Name = ('demo-{0:D4}' -f $_); Version = '1.0.0' } })
                 $null = @(Get-TcpkOsvMatches -Components $c -Ecosystem 'npm')
                 $f = $script:TcpkTestOsv
                 [pscustomobject]@{ Sizes = @($f.Posts | ForEach-Object { @(($_ | ConvertFrom-Json).queries).Count })
                                    Lookup = (Get-TcpkCveLookupSummary -Requested $true) }
             }
-            $r.Sizes | Should -Be @(1000, 500)
-            $r.Lookup.Inventory | Should -Be 1500
+            $r.Sizes | Should -Be @(50, 50, 50, 29)
+            $r.Lookup.Inventory | Should -Be 179
             $r.Lookup.OsvIncomplete | Should -Be 0
             $r.Lookup.State | Should -Be 'complete'
         }
@@ -504,7 +509,7 @@ Describe 'OSV live list and cache' {
             $r.Reasons | Should -Not -Match 'earlier in this run'
         }
 
-        It 'a timeout before OSV answered still stops further requests' {
+        It 'list requests that time out before OSV answered stop further requests after three in a row' {
             $r = InModuleScope TCPK {
                 Mock Invoke-RestMethod { Invoke-TcpkTestOsvFake -Method $Method -Uri $Uri -Body $Body }
                 Mock Add-TcpkScanSkip { }
@@ -512,11 +517,26 @@ Describe 'OSV live list and cache' {
                     (New-Object System.TimeoutException('timeout (test)')))
                 $null = @(Get-TcpkOsvMatches -Components @(@{ Name = 'a'; Version = '1.0.0' }) -Ecosystem 'npm' 3>$null)
                 $null = @(Get-TcpkOsvMatches -Components @(@{ Name = 'B.Pkg'; Version = '1.0.0' }) -Ecosystem 'NuGet' 3>$null)
+                $afterTwo = Get-TcpkCveHostDown -Name 'osv'
+                $null = @(Get-TcpkOsvMatches -Components @(@{ Name = 'c'; Version = '1.0.0' }) -Ecosystem 'PyPI' 3>$null)
+                $null = @(Get-TcpkOsvMatches -Components @(@{ Name = 'd'; Version = '1.0.0' }) -Ecosystem 'Go' 3>$null)
                 $lk = Get-TcpkCveLookupSummary -Requested $true
-                [pscustomobject]@{ Posts = $script:TcpkTestOsv.Posts.Count; Reasons = ($lk.Reasons -join ' ') }
+                [pscustomobject]@{ Posts = $script:TcpkTestOsv.Posts.Count; AfterTwo = $afterTwo; Down = (Get-TcpkCveHostDown -Name 'osv')
+                                   Reasons = ($lk.Reasons -join ' ') }
             }
-            $r.Posts | Should -Be 1
+            $r.AfterTwo | Should -BeNullOrEmpty -Because 'two slow requests do not prove OSV is unreachable'
+            $r.Posts | Should -Be 3 -Because 'the fourth request is not sent after three timeouts in a row'
+            $r.Down | Should -Match '3 requests in a row timed out before any answer'
             $r.Reasons | Should -Match 'not sent after an OSV connection failure or timeout earlier in this run'
+        }
+
+        It 'other hosts are still marked down by the first timeout before they answered' {
+            $d = InModuleScope TCPK {
+                $t = New-Object System.Threading.Tasks.TaskCanceledException('canceled (test)', (New-Object System.TimeoutException('timeout (test)')))
+                $null = Register-TcpkCveHostFailure -Name 'nvd' -Failure $t -Reason 'timeout (test)'
+                Get-TcpkCveHostDown -Name 'nvd'
+            }
+            $d | Should -Be 'timeout (test)'
         }
 
         It 'a timeout on one NVD CPE after NVD answered does not drop the CPEs after it' {
@@ -666,6 +686,79 @@ Describe 'OSV live list and cache' {
             $r.Lookup.NvdFailures | Should -Be 1
             $r.Gaps | Should -Match 'NVD: 1 of 1 CPE query'
             $r.Reasons | Should -Match 'only 2 of the NVD results were read \(NVD returned an empty page at startIndex 2 of 4\)'
+        }
+    }
+
+    Describe 'j) one slow querybatch request loses only its own components' {
+
+        BeforeEach {
+            # 179 components, as in the scan that lost every one of them to a single timeout.
+            # Advisories on one component in the first request, one in the second and one in the last.
+            InModuleScope TCPK {
+                $script:TcpkTestBig = @(1..179 | ForEach-Object { @{ Name = ('Demo.Pkg{0:D4}' -f $_); Version = '1.0.0'; File = 'app.deps.json' } })
+                Add-TcpkTestOsvAdvisory -Name 'Demo.Pkg0001' -Id 'TEST-OSV-0901' -Ecosystem 'NuGet'
+                Add-TcpkTestOsvAdvisory -Name 'Demo.Pkg0075' -Id 'TEST-OSV-0902' -Ecosystem 'NuGet'
+                Add-TcpkTestOsvAdvisory -Name 'Demo.Pkg0179' -Id 'TEST-OSV-0903' -Ecosystem 'NuGet'
+            }
+        }
+
+        It 'the first request timing out before any answer: the other three are sent and answered live' {
+            $r = InModuleScope TCPK {
+                Mock Invoke-RestMethod { Invoke-TcpkTestOsvFake -Method $Method -Uri $Uri -Body $Body }
+                Mock Add-TcpkScanSkip { }
+                # A good run first, so every component has a saved list.
+                $null = @(Get-TcpkOsvMatches -Components $script:TcpkTestBig -Ecosystem 'NuGet')
+                Reset-TcpkOsvSession
+                $f = $script:TcpkTestOsv
+                $f.FailPostAt[$f.Posts.Count + 1] = New-Object System.Threading.Tasks.TaskCanceledException('canceled (test)',
+                    (New-Object System.TimeoutException('The request was canceled due to the configured HttpClient.Timeout of 20 seconds elapsing (test)')))
+                $before = $f.Posts.Count
+                $w = $null
+                $m = @(Get-TcpkOsvMatches -Components $script:TcpkTestBig -Ecosystem 'NuGet' -WarningVariable w -WarningAction SilentlyContinue)
+                $lk = Get-TcpkCveLookupSummary -Requested $true
+                [pscustomobject]@{ Sent = ($f.Posts.Count - $before); Ids = @($m | ForEach-Object { $_.Cve } | Sort-Object)
+                                   Lookup = $lk; Down = (Get-TcpkCveHostDown -Name 'osv'); Warn = (@($w) -join ' ') }
+            }
+            $r.Sent | Should -Be 4 -Because 'one slow request must not keep the others from being sent'
+            $r.Down | Should -BeNullOrEmpty
+            $r.Ids | Should -Be @('TEST-OSV-0901', 'TEST-OSV-0902', 'TEST-OSV-0903')
+            $r.Lookup.OsvStaleServed | Should -Be 50 -Because 'only the 50 components of the slow request come from the saved list'
+            $r.Lookup.State | Should -Be 'incomplete'
+            $r.Warn | Should -Match 'The 50 component\(s\) in request 1 of 4 were not answered live'
+            $r.Warn | Should -Match '50 NuGet component\(s\) answered from the saved list'
+        }
+
+        It 'a request in the middle timing out after answers: only its 50 come from the saved list' {
+            $r = InModuleScope TCPK {
+                Mock Invoke-RestMethod { Invoke-TcpkTestOsvFake -Method $Method -Uri $Uri -Body $Body }
+                Mock Add-TcpkScanSkip { }
+                $null = @(Get-TcpkOsvMatches -Components $script:TcpkTestBig -Ecosystem 'NuGet')
+                Reset-TcpkOsvSession
+                $f = $script:TcpkTestOsv
+                $f.FailPostAt[$f.Posts.Count + 2] = New-Object System.TimeoutException('timeout (test)')
+                # A new advisory published after the saved lists: the live requests must see it.
+                Add-TcpkTestOsvAdvisory -Name 'Demo.Pkg0179' -Id 'TEST-OSV-0904' -Ecosystem 'NuGet'
+                $m = @(Get-TcpkOsvMatches -Components $script:TcpkTestBig -Ecosystem 'NuGet' 3>$null)
+                $lk = Get-TcpkCveLookupSummary -Requested $true
+                [pscustomobject]@{ Ids = @($m | ForEach-Object { $_.Cve } | Sort-Object); Lookup = $lk; Down = (Get-TcpkCveHostDown -Name 'osv') }
+            }
+            $r.Ids | Should -Be @('TEST-OSV-0901', 'TEST-OSV-0902', 'TEST-OSV-0903', 'TEST-OSV-0904')
+            $r.Lookup.OsvStaleServed | Should -Be 50
+            $r.Down | Should -BeNullOrEmpty
+        }
+
+        It 'a network that drops every request: three requests, then the rest are not sent' {
+            $r = InModuleScope TCPK {
+                Mock Invoke-RestMethod { Invoke-TcpkTestOsvFake -Method $Method -Uri $Uri -Body $Body }
+                Mock Add-TcpkScanSkip { }
+                $script:TcpkTestOsv.FailPost = New-Object System.TimeoutException('timeout (test)')
+                $w = $null
+                $null = @(Get-TcpkOsvMatches -Components $script:TcpkTestBig -Ecosystem 'NuGet' -WarningVariable w -WarningAction SilentlyContinue)
+                [pscustomobject]@{ Posts = $script:TcpkTestOsv.Posts.Count; Warn = (@($w) -join ' '); Down = (Get-TcpkCveHostDown -Name 'osv') }
+            }
+            $r.Posts | Should -Be 3
+            $r.Down | Should -Match '3 requests in a row timed out before any answer'
+            $r.Warn | Should -Match '29 NuGet component\(s\) were not sent'
         }
     }
 
