@@ -251,6 +251,7 @@ Describe 'b) NVD failures count' {
             (Get-TcpkOsvSession).Attempted = $true      # OSV ran and answered
             $script:TcpkTestSkips = New-Object 'System.Collections.Generic.List[string]'
             Mock Invoke-RestMethod { throw 'HTTP 503 (test)' }
+            Mock Start-Sleep { }   # a failure with no HTTP status is sent once more (_Nvd.ps1)
             Mock Add-TcpkScanSkip { $script:TcpkTestSkips.Add("$Kind|$ItemPath") }
             $m = @(Get-TcpkNvdMatches -Components @(@{ Name = 'php8ts.dll'; Version = '8.3.10'; File = 'php8ts.dll' }) -WarningAction SilentlyContinue)
             [pscustomobject]@{ Count = $m.Count; Summary = (Get-TcpkCveLookupSummary -Requested $true)

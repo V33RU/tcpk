@@ -364,12 +364,61 @@ function Get-TcpkNvdAnswerProblem {
 # A CPE with more results than one page (NVD pages at 2000) is read page by page with
 # startIndex. A page that fails after the first leaves the CPE recorded as failed, and the
 # matches from the pages that did arrive are kept.
+# A request that fails with no HTTP answer and no timeout (a TLS handshake or connection
+# failure, "The SSL connection could not be established") is sent once more after
+# TcpkNvdRetryWaitSec, or after the rate-limit gap when that is longer. Only the second failure
+# counts. A timeout already waited -TimeoutSec, and an HTTP error is NVD answering, so neither
+# is retried. After TcpkNvdRetryGiveUp retries in a row failed again with no NVD answer between
+# them (a TLS-intercepting proxy with an untrusted root fails every handshake the same way),
+# the later requests of the run are not retried.
 $script:TcpkNvdMaxPages = 20
+$script:TcpkNvdRetryWaitSec = 5
+$script:TcpkNvdRetryGiveUp = 2
+
+# Whether a failed NVD request is worth sending once more: no HTTP answer and no timeout. On
+# Windows PowerShell 5.1 a connect that timed out (packets dropped) is WebException
+# ConnectFailure over SocketException TimedOut, which Get-TcpkConnectionFailureKind reads as
+# 'connect'. It already waited, so it is not retried either.
+function Test-TcpkNvdRetryable {
+    [CmdletBinding()] param($Failure)
+    $kind = Get-TcpkConnectionFailureKind $Failure
+    if ($kind -eq 'http' -or $kind -eq 'timeout') { return $false }
+    $e = $Failure
+    if ($e -is [System.Management.Automation.ErrorRecord]) { $e = $e.Exception }
+    $depth = 0
+    while ($null -ne $e -and $depth -lt 10) {
+        $depth++
+        if ($e -is [System.Net.Sockets.SocketException] -and "$($e.SocketErrorCode)" -eq 'TimedOut') { return $false }
+        $e = $e.InnerException
+    }
+    $true
+}
+
+# The text of a failed NVD request: the outer message plus the innermost one. pwsh 7 says
+# "The SSL connection could not be established, see inner exception." over "Authentication
+# failed, see inner exception."; only the innermost names the cause, such as "...certificate
+# chain: UntrustedRoot" or an OpenSSL alert (pwsh 7.7, 2026-12-11).
+function Get-TcpkNvdFailureText {
+    [CmdletBinding()] param($Exception)
+    $msg = "$($Exception.Message)".Trim()
+    $e = $Exception.InnerException; $last = $null; $depth = 0
+    while ($null -ne $e -and $depth -lt 10) { $depth++; $last = $e; $e = $e.InnerException }
+    if ($null -ne $last) {
+        $im = "$($last.Message)".Trim()
+        if ($im -and -not $msg.Contains($im)) { $msg = "$msg ($im)" }
+    }
+    $msg
+}
 function Get-TcpkNvdMatches {
     [CmdletBinding()]
     param([object[]]$Components, [int]$TimeoutSec = 25, [string]$ApiKey = $env:NVD_API_KEY)
     $out = New-Object System.Collections.Generic.List[object]
+    # NVD refuses TLS 1.0 and 1.1; Windows PowerShell 5.1 may not offer 1.2 (_Osv.ps1).
+    Add-TcpkTls12Protocol
+    $gap = 6; if ($ApiKey) { $gap = 1 }   # seconds between requests, under NVD's rate limit
+    $retryWait = [Math]::Max($script:TcpkNvdRetryWaitSec, $gap)
     $seenReq = 0
+    $retryFails = 0   # retried requests in a row that failed again, with no NVD answer between
     $skipped = 0; $downWhy = ''
     foreach ($comp in @($Components)) {
         $ver = "$($comp.Version)"; if ($ver -notmatch '^\d+\.\d+') { continue }
@@ -393,25 +442,47 @@ function Get-TcpkNvdMatches {
         $vulns = New-Object System.Collections.Generic.List[object]
         $start = 0; $page = 0; $pageWhy = ''; $firstFailed = $false
         while ($true) {
-            if ($seenReq -gt 0) { Start-Sleep -Seconds $(if ($ApiKey) { 1 } else { 6 }) }   # rate limit
+            if ($seenReq -gt 0) { Start-Sleep -Seconds $gap }   # rate limit
             $seenReq++
             $page++
             $uri = $script:TcpkNvdUri + '?cpeName=' + [uri]::EscapeDataString($cpeName)
             if ($start -gt 0) { $uri += "&startIndex=$start" }
             $resp = $null
-            try {
-                $resp = Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec $TimeoutSec -ErrorAction Stop
-                Set-TcpkCveHostAnswered -Name 'nvd'
-            } catch {
+            $fail = $null; $retried = $false; $noRetry = ''
+            for ($try = 1; $try -le 2; $try++) {
+                try {
+                    $resp = Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec $TimeoutSec -ErrorAction Stop
+                    Set-TcpkCveHostAnswered -Name 'nvd'
+                    $fail = $null; $retryFails = 0
+                    break
+                } catch {
+                    $fail = $_
+                    if ($try -ge 2 -or -not (Test-TcpkNvdRetryable $_)) { break }
+                    if ($retryFails -ge $script:TcpkNvdRetryGiveUp) {
+                        $noRetry = "not sent again: the last $retryFails retries in this run failed too"
+                        break
+                    }
+                    $retried = $true
+                    Write-Verbose "NVD request for $product@$ver failed ($($_.Exception.Message)); sending it once more in $retryWait s."
+                    Start-Sleep -Seconds $retryWait
+                    $seenReq++
+                }
+            }
+            if ($null -ne $fail) {
                 # This used to say it was "keeping the offline catalog result only". There is no
                 # offline catalog: TCPK ships no CVE data. A failed NVD query means this native
                 # library was NOT checked against any vulnerability source, so saying it fell back
                 # to something told the operator the opposite of what happened.
-                $pageWhy = "$($_.Exception.Message)"
+                $pageWhy = Get-TcpkNvdFailureText $fail.Exception
+                if ($retried) {
+                    $pageWhy += " (failed again when sent once more $retryWait s later)"
+                    # An HTTP error on the retry is NVD answering: the network works.
+                    if ((Get-TcpkConnectionFailureKind $fail) -eq 'http') { $retryFails = 0 } else { $retryFails++ }
+                } elseif ($noRetry) { $pageWhy += " ($noRetry)" }
                 # DNS, refused, no route, or a timeout before NVD answered in this run: the rest
                 # of this run's NVD queries are not sent. A timeout after NVD answered loses this
                 # CPE only (Register-TcpkCveHostFailure in _Osv.ps1).
-                $null = Register-TcpkCveHostFailure -Name 'nvd' -Failure $_ -Reason $pageWhy
+                $null = Register-TcpkCveHostFailure -Name 'nvd' -Failure $fail -Reason $pageWhy
                 if ($page -eq 1) { $firstFailed = $true }
                 break
             }

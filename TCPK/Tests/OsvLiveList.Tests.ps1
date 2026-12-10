@@ -422,7 +422,7 @@ Describe 'OSV live list and cache' {
                 $lk = Get-TcpkCveLookupSummary -Requested $true
                 [pscustomobject]@{ Count = $m.Count; Calls = $script:TcpkTestNvdCalls; Lookup = $lk; Reasons = ($lk.Reasons -join ' ') }
             }
-            $r.Calls | Should -Be 1
+            $r.Calls | Should -Be 2 -Because 'the first request is sent once more (NvdRetry.Tests.ps1), then nothing else'
             $r.Count | Should -Be 0
             $r.Lookup.NvdQueried | Should -Be 3
             $r.Lookup.NvdFailures | Should -Be 3

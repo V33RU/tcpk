@@ -700,7 +700,7 @@ function Get-TcpkAsarNpmAudit {
             sources = @{}; unverified = 0; verifiedPackages = 0; inventoryCapped = [bool]$script:TcpkNpmInventoryCapped
             blindspot = $blind; shape = $shape; note = $note }
     }
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+    Add-TcpkTls12Protocol   # added to the allowed protocols, not replacing them (_Osv.ps1)
     $vulns = @()
     # How much of the inventory OSV answered live. Only a component with its whole list and
     # every record from this call counts; one answered from the saved list does not.
