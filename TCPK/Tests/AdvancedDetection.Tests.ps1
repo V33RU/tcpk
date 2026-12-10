@@ -171,6 +171,7 @@ Describe 'ClickOnce FullTrust without signing' {
 <?xml version="1.0" encoding="utf-8"?>
 <asmv1:assembly xmlns="urn:schemas-microsoft-com:asm.v1" xmlns:asmv1="urn:schemas-microsoft-com:asm.v1" xmlns:asmv2="urn:schemas-microsoft-com:asm.v2">
   <assemblyIdentity name="TestApp.exe" version="1.0.0.0" />
+  <entryPoint xmlns="urn:schemas-microsoft-com:asm.v2"><commandLine file="TestApp.exe" parameters="" /></entryPoint>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <applicationRequestMinimum>
@@ -187,6 +188,109 @@ Describe 'ClickOnce FullTrust without signing' {
         $ft = $findings | Where-Object { $_.RuleId -eq 'clickonce.full-trust' }
         $ft | Should -Not -BeNullOrEmpty
         $ft.Severity | Should -Be 'HIGH'
+    }
+}
+
+Describe 'ClickOnce origins, hashes and look-alikes' {
+    BeforeAll {
+        $script:CoNo = 0
+        function New-CoDir {
+            param([string]$Name, [string]$Text, [Text.Encoding]$Encoding = (New-Object Text.UTF8Encoding $false))
+            $script:CoNo++
+            $dir = Join-Path $TestDrive "co$($script:CoNo)"
+            New-Item $dir -ItemType Directory -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $dir $Name), $Text, $Encoding)
+            $dir
+        }
+        # A manifest as Visual Studio writes it: default namespace asm.v2, root in asm.v1.
+        function Get-CoManifest {
+            param([string]$Body, [switch]$Signed)
+            $sig = ''
+            if ($Signed) { $sig = '<Signature Id="StrongNameSignature" xmlns="http://www.w3.org/2000/09/xmldsig#"><SignatureValue>x</SignatureValue></Signature>' }
+            '<?xml version="1.0" encoding="utf-8"?><asmv1:assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v2" xmlns:asmv1="urn:schemas-microsoft-com:asm.v1">' +
+                "$Body$sig</asmv1:assembly>"
+        }
+        $script:CoHash = '<hash><DigestValue xmlns="http://www.w3.org/2000/09/xmldsig#">x</DigestValue></hash>'
+        $script:CoEntry = '<application /><entryPoint><commandLine file="App.exe" parameters="" /></entryPoint>'
+        # Drive Z is a mapped share.
+        function Invoke-Co {
+            param([string]$Path)
+            InModuleScope TCPK -Parameters @{ d = $Path } {
+                param($d)
+                Mock Get-TcpkDosDeviceMap { [pscustomobject]@{ Ok = $true; Error = ''; Drives = @{ C = '\Device\HarddiskVolume3'; Z = '\Device\LanmanRedirector\;Z:0000000000012345\files\apps' } } }
+                Test-TcpkClickOnce -Path $d
+            }
+        }
+        function Get-CoLine { param($Findings) @($Findings | ForEach-Object { "$($_.RuleId) $($_.Severity) $($_.Confidence)" }) }
+    }
+    It 'a shortcut to <Url>: <Want>' -ForEach @(
+        @{ Url = '\\files\apps\App.application'; Want = 'clickonce.unc-deployment MEDIUM Inferred'; Origin = 'unc' }
+        @{ Url = 'file://files/apps/App.application'; Want = 'clickonce.unc-deployment MEDIUM Inferred'; Origin = 'unc' }
+        @{ Url = 'file://files@SSL/apps/App.application'; Want = 'clickonce.unc-deployment MEDIUM Inferred'; Origin = 'webdav' }
+        @{ Url = 'file:///Z:/App.application'; Want = 'clickonce.unc-deployment MEDIUM Inferred'; Origin = 'mapped-network' }
+        @{ Url = 'file:///C:/Deploy/App.application'; Want = 'clickonce.deployment-present INFO Confirmed'; Origin = '' }
+        @{ Url = 'HTTPS://example.com/App.application'; Want = 'clickonce.deployment-present INFO Confirmed'; Origin = '' }
+        @{ Url = 'http://example.com/App.application'; Want = 'clickonce.http-deployment HIGH Confirmed'; Origin = '' }
+    ) {
+        # Windows writes these shortcuts as UTF-16.
+        $r = @(Invoke-Co (New-CoDir 'App.appref-ms' "$Url#App.application, Culture=neutral, PublicKeyToken=0011223344556677" ([Text.Encoding]::Unicode)))
+        Get-CoLine $r | Should -Be @($Want)
+        if ($Origin) { $r[0].Evidence | Should -BeLike "*origin=$Origin;*share-acl=not-measured" }
+    }
+    It 'reads every codebase, not only the first' {
+        $body = '<deployment install="true"><deploymentProvider codebase="https://example.com/App.application" /></deployment>' +
+            "<dependency><dependentAssembly dependencyType=`"install`" codebase=`"http://example.com/v1/App.exe.manifest`">$($script:CoHash)</dependentAssembly></dependency>" +
+            "<dependency><dependentAssembly dependencyType=`"install`" codebase=`"file://files/apps/Lib.dll`">$($script:CoHash)</dependentAssembly></dependency>"
+        $r = @(Invoke-Co (New-CoDir 'App.application' (Get-CoManifest $body)))
+        Get-CoLine $r | Should -Be @('clickonce.manifest-http HIGH Confirmed', 'clickonce.unc-deployment MEDIUM Inferred')
+        $r[0].Evidence | Should -Be 'codebase=http://example.com/v1/App.exe.manifest; count=1'
+        $r[1].Evidence | Should -BeLike 'codebase=file://files/apps/Lib.dll; count=1; origin=unc; server=files; share=apps; manifest=deployment; signature=absent; share-acl=not-measured'
+    }
+    It 'reports nothing for a signed deployment with relative codebases and hashes' {
+        $body = '<deployment install="true"><deploymentProvider codebase="https://example.com/App.application" /></deployment>' +
+            "<dependency><dependentAssembly dependencyType=`"install`" codebase=`"v1\App.exe.manifest`">$($script:CoHash)</dependentAssembly></dependency>"
+        @(Invoke-Co (New-CoDir 'App.application' (Get-CoManifest $body -Signed))).Count | Should -Be 0
+    }
+    It 'a file without a hash in a manifest that is <Case>: <Want>' -ForEach @(
+        @{ Case = 'signed'; Signed = $true; Want = 'clickonce.unhashed-file LOW Inferred' }
+        @{ Case = 'not signed'; Signed = $false; Want = '' }
+    ) {
+        $body = $script:CoEntry + '<dependency><dependentAssembly dependencyType="preRequisite"><assemblyIdentity name="Microsoft.Windows.CommonLanguageRuntime" version="4.0.30319.0" /></dependentAssembly></dependency>' +
+            "<dependency><dependentAssembly dependencyType=`"install`" codebase=`"App.exe`">$($script:CoHash)</dependentAssembly></dependency>" +
+            "<dependency><dependentAssembly dependencyType=`"install`" codebase=`"Lib.dll`" /></dependency><file name=`"a.ico`">$($script:CoHash)</file><file name=`"settings.xml`" />"
+        $r = @(Invoke-Co (New-CoDir 'App.exe.manifest' (Get-CoManifest $body -Signed:$Signed)))
+        "$(@(Get-CoLine $r) -join ',')" | Should -Be $Want
+        if ($Want) { $r[0].Evidence | Should -Be 'unhashed=Lib.dll, settings.xml; count=2; manifest=application; signature=present' }
+    }
+    It 'leaves out the manifest of an ordinary Windows program' {
+        # What Visual Studio offers as app.manifest, with the trust section it adds for CAS settings.
+        $m = '<?xml version="1.0" encoding="utf-8"?><assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1"><assemblyIdentity version="1.0.0.0" name="MyApplication.app"/>' +
+            '<!-- entryPoint and deployment do not occur in such a manifest -->' +
+            '<trustInfo xmlns="urn:schemas-microsoft-com:asm.v2"><security><applicationRequestMinimum><PermissionSet class="System.Security.PermissionSet" version="1" Unrestricted="true" ID="Custom" SameSite="site" /></applicationRequestMinimum></security></trustInfo>' +
+            '<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware></windowsSettings></application>' +
+            '<dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" /></dependentAssembly></dependency></assembly>'
+        @(Invoke-Co (New-CoDir 'App.exe.manifest' $m)).Count | Should -Be 0
+    }
+    It 'says signed=True for a signed manifest that asks for full trust' {
+        $body = $script:CoEntry + '<trustInfo><security><applicationRequestMinimum><PermissionSet Unrestricted="true" ID="Custom" /></applicationRequestMinimum></security></trustInfo>'
+        $r = @(Invoke-Co (New-CoDir 'App.exe.manifest' (Get-CoManifest $body -Signed)))
+        Get-CoLine $r | Should -Be @('clickonce.full-trust MEDIUM Confirmed')
+        $r[0].Evidence | Should -BeLike '*signed=True'
+    }
+    It 'names a manifest that is not well-formed' {
+        $r = @(Invoke-Co (New-CoDir 'App.application' '<assembly xmlns="urn:schemas-microsoft-com:asm.v1"><deployment></assembly>'))
+        Get-CoLine $r | Should -Be @('clickonce.manifest-unread INFO Skipped')
+        $r[0].Evidence | Should -BeLike '*App.application (not well-formed XML)'
+    }
+    It 'records the place where the time budget ran out' {
+        $dir = New-CoDir 'App.appref-ms' 'http://example.com/App.application#App'
+        InModuleScope TCPK -Parameters @{ d = $dir } {
+            param($d)
+            Mock Test-TcpkCheckBudgetExpired { $true }
+            Mock Add-TcpkScanSkip { }
+            @(Test-TcpkClickOnce -Path $d).Count | Should -Be 0
+            Should -Invoke Add-TcpkScanSkip -Times 1 -Exactly -ParameterFilter { $Kind -eq 'BudgetStopped' }
+        }
     }
 }
 

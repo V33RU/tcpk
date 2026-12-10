@@ -7,6 +7,9 @@
 $script:TcpkAttackMap = @(
     @{ rx = '^(dllsearch|pe-imports|proxydll|sxs|apppaths|ifeo|shimcache)';            tech = @('T1574 Hijack Execution Flow') }
     @{ rx = '^(unquoted|servicepermissions|servicebin|taskbin)';                        tech = @('T1543.003 Windows Service','T1574.009 Unquoted Path') }
+    # 'servicepermissions' above is the name of the check; its rules are service.*.
+    @{ rx = '^service\.(weak-dacl|writable-binary|acl-unreadable)$';                     tech = @('T1543.003 Windows Service') }
+    @{ rx = '^service\.writable-binary$';                                               tech = @('T1574.010 Services File Permissions Weakness') }
     # The writable-directory family had NO entry in this table at all, so install-dir.user-writable
     # (HIGH) and acl.user-writable rendered with no technique. A non-admin-writable install or
     # ProgramData directory is a plant location: it is the enabling condition for hijacking the
@@ -38,18 +41,35 @@ $script:TcpkAttackMap = @(
     @{ rx = '^callsites';                                                               tech = @('T1059 Command and Scripting Interpreter') }
     @{ rx = '^(updateflow|poisonedupdate|cve\.)';                                       tech = @('T1195.002 Compromise Software Supply Chain') }
     @{ rx = '^appdomain\.';                                                              tech = @('T1574.014 AppDomainManager') }
+    @{ rx = '^dotnet\.(codebase-remote|probing-path-escape|devpath-probing|config-unread)$'; tech = @('T1574 Hijack Execution Flow') }
     @{ rx = '^pe\.(native-aot|il-stripped)';                                             tech = @('T1027 Obfuscated Files or Information') }
     @{ rx = '^electron\.(wdac-bypass)';                                                  tech = @('T1218 System Binary Proxy Execution','T1574 Hijack Execution Flow') }
     @{ rx = '^electron\.(squirrel-updater|updater-sig-bypass|update-http)';              tech = @('T1195.002 Compromise Software Supply Chain') }
     @{ rx = '^clickonce\.';                                                              tech = @('T1195.002 Compromise Software Supply Chain','T1204.001 Malicious Link') }
     @{ rx = '^msix\.psf';                                                                tech = @('T1059.001 PowerShell','T1546 Event Triggered Execution') }
     @{ rx = '^dllsearch\.(phantom-dll|delayload-phantom|sideload)';                      tech = @('T1574.001 DLL','T1574.002 DLL Side-Loading') }
+    @{ rx = '^dllredirect\.';                                                           tech = @('T1574.001 DLL') }
+    @{ rx = '^dllsearch\.(cwd-plant|task-cwd-writable|document-dir-plant)$';             tech = @('T1574.001 DLL') }
+    @{ rx = '^dllsearch\.openssl-(conf|modules)-plantable$';                            tech = @('T1574.001 DLL') }
+    @{ rx = '^dllsearch\.(python-path|pyinstaller-extract)-plantable$';                 tech = @('T1574.001 DLL') }
+    @{ rx = '^dllload\.';                                                              tech = @('T1574 Hijack Execution Flow','T1574.001 DLL') }
     @{ rx = '^com\.appid\.';                                                            tech = @('T1559.001 Inter-Process Communication: Component Object Model') }
     @{ rx = '^comhijack\.';                                                              tech = @('T1546.015 Component Object Model Hijacking') }
+    @{ rx = '^comhost\.(wmi-provider|complus|snapin)-plantable$';                        tech = @('T1574.001 DLL') }
+    @{ rx = '^comhost\.';                                                                tech = @('T1574 Hijack Execution Flow') }
+    @{ rx = '^(service\.(dllarg-plantable|env-path-plant|startdir-plant)|scheduled-task\.dll-target-plantable|app-paths\.path-plant|logon\.startin-plant)$'; tech = @('T1574.001 DLL') }
+    @{ rx = '^logon\.target-plantable$';                                                 tech = @('T1547.001 Registry Run Keys / Startup Folder','T1574 Hijack Execution Flow') }
+    @{ rx = '^(service\.(wrapper-config-writable|payload-not-evaluated)|scheduled-task\.dll-not-evaluated|app-paths\.(entry|not-evaluated)|logon\.not-evaluated)$'; tech = @('T1574 Hijack Execution Flow') }
+    @{ rx = '^msi\.(custom-action-dll-phantom|repair-workdir-plant)$';                   tech = @('T1574.001 DLL') }
+    @{ rx = '^msi\.repair-(elevated-writable-binary|source-writable)$';                  tech = @('T1574.005 Executable Installer File Permissions Weakness') }
+    @{ rx = '^msi\.(custom-action\.system-elevation|repair-action-property)$';           tech = @('T1068 Exploitation for Privilege Escalation') }
+    @{ rx = '^msi\.(custom-action\.(system-list|not-evaluated)|repair-not-evaluated)$';  tech = @('T1574 Hijack Execution Flow') }
     @{ rx = '^wer\.';                                                                    tech = @('T1005 Data from Local System') }
     @{ rx = '^crashreporter\.';                                                          tech = @('T1005 Data from Local System') }
     @{ rx = '^dotnethost\.profiler-configured';                                          tech = @('T1574.012 Hijack Execution Flow: COR_PROFILER') }
     @{ rx = '^dotnethost\.(runtimeconfig-writable|probing-path-writable|deps-writable|bundle-extract-writable)'; tech = @('T1574.001 DLL') }
+    @{ rx = '^dotnethost\.profiler-plantable';                                           tech = @('T1574.012 Hijack Execution Flow: COR_PROFILER') }
+    @{ rx = '^dotnethost\.(startup-hook-plantable|runtime-root-plantable|bundle-extract-plantable|probing-path-configured)'; tech = @('T1574.001 DLL') }
     @{ rx = '^dotnethost\.';                                                             tech = @('T1574 Hijack Execution Flow') }
     @{ rx = '^scan\.incomplete-coverage';                                                tech = @('T1083 File and Directory Discovery') }
     @{ rx = '^electron\.v8-bytecode';                                                    tech = @('T1027 Obfuscated Files or Information') }
@@ -67,15 +87,24 @@ $script:TcpkAttackMap = @(
     @{ rx = '^thread\.unbacked-start';                                                   tech = @('T1055 Process Injection','T1055.001 Dynamic-link Library Injection','T1620 Reflective Code Loading') }
     @{ rx = '^servicedll\.key-writable';                                                 tech = @('T1574.011 Services Registry Permissions Weakness') }
     @{ rx = '^servicedll\.writable';                                                     tech = @('T1574.001 DLL','T1543.003 Windows Service') }
+    @{ rx = '^servicedll\.missing-plantable';                                            tech = @('T1574.001 DLL','T1543.003 Windows Service') }
     @{ rx = '^servicedll\.';                                                             tech = @('T1574 Hijack Execution Flow') }
     @{ rx = '^appinit\.';                                                                tech = @('T1546.010 AppInit DLLs') }
     @{ rx = '^appcert\.';                                                                tech = @('T1546.009 AppCert DLLs') }
     @{ rx = '^installer\.(plantable-import|searchorder-import)';                        tech = @('T1574.001 DLL','T1574.002 DLL Side-Loading') }
+    @{ rx = '^installer\.dynamic-load-name$';                                           tech = @('T1574.001 DLL') }
+    @{ rx = '^installer\.uninstall-string-(hijack|unquoted)$';                          tech = @('T1574.009 Unquoted Path') }
+    @{ rx = '^installer\.uninstall-(image|dll)-writable$';                             tech = @('T1574.005 Executable Installer File Permissions Weakness') }
     @{ rx = '^installer\.';                                                             tech = @('T1574 Hijack Execution Flow') }
     # loaded.* and gui.* were never registered at all, so every finding in both families
     # rendered with no technique and a default CVSS. The $ anchor on non-system-path keeps
     # the coverage record (-checked) from inheriting the hijack technique.
     @{ rx = '^loaded\.non-system-path$';                                                 tech = @('T1574.001 DLL') }
+    # ETW window rules (Invoke-TcpkActivityTrace). A probe answered NAME NOT FOUND in a plantable
+    # directory is a search-order plant; a privileged write in a directory others control is the
+    # precondition of a link redirection. Coverage records get no technique.
+    @{ rx = '^dll-search\.name-not-found$';                                             tech = @('T1574.001 DLL') }
+    @{ rx = '^redirect\.privileged-write-user-dir$';                                    tech = @('T1068 Exploitation for Privilege Escalation') }
     # budget-exhausted is a COVERAGE record ("we did not finish verifying"), not an attack.
     # These rx entries union rather than first-match-win, so the exclusion has to live in the
     # broad pattern itself -- otherwise "we ran out of time" renders as a hijack technique.
@@ -85,7 +114,15 @@ $script:TcpkAttackMap = @(
     @{ rx = '^strings\.';                                                               tech = @('T1083 File and Directory Discovery') }
     @{ rx = '^jni\.';                                                                    tech = @('T1574.001 DLL','T1129 Shared Modules') }
     @{ rx = '^loadpoint\.';                                                              tech = @('T1546 Event Triggered Execution','T1574 Hijack Execution Flow') }
+    @{ rx = '^loadpoint\.(sip|trust)-provider';                                       tech = @('T1553.003 SIP and Trust Provider Hijacking') }
+    @{ rx = '^loadpoint\.network-provider';                                            tech = @('T1556.008 Network Provider DLL') }
+    @{ rx = '^shim\.';                                                                   tech = @('T1546.011 Application Shimming') }
     @{ rx = '^path\.writable';                                                           tech = @('T1574.007 Path Interception by PATH Environment Variable') }
+    @{ rx = '^path\.(network-entry|drive-missing|not-evaluated)$';                       tech = @('T1574.007 Path Interception by PATH Environment Variable') }
+    @{ rx = '^dllsearch\.bundled-replaceable$';                                          tech = @('T1574.001 DLL') }
+    @{ rx = '^dllsearch\.loadlibrary-(plantable|unresolved)$';                           tech = @('T1574.001 DLL') }
+    @{ rx = '^dllsearch\.forwarder-phantom$';                                           tech = @('T1574.001 DLL') }
+    @{ rx = '^pinvoke\.';                                                                tech = @('T1574.001 DLL') }
     @{ rx = '^diag\.';                                                                   tech = @('T1005 Data from Local System','T1530 Data from Cloud Storage') }
     @{ rx = 'outdated-runtime';                                                         tech = @('T1203 Exploitation for Client Execution') }
     @{ rx = '^kerneldrivers';                                                           tech = @('T1068 Exploitation for Privilege Escalation') }
@@ -115,6 +152,7 @@ $script:TcpkAttackMap = @(
     @{ rx = '^grpc\.(proto-shipped|service-exposed)';                                                    tech = @('T1046 Network Service Discovery') }
     @{ rx = '^grpc\.reflection';                                                                         tech = @('T1046 Network Service Discovery','T1592 Gather Victim Host Information') }
     @{ rx = '^wv2\.(sideload|fixed-version-writable)';                                                   tech = @('T1574.002 DLL Side-Loading') }
+    @{ rx = '^wv2\.(runtime-redirect-plantable|runtime-env-redirect)$';                                  tech = @('T1574 Hijack Execution Flow','T1574.001 DLL') }
     @{ rx = '^amsi\.';                                                                                   tech = @('T1562.001 Disable or Modify Tools') }
     @{ rx = '^injection\.hollowing';                                                                     tech = @('T1055.012 Process Hollowing') }
     @{ rx = '^injection\.(dll-inject|apc-inject|suspicious-pinvoke)';                                    tech = @('T1055 Process Injection') }
@@ -174,21 +212,33 @@ $script:TcpkOwaspDaMap = @(
     # hyphen. Only _Finding.ps1 spelled it correctly, so the flagship writable-install-dir
     # finding carried no OWASP DA category and no security category.
     @{ rx = '^(install-?dir|folderacl|registry|servicepermissions|servicebin|unquoted|processtoken|process\.dacl|uac|programdata|scheduledtaskacl|kerneldrivers|sharedmem)';    da = 'DA5 Improper Authorization' }
+    @{ rx = '^service\.(weak-dacl|writable-binary|acl-unreadable)$';                                                 da = 'DA5 Improper Authorization' }
+    @{ rx = '^acl\.';                                                                                               da = 'DA5 Improper Authorization' }
     @{ rx = '^appdomain\.';                                                                                         da = 'DA5 Improper Authorization' }
+    @{ rx = '^dotnet\.(codebase-remote|probing-path-escape|devpath-probing|config-unread)$';                          da = 'DA6 Security Misconfiguration' }
     @{ rx = '^clickonce\.';                                                                                          da = 'DA7 Insecure Communication' }
     @{ rx = '^msix\.psf';                                                                                            da = 'DA6 Security Misconfiguration' }
     @{ rx = '^dllsearch\.';                                                                                           da = 'DA5 Improper Authorization' }
+    @{ rx = '^(dll-search|redirect)\.';                                                                               da = 'DA5 Improper Authorization' }
+    @{ rx = '^dllredirect\.';                                                                                         da = 'DA5 Improper Authorization' }
+    @{ rx = '^dllload\.';                                                                                           da = 'DA5 Improper Authorization' }
     @{ rx = '^comhijack\.';                                                                                           da = 'DA5 Improper Authorization' }
+    @{ rx = '^comhost\.';                                                                                             da = 'DA5 Improper Authorization' }
+    @{ rx = '^(service\.(dllarg|wrapper-config|env-path|startdir|payload)-|scheduled-task\.dll-|app-paths\.|logon\.)'; da = 'DA5 Improper Authorization' }
+    @{ rx = '^msi\.(custom-action|repair-)';                                                                         da = 'DA5 Improper Authorization' }
     @{ rx = '^wer\.';                                                                                                 da = 'DA3 Sensitive Data Exposure' }
     @{ rx = '^crashreporter\.';                                                                                       da = 'DA3 Sensitive Data Exposure' }
     @{ rx = '^dotnethost\.';                                                                                          da = 'DA5 Improper Authorization' }
     @{ rx = '^path\.writable';                                                                                        da = 'DA5 Improper Authorization' }
+    @{ rx = '^pinvoke\.';                                                                                             da = 'DA5 Improper Authorization' }
+    @{ rx = '^path\.(network-entry|drive-missing|not-evaluated)$';                                                    da = 'DA5 Improper Authorization' }
     @{ rx = '^(servicedll|appinit|appcert|loadpoint|jni)\.';                                                          da = 'DA5 Improper Authorization' }
+    @{ rx = '^shim\.';                                                                                               da = 'DA5 Improper Authorization' }
     @{ rx = '^installer\.';                                                                                          da = 'DA5 Improper Authorization' }
     @{ rx = '^(loaded|gui)\.';                                                                                       da = 'DA5 Improper Authorization' }
     @{ rx = '^strings\.';                                                                                             da = 'DA6 Security Misconfiguration' }
     @{ rx = '^handle\.';                                                                                             da = 'DA6 Security Misconfiguration' }
-    @{ rx = '^thread\.unbacked-start';                                                                                da = 'DA8 Poor Code Quality' }
+    @{ rx = '^thread\.(unbacked-start|start-unreadable)';                                                                                da = 'DA8 Poor Code Quality' }
     @{ rx = '^diag\.';                                                                                                da = 'DA3 Sensitive Data Exposure' }
     @{ rx = '^grpc\.';                                                                                                 da = 'DA6 Security Misconfiguration' }
     @{ rx = '^amsi\.';                                                                                                 da = 'DA8 Poor Code Quality' }

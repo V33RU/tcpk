@@ -1,75 +1,52 @@
 function Test-TcpkComHijack {
 <#
 .SYNOPSIS
-    Detect per-user COM CLSID hijack opportunities.
+    COM classes of the target whose server a standard user can replace, create or redirect.
 
 .DESCRIPTION
-    When a thick-client application instantiates COM objects, the OS resolves
-    CLSIDs by checking HKCU\Software\Classes\CLSID BEFORE HKLM.  If a CLSID
-    is registered in HKLM but NOT in HKCU, any standard user can create their
-    own HKCU entry pointing to a malicious DLL -- the next time the application
-    creates that COM object it loads the attacker's code.
+    Reads machine-wide COM registrations (HKLM\SOFTWARE\Classes\CLSID, 64-bit and 32-bit view,
+    values unexpanded) and asks for each class of the target who can change the code that an
+    activation runs.
 
-    This check:
-      1. Collects candidate CLSIDs by scanning the raw bytes of each first-party
-         PE for GUID-shaped strings, plus GUIDs in shipped .config/.json/.xml/
-         .manifest files.  This is a TEXTUAL scan, NOT IL analysis: it does not
-         prove the application calls CoCreateInstance on the CLSID, only that
-         the GUID appears in the file.  Expect candidates the app never
-         instantiates; step 2 filters to those actually registered in HKLM.
-      2. For each CLSID registered in HKLM, checks whether HKCU\...\CLSID\{id}
-         already exists.  If not, it is hijackable.
-      3. Also checks whether the InprocServer32/LocalServer32 binary path
-         under HKLM points to a writable location (direct server hijack).
-      4. And the case (3) cannot see, because it needs a file to overwrite:
-         the class IS registered machine-wide but the image it names is NOT
-         on disk, and the path it names is one a standard user can create.
-         A dangling registration is the stronger primitive of the two -- it
-         takes no registry write at all, and the entry doing the work is the
-         vendor's own, already in HKLM and already trusted by every process
-         that asks for the class.
+    A class is examined when
+      * its server file is under -Path, or is a System32 file identical to one the target ships
+      * managed code of the target activates it (GetTypeFromCLSID with a literal, or 'new' of a
+        [ComImport] class) or declares it
+      * its GUID is written as text in a file of the target. That is a name match, so such a class
+        is only counted unless one of the first two also holds.
 
     Rules:
-      comhijack.per-user-plantable       MEDIUM  HKLM registered, HKCU free to shadow.
-      comhijack.server-writable          HIGH    Server image exists and is user-writable.
-      comhijack.server-missing-plantable HIGH    InprocServer32 image absent, path plantable,
-                                         MEDIUM  and under the audited tree. MEDIUM for
-                                                 LocalServer32: COM launches that image as the
-                                                 activating user rather than loading it in-process.
-      comhijack.managed-assembly-plantable HIGH  Managed server: CodeBase assembly absent,
-                                                 path plantable, under the audited tree.
-      comhijack.server-missing           INFO    Image absent, anchor ACL unreadable.
-      comhijack.server-missing-census    INFO    One record per run: everything dangling that was
-                                                 examined and not reported, counted by reason.
+      comhijack.server-writable             the server file exists and a standard user can overwrite
+                                            it, or delete it and create another in its place
+      comhijack.server-missing-plantable    the server file is missing and a standard user can
+                                            create it
+      comhijack.managed-assembly-plantable  the same for the assembly a .NET class names in CodeBase
+      comhijack.key-writable                a standard user can change the registration itself
+      comhijack.search-path-plantable       the server is a bare file name, and a standard user can
+                                            create that file in a directory the activating program
+                                            searches. Graded like a missing import, see
+                                            Test-TcpkPhantomDlls
+      comhijack.network-path                the server is on a share, a WebDAV host or a mapped
+                                            drive. Nothing on it is opened.
+      comhijack.per-user-plantable          the class has no entry in HKCU, where a user's own
+                                            registration wins over the machine's
+      comhijack.server-missing              server missing, ACL not readable
+      comhijack.unread                      keys, ACLs or searches that could not be read
+      comhijack.server-missing-census       one record: what was examined and not reported, by reason
 
-    SCOPE. A dangling registration is only reported as a finding when the path it names is
-    under the audited tree. The candidate CLSIDs come from a textual GUID scan of the
-    target's files, which is a name match, and this module's own attribution doctrine says
-    a name match is not attribution. The registration's path can point anywhere on the
-    machine, so without that gate a leftover entry from some unrelated product becomes a
-    HIGH finding about this application. Everything excluded is counted in the census
-    instead of being dropped.
+    Severity follows who runs the server. InprocServer32 and InprocHandler32 load into every process
+    that activates the class, of any user: HIGH. LocalServer32 starts a program as the activating
+    user: MEDIUM, or HIGH when the AppID has a RunAs account. With an AppID LocalService value COM
+    starts that service and not LocalServer32, so the value is only counted. boundary=true is set
+    when the account was measured: a RunAs account, or a service, task or elevated program of the
+    target whose code activates the class.
 
-    That gate cannot be delegated to the attribution filter. Aggregation runs before it,
-    groups on RuleId|Severity|Confidence, and does not carry AttributionBasis forward, so a
-    basis set here is erased as soon as two of these findings merge.
+    A per-user registration only reaches programs of the same user, and COM ignores it in a process
+    above medium integrity. It is persistence and not a way to more rights: LOW, or INFO when every
+    program that activates the class is a service or always elevated, or no such program was found.
 
-    A CONSEQUENCE TO LEAVE ALONE. The published CrossDevice case, a Microsoft component
-    registered against a missing DLL under %PROGRAMDATA%, lands in the census and not in the
-    findings when the audit target is somebody else's application. That is correct: it is
-    host state, not vendor state.
-
-    WHAT THIS DOES NOT PROVE. A planted image runs in whatever process activates the
-    class. That is code execution in the activating user's context; it is only
-    privilege escalation if some higher-privileged process can be made to activate
-    it, and nothing here attempts to establish that. Treat the severity as the
-    planting primitive, not a proven privesc chain.
-
-    MANAGED SERVERS. regasm registers mscoree.dll as the in-process server and names the
-    real .NET assembly in versioned subkeys. mscoree.dll always exists, so rule 4 can
-    never fire on one; the CodeBase value is followed instead and graded the same way.
-    A managed server resolved purely from the GAC has no CodeBase and nothing to plant,
-    so it is counted in the census rather than reported.
+    Findings are about the target only. A missing server that belongs to another product is counted
+    and not reported.
 
     MITRE ATT&CK T1546.015 (Component Object Model Hijacking).
 
@@ -77,7 +54,11 @@ function Test-TcpkComHijack {
     File or directory to scan.
 
 .PARAMETER NameLike
-    Identity search terms for registry-based COM discovery.
+    Not used. Classes are tied to the target by path or by its code, not by name. Kept so existing
+    calls work.
+
+.EXAMPLE
+    Test-TcpkComHijack -Path 'C:\Program Files\Acme'
 
 .OUTPUTS
     [TcpkFinding]
@@ -89,323 +70,399 @@ function Test-TcpkComHijack {
     )
 
     if (-not (Assert-TcpkWindows 'Test-TcpkComHijack')) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $root = Get-TcpkLoadPointRoot -Path $Path
+    Clear-TcpkDllResolveCache
+    Clear-TcpkTreeTwinCache
 
-    $userPrincipals = '(?i)\b(Everyone|Authenticated Users|Users|INTERACTIVE|BUILTIN\\Users)\b'
-    $writeRights    = 'Write|Modify|FullControl'
-
-    function _IsWritable([string]$ItemPath) {
-        try {
-            if (-not (Test-Path -LiteralPath $ItemPath)) { return $false }
-            $acl = Get-Acl -LiteralPath $ItemPath -ErrorAction Stop
-        } catch { return $false }
-        $bad = $acl.Access | Where-Object {
-            $_.IdentityReference.Value -match $userPrincipals -and
-            $_.FileSystemRights -match $writeRights -and
-            $_.AccessControlType -eq 'Allow'
-        }
-        return ($null -ne $bad -and @($bad).Count -gt 0)
-    }
-
-    $clsidRx = '\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}'
-    $clsids  = [System.Collections.Generic.HashSet[string]]::new(
-        [System.StringComparer]::OrdinalIgnoreCase)
-
-    foreach ($pe in Get-TcpkPeFiles -Path $Path) {
-        if (Test-TcpkIsFrameworkFile $pe.Name) { continue }
-        $text = Read-TcpkAllText -Path $pe.FullName
-        if (-not $text) { continue }
-        $ms = [regex]::Matches($text, $clsidRx)
-        foreach ($m in $ms) { [void]$clsids.Add($m.Value) }
-    }
-
-    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
-    if (-not $item) { return }
-    $root = if ($item.PSIsContainer) { $item.FullName } else { $item.DirectoryName }
-    foreach ($cfg in Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Extension.ToLowerInvariant() -in '.config','.json','.xml','.manifest' }) {
-        try {
-            $raw = Get-Content -LiteralPath $cfg.FullName -Raw -ErrorAction Stop
-            if (-not $raw) { continue }
-        } catch { continue }
-        $ms = [regex]::Matches($raw, $clsidRx)
-        foreach ($m in $ms) { [void]$clsids.Add($m.Value) }
-    }
-
-    if ($clsids.Count -eq 0) { return }
-
-    $seen = [System.Collections.Generic.HashSet[string]]::new(
-        [System.StringComparer]::OrdinalIgnoreCase)
-
-    # Every dangling registration examined and NOT reported, by reason. Test-TcpkRegistryLoadPoints
-    # does the same thing at its loadpoint.census: what a scoped check declines to report is
-    # exactly what an analyst needs to see, and Write-Verbose is not a report. One aggregate
-    # INFO also cannot be mistaken for a target finding in a client deliverable.
+    $hits = New-Object 'System.Collections.Generic.List[object]'
+    $unread = New-Object 'System.Collections.Generic.List[string]'
     $census = [ordered]@{}
-    $censusSample = New-Object 'System.Collections.Generic.List[string]'
+    $identities = @{}
+    $keyGrants = @{}
+
+    function _Unread([string[]]$What) { foreach ($w in $What) { if ($w -and -not $unread.Contains($w)) { $unread.Add($w) } } }
+
     function _Census([string]$Reason, [string]$Detail) {
-        if (-not $census.Contains($Reason)) { $census[$Reason] = 0 }
-        $census[$Reason] = [int]$census[$Reason] + 1
-        if ($censusSample.Count -lt 8) { [void]$censusSample.Add("$Reason -> $Detail") }
+        if (-not $census.Contains($Reason)) { $census[$Reason] = New-Object 'System.Collections.Generic.List[string]' }
+        if (-not $census[$Reason].Contains($Detail)) { $census[$Reason].Add($Detail) }
     }
 
-    foreach ($clsid in $clsids) {
-        if (-not $seen.Add($clsid)) { continue }
+    function _By($Activations) {
+        $l = @($Activations | Where-Object { $_ })
+        if (-not $l.Count) { return 'activated-by=not-found' }
+        $t = @($l | Select-Object -First 3 | ForEach-Object { ConvertTo-TcpkEvidenceText "$($_.Name) ($($_.Basis): $($_.Site))" -Max 160 }) -join ', '
+        if ($l.Count -gt 3) { $t = "$t and $($l.Count - 3) more" }
+        return "activated-by=$t"
+    }
 
-        $hklmKey = "HKLM:\Software\Classes\CLSID\$clsid"
-        if (-not (Test-Path -LiteralPath $hklmKey)) { continue }
+    function _ServerEvidence($Server) {
+        "server=$($Server.SubKey); view=$($Server.Views -join ','); value=$(ConvertTo-TcpkEvidenceText $Server.Raw)"
+    }
 
-        foreach ($subKey in 'InprocServer32','LocalServer32') {
-            $serverKey = "$hklmKey\$subKey"
-            if (-not (Test-Path -LiteralPath $serverKey)) { continue }
+    function _Identity($Class, $Server) {
+        # Per class, because the loader token names the class. Several classes can share an AppID.
+        $k = "$($Class.Clsid)|$($Server.AppId)"
+        if (-not $identities.ContainsKey($k)) { $identities[$k] = Get-TcpkComLaunchIdentity -Clsid $Class.Clsid -AppId $Server.AppId }
+        _Unread $identities[$k].Unread
+        return $identities[$k]
+    }
 
-            $serverPath = $null
-            try {
-                $serverPath = (Get-ItemProperty -LiteralPath $serverKey -Name '(Default)' -ErrorAction Stop).'(Default)'
-            } catch {}
-            if (-not $serverPath) { continue }
-            # Keep the value exactly as the registry holds it. The strip below is lossy and
-            # the missing-image check has to parse the original: quoting and arguments are
-            # what tell an absolute path with spaces apart from a path plus a switch.
-            $serverRaw  = "$serverPath"
-            $serverPath = $serverPath -replace '"','' -replace '\s+/.*$','' -replace '\s+-.*$',''
+    # Who the activating programs run as. Without the services, tasks and COM registrations a program
+    # counts as one the user starts, so a list that was not read is named.
+    function _Context($Activations) {
+        $l = @($Activations | Where-Object { $_ })
+        $r = Get-TcpkComActivationContext -Activations $l -Root $root
+        if ($l.Count -and -not (Test-TcpkLoaderLookupComplete -Loader $r)) { _Unread "list of services, tasks or COM registrations that start the target ($($r.HostToken))" }
+        return $r
+    }
 
-            $hkcuKey = "HKCU:\Software\Classes\CLSID\$clsid"
-            if (-not (Test-Path -LiteralPath $hkcuKey)) {
-                New-TcpkFinding -Module 'os' -RuleId 'comhijack.per-user-plantable' `
-                    -Severity 'MEDIUM' -Confidence 'Confirmed' `
-                    -Title "COM CLSID hijackable via HKCU: $clsid ($subKey)" `
-                    -File $serverPath `
-                    -Evidence "HKLM=$subKey -> $serverPath; HKCU entry absent" `
-                    -Cwe @('CWE-427') `
-                    -Description ('This COM CLSID is registered in HKLM but has no HKCU entry. ' +
-                        'Any standard user can create an HKCU\Software\Classes\CLSID\' + $clsid + '\' + $subKey + ' ' +
-                        'key pointing to their own DLL. Because HKCU is checked before HKLM, the ' +
-                        'application will load the attacker''s server instead of the legitimate one ' +
-                        '(ATT&CK T1546.015 COM Hijacking).') `
-                    -Fix 'Register the COM server per-user at install time to prevent pre-emption, or validate the loaded server''s signature at runtime.'
+    # Where the server is: adds Link (the share a local path leads to), InTree and Basis. A path that
+    # leaves the machine through a link is treated as a network path from here on and never opened.
+    function _Locate($Server) {
+        $t = $Server.Target
+        $link = $null
+        $t.Path = ConvertFrom-TcpkComShortRoot -Path $t.Path -ShortRoot $terms.ShortRoot -Root $root
+        if ($t.Status -eq 'resolved' -and $t.Detail -ne 'missing-drive') {
+            $link = Get-TcpkServiceDllRemoteLink -Path $t.Path
+            if ($link) { $t.Status = 'network'; $t.Detail = $link.Locality }
+        }
+        $bits = '64'
+        if ($Server.Views -notcontains '64') { $bits = '32' }
+        $b = Resolve-TcpkLoadPointBasis -Target $t -Root $root -Bitness $bits
+        $Server | Add-Member -NotePropertyMembers @{ Link = $link; InTree = $b.Established; Basis = $b.Basis }
+    }
+
+    function _Hit([string]$Rule, $Class, $Grade, [string]$Object, [string]$Title, [string[]]$Evidence, [string]$Description, [string]$Basis, [string]$Dimension, [string]$Value, [string]$File) {
+        if (-not $File) { $File = $Object }
+        $hits.Add([pscustomobject]@{
+            Rule = $Rule; Clsid = $Class.Clsid; Object = $Object; Severity = $Grade.Severity; Confidence = $Grade.Confidence; Boundary = $Grade.Boundary
+            Title = $Title; Evidence = $Evidence; Description = $Description; Basis = $Basis; Dimension = $Dimension; Value = $Value; File = $File
+        })
+    }
+
+    # Evidence shared by every graded hit.
+    function _GradeEvidence($Grade, [string]$PlantDir) {
+        "loader=$($Grade.Loader)"
+        "loader-class=$($Grade.LoaderClass)"
+        if ($PlantDir) { "plant-dir=$PlantDir" }
+        if ($Grade.Boundary) { 'boundary=true' }
+        if ($Grade.Gaps.Count) { "not-verified=$($Grade.Gaps -join ',')" }
+    }
+
+    # A server of the target, by full path on a local disk: can a standard user supply the file?
+    function _ServerFile($Class, $Server, $Activations) {
+        $t = $Server.Target
+        $what = "$($Class.Clsid) $($Server.SubKey) -> $($t.Path)"
+        $state = Get-TcpkServiceDllFileState -Path $t.Path
+        if (-not $Server.InTree) {
+            if ($state -eq 'missing') { _Census 'server missing, and not a file of the target' $what }
+            return
+        }
+        if ($state -eq 'unreadable') { _Unread "file $($t.Path)"; return }
+        if ($state -eq 'directory') { _Census 'server path is a directory' $what; return }
+
+        $g = Get-TcpkLoadTargetGrants -Target $t
+        if (-not $g.How) {
+            if ($g.AclOk) {
+                if ($g.State -eq 'absent') { _Census 'server of the target missing, and a standard user cannot create it' $what }
+            } elseif ($g.State -eq 'absent') {
+                _Hit 'comhijack.server-missing' $Class $skipped $t.Path "COM server file missing, ACL not readable: $($t.Path)" `
+                    @((_ServerEvidence $Server), 'state=missing', 'the ACL that decides who can create it could not be read') '' $Server.Basis 'com-server-file' 'not-read'
+            } else { _Unread "ACL of $($t.Path)" }
+            return
+        }
+
+        $ctx = _Context $Activations
+        $grade = Get-TcpkComServerGrade -Server $Server -Context $ctx -Identity (_Identity $Class $Server)
+        $rule = 'comhijack.server-writable'
+        $title = "A standard user can replace a COM server: $($t.Path)"
+        if ($g.How -eq 'create') {
+            $rule = 'comhijack.server-missing-plantable'
+            $title = "COM server file is missing and a standard user can create it: $($t.Path)"
+            if ($Server.Managed) {
+                $rule = 'comhijack.managed-assembly-plantable'
+                $title = "Assembly of a .NET COM class is missing and a standard user can create it: $($t.Path)"
             }
+        }
+        $ev = @((_ServerEvidence $Server), "state=$($g.State)", "how=$($g.How)", "item=$($g.Item)", "object=$($g.Object)", "grants=$(ConvertTo-TcpkEvidenceText ($g.Grants -join ', '))")
+        $ev += @(_GradeEvidence $grade (Get-TcpkWinPathDir $t.Path))
+        $ev += _By $Activations
+        _Hit $rule $Class $grade $t.Path $title $ev "$(Format-TcpkLoadTargetHow $g) $($grade.Who)" $Server.Basis 'com-server-file' $g.How
+    }
 
-            # --- managed (.NET) COM server: resolve the real assembly ------------------
-            # regasm registers mscoree.dll as the server and puts the actual assembly in
-            # versioned subkeys (Assembly / Class / RuntimeVersion / CodeBase). mscoree.dll
-            # always exists, so the dangling check below can never fire on one of these and
-            # a managed server with a missing or plantable assembly was invisible. CodeBase
-            # is the only one of those values that names a file, so it is the one to grade.
-            if ($serverPath -match '(^|\\)mscoree\.dll\s*$|(^|\\)mscorwks\.dll\s*$') {
-                $cbSeen = $false
-                foreach ($verKey in @(Get-ChildItem -LiteralPath $serverKey -ErrorAction SilentlyContinue)) {
-                    $cb = $null
-                    try { $cb = (Get-ItemProperty -LiteralPath $verKey.PSPath -Name 'CodeBase' -ErrorAction Stop).CodeBase } catch { }
-                    if (-not $cb) { continue }
-                    $cbSeen = $true
+    # A server that is not on this machine.
+    function _NetworkServer($Class, $Server, $Activations) {
+        $t = $Server.Target
+        $where = $t.Path
+        if ($Server.Link) { $where = $Server.Link.Path }
+        $loc = Get-TcpkPathLocality -Path $where
+        $what = "$($Class.Clsid) $($Server.SubKey) -> $where"
+        if (@('SYSVOL', 'NETLOGON') -contains "$($loc.Share)") { _Census 'server on a domain controller share' $what; return }
+        if (-not $Server.InTree -and -not @($Activations).Count) { _Census 'server on a network path, class only named as text' $what; return }
+        $basis = $Server.Basis
+        if (-not $Server.InTree) { $basis = 'established-code' }
+        $grade = [pscustomobject]@{ Severity = 'MEDIUM'; Confidence = 'Inferred'; Boundary = $false }
+        $ev = @((_ServerEvidence $Server), "remote=$where", "locality=$($loc.Class)", "host=$($loc.Server)", "share=$($loc.Share)", 'acl=not-read', 'not-verified=server-control', (_By $Activations))
+        _Hit 'comhijack.network-path' $Class $grade $where "COM server is loaded from a network path: $where" $ev '' $basis 'com-network-path' "$($loc.Class)"
+    }
 
-                    # CodeBase is a file:// URL. Anything else (http, a UNC share) is not a
-                    # local planting primitive and is out of scope for this rule.
-                    $cbPath = $null
-                    try {
-                        $u = [uri]$cb
-                        if ($u.IsFile -and -not $u.IsUnc) { $cbPath = $u.LocalPath }
-                    } catch { }
-                    if (-not $cbPath) {
-                        _Census 'managed CodeBase is not a local file URL' "$clsid -> $cb"
-                        continue
-                    }
-                    if (Test-Path -LiteralPath $cbPath -ErrorAction SilentlyContinue) { continue }
+    # InprocServer32 with a bare file name. CoLoadLibrary documents that the name is used the way
+    # LoadLibrary uses it, so the search order of the activating program decides, and without that
+    # program there is no directory to judge.
+    function _BareServer($Class, $Server, $Activations) {
+        $name = Get-TcpkWinPathLeaf $Server.Target.Path
+        $what = "$($Class.Clsid) $($Server.SubKey) = $name"
+        if ($Server.SubKey -eq 'LocalServer32') { _Census 'LocalServer32 names a program without a path' $what; return }
+        if (-not @($Activations).Count) { _Census 'server is a bare file name, activating program not known' $what; return }
+        $any = $false
+        $null = _Context $Activations
+        foreach ($a in $Activations) {
+            $app = Get-TcpkImporterAppDirInfo -ImporterPath $a.Process -Root $root
+            $bits = $a.Bitness
+            if (-not $bits) { $bits = $Server.Views[0] }
+            $v = Resolve-TcpkDllPlantability -Name $name -LoadKind 'delay' -ImporterPath $a.Process -AppDir $app.Dir -ImporterInfo ([pscustomobject]@{ IsPE32Plus = ($bits -eq '64') })
+            if ($v.Verdict -ne 'app-dir-lead' -and $v.Verdict -ne 'phantom-lead') { continue }
+            $c = Get-TcpkDllPlantContext -Verdict $v -ImporterPath $a.Process -Root $root
+            if (-not $c.Evaluated) { _Unread "ACL of $($v.LoadDir)" }
+            # A writable PATH directory alone is a property of this machine, so it counts only for a
+            # program that runs with more rights. The folder of a DLL that a Windows process hosts is
+            # not in this search.
+            if (-not $c.PathBoundary -and ($c.HostedDir -or (-not $c.Writable -and -not $c.NamedUser))) { continue }
+            $any = $true
+            $gaps = @()
+            if ($a.Basis -ne 'activated') { $gaps += 'activation' }
+            if (-not $app.Known) { $gaps += 'application-directory' }
+            if ($v.Confidence -ne 'Confirmed') { $gaps += 'search-order' }
+            $grade = [pscustomobject]@{ Severity = $c.Severity; Confidence = $c.Confidence; Boundary = ($c.Boundary -and -not $gaps.Count) }
+            if ($gaps.Count) { $grade.Confidence = 'Inferred' }
+            $ev = @((_ServerEvidence $Server), "name=$name", "importer=$($a.Process)", "load-dir=$($v.LoadDir)", "reason=$($v.Reason)")
+            $ev += @($c.Evidence | Where-Object { $grade.Boundary -or $_ -ne 'boundary=true' })
+            if ($gaps.Count) { $ev += "not-verified=$($gaps -join ',')" }
+            $ev += _By $a
+            _Hit 'comhijack.search-path-plantable' $Class $grade "$($a.Process)|$name" "COM server $name is searched for in a directory a standard user can write: $($a.Name)" `
+                $ev "$($v.ReasonText). $($c.Note)" 'established-code' 'com-server-search' "$($v.Class)" $a.Process
+        }
+        if (-not $any) { _Census 'server is a bare file name, no searched directory is writable' $what }
+    }
 
-                    if (-not (Test-TcpkPathUnderTarget -Value $cbPath -InstallDir $root)) {
-                        _Census 'managed assembly outside the audited tree' "$clsid -> $cbPath"
-                        continue
-                    }
-                    $mg = Get-TcpkPlantGrants -Path $cbPath
-                    if (-not $mg.Ok -or @($mg.Grants).Count -eq 0) {
-                        _Census 'managed assembly absent, anchor not plantable' "$clsid -> $cbPath"
-                        continue
-                    }
+    # One registration key. Its ACL is read once, however many classes share it.
+    function _Key($Class, [string]$Key, [string]$View, [string]$Need, $Grade, [string]$Title, [string]$Text, [string]$Basis) {
+        $id = "$Key|$View|$Need".ToLowerInvariant()
+        if (-not $keyGrants.ContainsKey($id)) { $keyGrants[$id] = Get-TcpkKeyWriteGrants -Key $Key -View $View -Need $Need }
+        $g = $keyGrants[$id]
+        if (-not $g.Ok) { _Unread "ACL of $Key, $View-bit view ($($g.Error))"; return }
+        # The key is not there (an AppID that was never registered): the answer is about its parent, which Windows owns.
+        if (-not $g.AnchorIsKey -or -not $g.Grants.Count) { return }
+        $ev = @("key=$Key", "view=$View", 'item=key', "need=$Need", "grants=$(ConvertTo-TcpkEvidenceText ($g.Grants -join ', '))") + @(_GradeEvidence $Grade '')
+        _Hit 'comhijack.key-writable' $Class $Grade "$Key|$View" "$Title`: $Key" $ev $Text $Basis 'com-key-write' "$($g.Grants -join ', ')" $Key
+    }
 
-                    $mEv = "CLSID=$clsid; $subKey -> mscoree shim; CodeBase=$cb; assembly absent; " +
-                           "$($mg.Anchor) grants $($mg.Needed) to $($mg.Grants -join '; ')"
-                    $mDesc = 'This is a managed COM server: the registration names mscoree.dll as ' +
-                        'the in-process server and the real .NET assembly in a CodeBase value. That ' +
-                        'assembly is not on disk, and the path it names is one a standard user can ' +
-                        'create. Planting a managed assembly there gets it loaded by the CLR into ' +
-                        'whatever process activates the class. The mscoree.dll indirection is why ' +
-                        'this does not show up as an ordinary dangling registration: the file the ' +
-                        'registration points at always exists, so only following CodeBase reveals ' +
-                        'the missing one. Severity matches the native case because the planting ' +
-                        'primitive is identical; what differs is that the CLR applies its own ' +
-                        'binding policy and strong-name checks, which this does not evaluate.'
-                    New-TcpkFinding -Module 'os' -RuleId 'comhijack.managed-assembly-plantable' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
-                        -Title "Managed COM assembly absent from a user-writable path: $clsid" `
-                        -File $cbPath `
-                        -Evidence $mEv `
-                        -Cwe @('CWE-427','CWE-732') `
-                        -Description $mDesc `
-                        -Fix ('Ship the assembly to a directory only administrators can write and ' +
-                            'register that CodeBase, or remove the registration if the component is ' +
-                            'no longer shipped. Strong-naming the assembly does not fix the plant on ' +
-                            'its own, because the attacker controls the file the CLR is told to load.')
+    # The registration of a class of the target. The keys above it belong to Windows and are not asked about.
+    function _Keys($Class, $Activations) {
+        foreach ($s in @($Class.Servers | Where-Object { $_.InTree })) {
+            $id = $null
+            if ($s.SubKey -eq 'LocalServer32') { $id = _Identity $Class $s; if ($id.Kind -eq 'service') { continue } }
+            foreach ($v in $s.Views) {
+                $ctx = _Context @(Select-TcpkComActivations $Activations @($v))
+                # The key decides which file is used, so what is uncertain about the present file does not matter.
+                $plain = [pscustomobject]@{ SubKey = $s.SubKey; Views = @($v); Raw = ''; StrongNamed = $false; Target = [pscustomobject]@{ ExpansionUnverified = $false } }
+                $grade = Get-TcpkComServerGrade -Server $plain -Context $ctx -Identity $id
+                foreach ($k in @(@("$($Class.Key)\$($s.SubKey)", $s.Key) | Select-Object -Unique)) {
+                    _Key $Class $k $v 'SetValue' $grade 'A standard user can change which file a COM class loads' `
+                        "A standard user can write this key and so name another file as the server, whatever the permissions of the present one. $($grade.Who)" $s.Basis
                 }
-                if (-not $cbSeen) {
-                    _Census 'managed COM server with no CodeBase value (GAC-resolved)' "$clsid $subKey"
-                }
-                continue
             }
+        }
+        $basis = @($Class.Servers | Where-Object { $_.InTree })[0].Basis
+        $lead = { param([string]$Gap) [pscustomobject]@{ Severity = 'MEDIUM'; Confidence = 'Inferred'; Boundary = $false; Loader = 'not-established'; LoaderClass = 'none-found'; Gaps = @($Gap) } }
+        foreach ($v in $Class.Views) {
+            if ($Class.SubKeys[$v].Contains('InprocServer32')) { continue }
+            _Key $Class $Class.Key $v 'CreateSubKey' (& $lead 'in-process-activation') 'A standard user can add a server to a COM class' `
+                'The class has no InprocServer32 key and a standard user can create one. A program that accepts an in-process server for this class then loads the DLL named there. Whether a program asks for one was not measured, so this is a lead.' $basis
+        }
+        # HKLM\SOFTWARE\Classes\AppID is one key for both views (documented for Windows 7 and later).
+        foreach ($a in @($Class.AppIds.Values | Where-Object { $_ } | Select-Object -Unique)) {
+            _Key $Class "HKLM\SOFTWARE\Classes\AppID\$a" $index.Views[0] 'SetValue' (& $lead 'effect-of-appid-values') 'A standard user can change the AppID of a COM class' `
+                'The AppID decides which account runs the server, which service is started for it and who may launch it. A standard user can write this key. Which of those changes takes effect for this class was not measured, so this is a lead.' $basis
+        }
+    }
 
-            # --- server binary MISSING: the registration is dangling -------------------
-            # The writable-server rule below needs a file to overwrite. This is the case it
-            # cannot see: the class IS registered machine-wide, but the image it names is
-            # not on disk. Nothing has to be written to the registry to exploit that. The
-            # attacker creates the file, and the next activation of the class loads it.
-            $img = Resolve-TcpkComServerImage -Value $serverRaw
-            if ($img -and -not $img.Exists) {
-                $miss = $img.Path
-                $lower = "$miss".ToLowerInvariant()
-                $skip = $null
+    # HKCU\Software\Classes wins over HKLM for programs of that user. The program reads the view of
+    # its own bitness, whether or not the machine-wide class is in that view.
+    function _PerUser($Class, $Activations) {
+        $c = $Class.Clsid
+        $inTree = @($Class.Servers | Where-Object { $_.InTree })
+        if (-not $inTree.Count -and -not @($Activations).Count) {
+            if ($named.Contains($c)) { _Census 'class only named as text in a file of the target' $c }
+            return
+        }
+        if ($manifest.Set.Contains($c)) { _Census 'class supplied by a manifest of the target, the registry is not used' $c; return }
+        $views = @($Activations | Where-Object { $_.Bitness } | ForEach-Object { $_.Bitness } | Select-Object -Unique)
+        if (-not $views.Count -or @($Activations | Where-Object { -not $_.Bitness }).Count) { $views = @(@($views) + @($Class.Views) | Select-Object -Unique) }
+        $free = @($views | Where-Object { $null -ne $index.HKCU[$_] -and -not $index.HKCU[$_].Contains($c) })
+        if (-not $free.Count) {
+            if (@($views | Where-Object { $null -ne $index.HKCU[$_] }).Count) { _Census 'class already registered in HKCU of the scanning user' $c }
+            return
+        }
+        $ctx = _Context $Activations
+        $grade = [pscustomobject]@{ Severity = 'LOW'; Confidence = 'Inferred'; Boundary = $false }
+        if (@($Activations | Where-Object { $_.Basis -eq 'activated' }).Count) { $grade.Confidence = 'Confirmed' }
+        $why = 'Programs of this user that activate the class load the DLL named there. That is the same user, so it is a way to stay on the machine and not a way to more rights.'
+        if (-not $ctx.ReadsPerUser) {
+            $grade.Severity = 'INFO'
+            $why = 'Every program of the target that activates the class is a service or always elevated. Those do not read the classes of a standard user, so nothing was found that such an entry reaches.'
+        } elseif (-not @($Activations).Count) {
+            # True of every machine-wide class on every Windows machine.
+            $grade.Severity = 'INFO'
+            $why = 'No program of the target that activates the class was found, so nothing was found that such an entry reaches.'
+        }
+        $basis = 'established-code'
+        if ($inTree.Count) { $basis = $inTree[0].Basis }
+        $ev = @("hklm-view=$($Class.Views -join ',')", "hkcu-free-view=$($free -join ',')", "hive=HKCU of $(Get-TcpkCurrentUserSid)")
+        $ev += @($Class.Servers | Select-Object -First 2 | ForEach-Object { _ServerEvidence $_ })
+        $ev += @("loader=$($ctx.Token)", "loader-class=$($ctx.Class)", (_By $Activations))
+        if (@($Activations).Count) { $ev += "loader-host=$($ctx.HostToken)" }
+        $file = $Path
+        if (@($Activations).Count) { $file = @($Activations)[0].Image } elseif ($inTree.Count) { $file = $inTree[0].Target.Path }
+        _Hit 'comhijack.per-user-plantable' $Class $grade $c "COM class can be redirected in HKCU: $c" $ev $why $basis 'com-per-user-shadow' 'hkcu-free' $file
+    }
 
-                # A bare file name is resolved through the DLL search path, so there is no
-                # single directory to test and the plant location depends on the loading
-                # process. That surface belongs to Test-TcpkWritablePath, not here.
-                if ($miss -notmatch '[\\/]') { $skip = 'name only, resolved via search path' }
+    # --- collect ---------------------------------------------------------------------------------
+    $skipped = [pscustomobject]@{ Severity = 'INFO'; Confidence = 'Skipped'; Boundary = $false }
+    $index = Get-TcpkComClassIndex
+    _Unread $index.Unread
+    $acts = Get-TcpkComActivations -Path $Path
+    $terms = Get-TcpkComRootTerms -Root $root
+    $byPath = Find-TcpkComClassIds -Hive 'HKLM' -Views $index.Views -Terms $terms.Terms -Needles $terms.Needles
+    _Unread $byPath.Unread
+    $known = Get-TcpkComIndexSet -Index $index
+    # A view that was not listed may still let a single class be read.
+    $blind = @($index.Views | Where-Object { $null -eq $index.HKLM[$_] }).Count
+    $ids = New-Object System.Collections.Specialized.OrderedDictionary
+    foreach ($id in $byPath.Ids) { $ids[$id] = $true }
+    foreach ($id in $acts.Keys) { if ($blind -or $known.Contains($id)) { $ids[$id] = $true } }
+    $text = @(Get-TcpkComTextClsids -Path $Path -Root $root -Known $known)
+    foreach ($id in $text) { $ids[$id] = $true }
+    # Classes a file of the target names. The others were found by the name of the install directory.
+    $named = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($id in @($acts.Keys) + $text) { [void]$named.Add($id) }
 
-                # A path inside the scanning user's own profile is not a privilege
-                # boundary: that user already owns it. Reporting it would describe the
-                # operator's machine rather than the target.
-                elseif ($env:USERPROFILE -and $lower.StartsWith("$($env:USERPROFILE.ToLowerInvariant())\")) {
-                    $skip = 'inside the scanning user profile; not a privilege boundary'
-                }
+    # Each of the two loops over the classes has its own time limit. Servers found by path come first.
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $late = 0
+    $classes = @(foreach ($id in @($ids.Keys)) {
+        if ($clock.Elapsed.TotalSeconds -ge $script:TcpkComClassSeconds) { $late++; continue }
+        $c = Get-TcpkComClass -Clsid $id
+        _Unread $c.Unread
+        if (-not $c.Views.Count) { continue }
+        foreach ($s in $c.Servers) { _Locate $s }
+        # Another product with a directory of the same name.
+        if (-not $named.Contains($id) -and -not @($c.Servers | Where-Object { $_.InTree -or $_.Target.Status -eq 'unresolved' }).Count) { continue }
+        $c
+    })
+    $own = @($classes | Where-Object { @($_.Servers | Where-Object { $_.InTree }).Count })
+    $native = Get-TcpkComNativeReferences -Path $Path -Clsids @($own | ForEach-Object { $_.Clsid })
+    $manifest = [pscustomobject]@{ Set = @() }
+    if ($own.Count -or @($classes | Where-Object { $acts.Contains($_.Clsid) }).Count) { $manifest.Set = Get-TcpkComManifestClasses -Root $root }
 
-                if ($skip) {
-                    _Census $skip "$clsid $subKey -> $miss"
-                } else {
-                    $pg = Get-TcpkPlantGrants -Path $miss
+    # --- judge -----------------------------------------------------------------------------------
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($c in $classes) {
+        if ($clock.Elapsed.TotalSeconds -ge $script:TcpkComClassSeconds) { $late++; continue }
+        $il = @(if ($acts.Contains($c.Clsid)) { $acts[$c.Clsid] })
+        foreach ($s in $c.Servers) {
+            $a = @(Select-TcpkComActivations $il $s.Views)
+            $what = "$($c.Clsid) $($s.SubKey) = $(ConvertTo-TcpkEvidenceText $s.Raw -Max 120)"
+            if ($s.SubKey -eq 'LocalServer32' -and (_Identity $c $s).Kind -eq 'service') { _Census 'COM starts a service for this class, not LocalServer32' $what }
+            elseif ($s.Target.Status -eq 'network') { _NetworkServer $c $s $a }
+            elseif ($s.Target.Detail -eq 'managed-no-codebase') { _Census '.NET class without CodeBase, loaded by assembly name' $what }
+            elseif ($s.Target.Status -ne 'resolved') { _Census "server path cannot be resolved ($($s.Target.Detail))" $what }
+            elseif ($s.Target.Detail -eq 'missing-drive') { _Census 'server on a drive that is not present' $what }
+            elseif ($s.Target.IsBare) { _BareServer $c $s $a }
+            else { _ServerFile $c $s $a }
+        }
+        if (@($c.Servers | Where-Object { $_.InTree }).Count) { _Keys $c $il }
 
-                    # SCOPE GATE. Everything above establishes that the registration is
-                    # dangling; this establishes whose problem it is. The candidate CLSIDs
-                    # come from a TEXTUAL GUID scan of the target's binaries, which is a
-                    # name match, and the module's own attribution doctrine
-                    # (_Attribution.ps1:15) says a name match is NOT attribution. The path
-                    # the registration names can be anywhere on the machine: the published
-                    # CrossDevice case is a Microsoft component under %PROGRAMDATA%, and
-                    # reporting that as a finding about the audited application is the
-                    # scan-host defect, not a detection.
-                    #
-                    # This cannot be delegated to Invoke-TcpkAttributionFilter. Aggregation
-                    # runs first (Invoke-TcpkAudit.ps1:898 before :939), groups on
-                    # RuleId|Severity|Confidence, and the clone in Resolve-TcpkFindings does
-                    # not carry AttributionBasis or Subject forward -- so a basis set here
-                    # is erased the moment two of these findings merge. Correct scoping has
-                    # to be a property of what is emitted.
-                    $inTree = Test-TcpkPathUnderTarget -Value $miss -InstallDir $root
-                    if (-not $inTree) {
-                        _Census 'outside the audited tree (host state, not vendor state)' "$clsid $subKey -> $miss"
-                    }
-                    elseif (-not $pg.Ok) {
-                        New-TcpkFinding -Module 'os' -RuleId 'comhijack.server-missing' `
-                            -Severity 'INFO' -Confidence 'Skipped' `
-                            -Title "COM server binary missing, ACL unreadable: $clsid" `
-                            -File $miss `
-                            -Evidence "CLSID=$clsid; $subKey=$serverRaw; image absent; ACL of $($pg.Anchor) could not be read" `
-                            -Fix 'Re-run elevated, or check by hand whether a standard user can create a file at this path.'
-                    }
-                    elseif (@($pg.Grants).Count -gt 0) {
-                        # InprocServer32 loads the planted DLL INTO the activating process,
-                        # so it inherits that process's privileges. LocalServer32 makes COM
-                        # LAUNCH the planted image, which without an AppID RunAs starts as
-                        # the activating user. Same planting primitive, materially weaker
-                        # consequence, so it must not carry the same severity.
-                        $sev = if ($subKey -eq 'InprocServer32') { 'HIGH' } else { 'MEDIUM' }
-                        $loadNote = if ($subKey -eq 'InprocServer32') {
-                            'the next activation of the class loads that file into the activating process'
-                        } else {
-                            'the next activation of the class launches that file as the activating user ' +
-                            '(check com.appid.runas for whether an AppID raises that to another identity)'
-                        }
-                        $how = if ($pg.Needed -eq 'AppendData/AddSubdirectory') {
-                            "create the missing directory under $($pg.Anchor) and then the file"
-                        } else {
-                            "create the file directly in $($pg.Anchor)"
-                        }
+        # A DLL or program server holds its own CLSID to register itself, which is no activation.
+        $files = @($c.Servers | ForEach-Object { $_.Target.Path })
+        $refs = @(if ($native.ContainsKey($c.Clsid)) { $native[$c.Clsid] | Where-Object { $files -notcontains $_.Image } })
+        _PerUser $c @($il + $refs)
+    }
+    if ($late) { _Unread "$late of $($ids.Count) classes not examined, time limit of $($script:TcpkComClassSeconds) seconds reached" }
 
-                        # Evidence and Description are built here rather than inline. The
-                        # Description ratchet (Tests\FindingExplanation.Tests.ps1) reads a
-                        # New-TcpkFinding call by following backtick continuations and stops
-                        # at the first line that does not end in one, so a multi-line
-                        # parenthesised argument hides every parameter after it and the rule
-                        # is reported as unexplained even though it is not.
-                        $ev = "CLSID=$clsid; $subKey=$serverRaw; image absent; " +
-                              "$($pg.Anchor) grants $($pg.Needed) to $($pg.Grants -join '; ')"
-
-                        $desc = 'This class is registered machine-wide, so any process on the system can ' +
-                            'activate it, but the server binary the registration names does not exist. The ' +
-                            'path it names sits under a directory a standard user can write to, so an ' +
-                            'attacker can ' + $how + ', and ' + $loadNote + '. ' +
-                            'This needs no registry write at all, which is what separates it from the HKCU ' +
-                            'shadowing case: the registration doing the work is the vendor''s own, already ' +
-                            'present in HKLM and already trusted by every process that asks for the class. ' +
-                            'How far it goes depends on who activates the class. In the same user''s ' +
-                            'processes it is code execution in their context. It becomes privilege ' +
-                            'escalation when a higher-privileged process can be made to activate it, which ' +
-                            'this check does not attempt to prove. A published route is to hand a ' +
-                            'privileged COM server an object whose IMarshal::GetUnmarshalClass returns this ' +
-                            'CLSID, so unmarshaling loads the planted image, which works against services ' +
-                            'that have not set EOAC_NO_CUSTOM_MARSHAL or a strong unmarshaling policy.'
-
-                        $fix = 'Remove the registration if the component is no longer shipped, which is the ' +
-                            'usual cause of a dangling entry. If the component is real, have the installer ' +
-                            'place it under a directory only administrators can write, and register that ' +
-                            'path. Do not rely on creating the directory at first run: whoever creates it ' +
-                            'first owns it.'
-
-                        New-TcpkFinding -Module 'os' -RuleId 'comhijack.server-missing-plantable' `
-                            -Severity $sev -Confidence 'Confirmed' `
-                            -Title "COM server binary absent from a user-writable path: $clsid ($subKey)" `
-                            -File $miss `
-                            -Evidence $ev `
-                            -Cwe @('CWE-427','CWE-732') `
-                            -Description $desc `
-                            -Fix $fix
-                    }
-                }
-                continue
+    # --- report ----------------------------------------------------------------------------------
+    foreach ($h in @(Merge-TcpkComHits -Hits $hits.ToArray())) {
+        $ids3 = @($h.Clsids | Select-Object -First 10) -join ','
+        if ($h.Clsids.Count -gt 10) { $ids3 = "$ids3 and $($h.Clsids.Count - 10) more" }
+        $obsBasis = 'Measured'
+        if ($h.Confidence -ne 'Confirmed') { $obsBasis = 'Inferred' }
+        $f = @{
+            Module = 'os'; RuleId = $h.Rule; Severity = $h.Severity; Confidence = $h.Confidence; Title = $h.Title
+            Evidence = "clsid=$ids3; $($h.Evidence -join '; ')"; AttributionBasis = $h.Basis
+            File = $h.File; Subject = $h.Subject; Dimension = $h.Dimension; ObsValue = $h.Value; Basis = $obsBasis
+        }
+        switch ($h.Rule) {
+            'comhijack.server-writable' {
+                New-TcpkFinding @f -Cwe @('CWE-732', 'CWE-427') `
+                    -Description "This file is the server of a COM class that is registered for the whole machine. $($h.Description)" `
+                    -Fix 'Give write access to the file and its directory to administrators and SYSTEM only. A directory under Program Files with inherited permissions is enough.'
             }
-
-            if ($serverPath -and (Test-Path -LiteralPath $serverPath -ErrorAction SilentlyContinue)) {
-                if (_IsWritable $serverPath) {
-                    New-TcpkFinding -Module 'os' -RuleId 'comhijack.server-writable' `
-                        -Severity 'HIGH' -Confidence 'Confirmed' `
-                        -Title "COM server DLL is user-writable: $clsid" `
-                        -File $serverPath `
-                        -Evidence "CLSID=$clsid; $subKey=$serverPath; file is writable by non-admin" `
-                        -Cwe @('CWE-732','CWE-427') `
-                        -Description ('The COM server binary pointed to by this CLSID is writable by ' +
-                            'non-admin users. An attacker can replace it directly without needing ' +
-                            'the HKCU hijack technique.') `
-                        -Fix 'Restrict write access on the COM server binary to administrators/SYSTEM only.'
-                }
+            'comhijack.server-missing-plantable' {
+                New-TcpkFinding @f -Cwe @('CWE-427', 'CWE-732') `
+                    -Description "A COM class is registered for the whole machine and its server file does not exist. $($h.Description) No registry write is needed: the vendor's own registration names the file." `
+                    -Fix 'Remove the registration when the component is no longer shipped. Otherwise install the file in a directory only administrators can write and register that path.'
+            }
+            'comhijack.managed-assembly-plantable' {
+                New-TcpkFinding @f -Cwe @('CWE-427', 'CWE-732') `
+                    -Description "The class is a .NET class: the registration names mscoree.dll as the server and the assembly in CodeBase. That assembly does not exist. $($h.Description)" `
+                    -Fix 'Remove the registration when the component is no longer shipped. Otherwise install the assembly in a directory only administrators can write, sign it with a strong name and register that CodeBase.'
+            }
+            'comhijack.key-writable' {
+                New-TcpkFinding @f -Cwe @('CWE-732', 'CWE-427') -Description $h.Description `
+                    -Fix 'Remove the write access for standard users from this key. Keys under HKLM\SOFTWARE\Classes inherit the right permissions unless an installer sets others.'
+            }
+            'comhijack.search-path-plantable' {
+                New-TcpkFinding @f -Cwe @('CWE-427') `
+                    -Description "The registration of this COM class names its server without a directory, so the program that activates the class searches for the file. $($h.Description)" `
+                    -Fix 'Register the full path of the server, and install the program in a directory only administrators can write.'
+            }
+            'comhijack.network-path' {
+                New-TcpkFinding @f -Cwe @('CWE-427') `
+                    -Description 'The server of this COM class is not on this machine, so whoever controls that host, the share or an unsigned connection to it supplies the code. Nothing on it was opened: whether the file exists, its permissions and who controls the host were not measured, so this is a lead.' `
+                    -Fix 'Install the server on a local disk under Program Files and register that path.'
+            }
+            'comhijack.per-user-plantable' {
+                New-TcpkFinding @f -Cwe @('CWE-427') `
+                    -Description "The class is registered in HKLM and not in HKCU, where every user can add classes and which COM reads first at medium integrity and below. $($h.Description)" `
+                    -Fix 'Supply the class through a registration-free COM manifest of the program, which is used before the registry. Do not rely on a COM object loaded by a program of the user for a security decision.'
+            }
+            'comhijack.server-missing' {
+                New-TcpkFinding @f -Fix 'Run the scan elevated, or check by hand whether a standard user can create a file at this path.'
             }
         }
     }
 
-    # One census record for every dangling registration examined and not reported. Emitted
-    # only when there is something to say, so a clean target stays silent.
+    if ($unread.Count) {
+        $show = @($unread | Select-Object -First 10 | ForEach-Object { ConvertTo-TcpkEvidenceText $_ }) -join ' | '
+        New-TcpkFinding -Module 'os' -RuleId 'comhijack.unread' -Severity 'INFO' -Confidence 'Skipped' `
+            -Title "COM registrations or permissions that could not be read: $($unread.Count)" `
+            -File $Path `
+            -Evidence "not-read=$($unread.Count); first=$show" `
+            -Description 'These keys, files, permissions or registry searches could not be read, so the result for the classes that depend on them is unknown, not clean.' `
+            -Fix 'Run the scan elevated.' `
+            -Subject $Path -Dimension 'com-unread' -ObsValue "$($unread.Count)" -Basis 'Measured'
+    }
     if ($census.Count) {
         $total = 0
-        foreach ($k in $census.Keys) { $total += [int]$census[$k] }
-        $breakdown = (($census.Keys | ForEach-Object { "$_ : $($census[$_])" }) -join '; ')
-        New-TcpkFinding -Module 'os' -RuleId 'comhijack.server-missing-census' `
-            -Severity 'INFO' -Confidence 'Confirmed' `
-            -Title "Dangling COM registrations examined and not reported: $total" `
+        foreach ($k in $census.Keys) { $total += $census[$k].Count }
+        $parts = @(foreach ($k in $census.Keys) { "$k`: $($census[$k].Count) (first: $(ConvertTo-TcpkEvidenceText (@($census[$k] | Select-Object -First 3) -join ', ') -Max 400))" })
+        New-TcpkFinding -Module 'os' -RuleId 'comhijack.server-missing-census' -Severity 'INFO' -Confidence 'Confirmed' `
+            -Title "COM registrations examined and not reported: $total" `
             -File $Path `
-            -Evidence "$breakdown | sample: $(($censusSample -join ' | '))" `
-            -Description ('These CLSIDs appear in the target''s files and are registered in HKLM with a ' +
-                'server image that is not on disk, but each was excluded from the findings above for ' +
-                'the reason counted here. The commonest is that the path named sits outside the audited ' +
-                'tree: that is a dangling registration belonging to some other product on this machine, ' +
-                'real but not this vendor''s to fix, and reporting it as a finding about this application ' +
-                'would describe the scan host rather than the target. It is recorded rather than dropped ' +
-                'because on a machine the analyst controls it is still a local privilege-escalation lead ' +
-                'worth following by hand.') `
-            -Fix 'No action for this vendor. Follow the out-of-tree entries separately if the host itself is in scope.'
+            -Evidence ($parts -join '; ') `
+            -Description 'These registrations were looked at because a file of the target names the class or its server, and were not reported for the reason given. A missing server that is not a file of the target belongs to another product on this machine: it is a lead when the machine itself is in scope, and not a defect of this vendor.' `
+            -Fix 'No action for this vendor.' `
+            -Subject $Path -Dimension 'com-census' -ObsValue "$total" -Basis 'Measured'
     }
 }

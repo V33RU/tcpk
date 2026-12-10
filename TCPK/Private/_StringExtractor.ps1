@@ -117,7 +117,7 @@ namespace Tcpk
     {
         private readonly StringBuilder   _out;
         private readonly char[]          _run;
-        private readonly HashSet<string> _seen;
+        private readonly Dictionary<string, bool> _seen; // not HashSet: System.Core is not referenced by Add-Type in Windows PowerShell 5.1
         private readonly int             _minLen;
         private readonly int             _carry;
         private readonly long            _maxOut;
@@ -128,7 +128,7 @@ namespace Tcpk
         {
             _out    = new StringBuilder(64 * 1024);
             _run    = new char[maxRun];
-            _seen   = dedup ? new HashSet<string>(StringComparer.Ordinal) : null;
+            _seen   = dedup ? new Dictionary<string, bool>(StringComparer.Ordinal) : null;
             _minLen = minLen;
             _carry  = carry;
             _maxOut = maxOut;
@@ -165,7 +165,7 @@ namespace Tcpk
         {
             if (_runLen < _minLen || _capped) { return; }
             string s = new string(_run, 0, _runLen);
-            if (_seen != null && !_seen.Add(s)) { return; }
+            if (_seen != null) { if (_seen.ContainsKey(s)) { return; } _seen[s] = true; }
             if (_out.Length + s.Length + 1 > _maxOut) { _capped = true; return; }
             _out.Append(s);
             _out.Append('\n');

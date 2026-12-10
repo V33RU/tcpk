@@ -116,7 +116,8 @@ function Invoke-TcpkAudit {
         # Re-fetch every OSV advisory record instead of reusing a cached one (Get-TcpkCveMatches).
         [switch]$RefreshCve,
         # Auto-attach: when -ProcessName is NOT supplied, TCPK tries to find the target's own
-        # running process (install-dir exe intersected with the running process list) so the
+        # running process (install-dir exe intersected with the running process list, kept only
+        # when the process image is under the target) so the
         # live-process (Bucket E) checks fire automatically. -NoAutoProcess disables that; an
         # explicit -ProcessName always wins.
         [switch]$NoAutoProcess,
@@ -247,7 +248,11 @@ function Invoke-TcpkAudit {
     $idTerms = @(Get-TcpkIdentityTerms -Path $expanded -Extra $PackageName)
 
     # --- collected findings ---
-    $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
+    # List[object], not List[TcpkFinding]. After PowerShell drops its cache of compiled scripts (about
+    # 1000 other scripts), Import-Module -Force makes a new TcpkFinding class, while the generic type
+    # still resolves to a list of the old one and every Add throws. The cast at each Add keeps
+    # anything that is not a finding out of the list.
+    $all = [System.Collections.Generic.List[object]]::new()
 
     # Pre-flight: can we actually READ the target? Program Files\WindowsApps grants read to
     # TrustedInstaller and SYSTEM only, so an admin PowerShell still gets Access Denied on the
@@ -306,6 +311,14 @@ function Invoke-TcpkAudit {
         'Test-TcpkProgramDataAcls','Test-TcpkScheduledTaskAcl','Test-TcpkWmiPersistence',
         'Test-TcpkProtocolHandlers','Test-TcpkShimCache','Test-TcpkAppPaths',
         'Test-TcpkIfeoHijack','Test-TcpkComObjects','Test-TcpkKernelDrivers',
+        'Test-TcpkCwdDllHijack',
+        'Test-TcpkBundledDllReplace',
+        'Test-TcpkComHostContext',
+        'Test-TcpkServicePayload',
+        'Test-TcpkTaskDllTargets',
+        'Test-TcpkUpdaterStaging',
+        'Test-TcpkLogonLaunchers',
+        'Test-TcpkMsiRepairSurface',
         'Test-TcpkTrustStore','Test-TcpkNamedPipes','Test-TcpkNamedPipeDacl'
     )
 
@@ -366,7 +379,7 @@ function Invoke-TcpkAudit {
             $r = & $Block
             $sw.Stop()
             $count = if ($r) { @($r).Count } else { 0 }
-            if ($r) { foreach ($f in @($r)) { $all.Add($f)
+            if ($r) { foreach ($f in @($r)) { $all.Add([TcpkFinding]$f)
                 # Live-stream each finding on the information stream: the web workbench /
                 # control-panel job captures it via `6>&1`, while the CLI (default silent
                 # InformationPreference) does not print it. Reports + return value unchanged.
@@ -438,9 +451,13 @@ function Invoke-TcpkAudit {
 
     # Reset structured run-log + per-audit file-text cache + IL assembly cache + coverage manifest
     Clear-TcpkRunLog
+    Clear-TcpkLoaderContextCache -IncludeHost   # services, tasks and COM registrations of an earlier audit
+    Clear-TcpkJavaLaunchCache                   # service and task commands of an earlier audit
     Clear-TcpkTextCache
     Clear-TcpkCecilCache
     Clear-TcpkDllResolveCache
+    Clear-TcpkComTargetCache
+    Clear-TcpkBundleInfoCache
     Clear-TcpkCoverage
     $script:TcpkCecilBannerShown = $false   # one-time "IL engine unavailable" banner, per audit
     $script:TcpkAutoProcess = $null
@@ -513,6 +530,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkEmbeddedBlobs'       { Test-TcpkEmbeddedBlobs       -Path $Target   }
     _RunCheck 'Test-TcpkReflectionLoading'   { Test-TcpkReflectionLoading   -Path $expanded }
     _RunCheck 'Test-TcpkPInvokeSurface'      { Test-TcpkPInvokeSurface      -Path $expanded }
+    _RunCheck 'Test-TcpkManagedNativeLoad'   { Test-TcpkManagedNativeLoad   -Path $expanded }
     _RunCheck 'Test-TcpkDotLocalRedirection' { Test-TcpkDotLocalRedirection -Path $expanded }
     _RunCheck 'Test-TcpkHollowingApis'     { Test-TcpkHollowingApis       -Path $expanded }
     _RunCheck 'Test-TcpkAmsiSurface'       { Test-TcpkAmsiSurface         -Path $expanded }
@@ -531,6 +549,8 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkJsSourceMap'         { Test-TcpkJsSourceMap         -Path $expanded }
     _RunCheck 'Test-TcpkNugetConfigCreds'    { Test-TcpkNugetConfigCreds    -Path $expanded }
     _RunCheck 'Test-TcpkPythonCallsites'     { Test-TcpkPythonCallsites     -Path $expanded }
+    _RunCheck 'Test-TcpkPythonLoadPath'      { Test-TcpkPythonLoadPath      -Path $expanded }
+    _RunCheck 'Test-TcpkPyInstallerExtract'  { Test-TcpkPyInstallerExtract  -Path $expanded }
     _RunCheck 'Test-TcpkCertBundle'          { Test-TcpkCertBundle          -Path $expanded }
     _RunCheck 'Test-TcpkDependencyConfusion' { Test-TcpkDependencyConfusion  -Path $expanded }
     _RunCheck 'Test-TcpkGoRustDeps'          { Test-TcpkGoRustDeps          -Path $expanded }
@@ -549,6 +569,8 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkElectronFuses'       { Test-TcpkElectronFuses       -Path $expanded }
     _RunCheck 'Test-TcpkV8Bytecode'          { Test-TcpkV8Bytecode          -Path $expanded }
     _RunCheck 'Test-TcpkJavaNativeLoad'      { Test-TcpkJavaNativeLoad      -Path $expanded }
+    _RunCheck 'Test-TcpkJavaLoadLibraryNames' { Test-TcpkJavaLoadLibraryNames -Path $expanded }
+    _RunCheck 'Test-TcpkJvmSelection'        { Test-TcpkJvmSelection        -Path $expanded }
     _RunCheck 'Test-TcpkCrashReporter'       { Test-TcpkCrashReporter       -Path $expanded }
     _RunCheck 'Test-TcpkDotnetHostHijack'    { Test-TcpkDotnetHostHijack    -Path $expanded }
     _RunCheck 'Test-TcpkAppDomainHijack'     { Test-TcpkAppDomainHijack     -Path $expanded }
@@ -556,7 +578,12 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkClickOnce'           { Test-TcpkClickOnce           -Path $expanded }
     _RunCheck 'Test-TcpkMsixPsf'             { Test-TcpkMsixPsf             -Path $expanded }
     _RunCheck 'Test-TcpkPhantomDlls'         { Test-TcpkPhantomDlls         -Path $expanded }
+    _RunCheck 'Test-TcpkExportForwarders'    { Test-TcpkExportForwarders    -Path $expanded }
     _RunCheck 'Test-TcpkDllSideload'         { Test-TcpkDllSideload         -Path $expanded }
+    _RunCheck 'Test-TcpkBundledDllReplace'   { Test-TcpkBundledDllReplace   -Path $expanded }
+    _RunCheck 'Test-TcpkCwdDllHijack'        { Test-TcpkCwdDllHijack        -Path $expanded }
+    _RunCheck 'Test-TcpkNativeLoadLibrary'   { Test-TcpkNativeLoadLibrary   -Path $expanded }
+    _RunCheck 'Test-TcpkOpenSslPaths'        { Test-TcpkOpenSslPaths        -Path $expanded }
     _RunCheck 'Test-TcpkDiagConfig'          { Test-TcpkDiagConfig          -Path $expanded }
     _RunCheck 'Test-TcpkUnsafeNativeApis'    { Test-TcpkUnsafeNativeApis    -Path $expanded }
     _RunCheck 'Test-TcpkRpcSurface'          { Test-TcpkRpcSurface          -Path $expanded }
@@ -618,6 +645,8 @@ function Invoke-TcpkAudit {
         _RunCheck 'Test-TcpkEntropySecrets (bundle)'   { Test-TcpkEntropySecrets   -Path $sfRoot }
         _RunCheck 'Test-TcpkAuthFlags (bundle)'        { Test-TcpkAuthFlags        -Path $sfRoot }
         _RunCheck 'Test-TcpkSessionHandling (bundle)'  { Test-TcpkSessionHandling  -Path $sfRoot }
+        _RunCheck 'Test-TcpkPInvokeSurface (bundle)'    { Test-TcpkPInvokeSurface    -Path $sfRoot -BundleSource $expanded }
+        _RunCheck 'Test-TcpkManagedNativeLoad (bundle)' { Test-TcpkManagedNativeLoad -Path $sfRoot -BundleSource $expanded }
     }
 
     # ----- Python-frozen (PyInstaller / cx_Freeze / py2exe): carve + re-scan -----
@@ -664,12 +693,23 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkWerExposure'         { Test-TcpkWerExposure         -Path $expanded }
     _RunCheck 'Test-TcpkComHijack'           { Test-TcpkComHijack           -Path $expanded -NameLike $idTerms }
     _RunCheck 'Test-TcpkComOrphanedClsid'  { Test-TcpkComOrphanedClsid  -Path $expanded }
+    _RunCheck 'Test-TcpkComRedirection'      { Test-TcpkComRedirection      -Path $expanded }
+    _RunCheck 'Test-TcpkTypeLibHijack'       { Test-TcpkTypeLibHijack       -Path $expanded }
     _RunCheck 'Test-TcpkSxsManifests'        { Test-TcpkSxsManifests        -Path $expanded }
     # Registry-driven DLL load points. All three are scoped by -Path so they report the
     # audited install tree rather than every load point on the machine.
     _RunCheck 'Test-TcpkServiceDll'          { Test-TcpkServiceDll          -Path $expanded }
+    _RunCheck 'Test-TcpkComHostContext'      { Test-TcpkComHostContext      -Path $expanded }
+    _RunCheck 'Test-TcpkServicePayload'      { Test-TcpkServicePayload      -Path $expanded }
+    _RunCheck 'Test-TcpkTaskDllTargets'      { Test-TcpkTaskDllTargets      -Path $expanded }
+    _RunCheck 'Test-TcpkLogonLaunchers'      { Test-TcpkLogonLaunchers      -Path $expanded }
+    _RunCheck 'Test-TcpkUpdaterStaging'      { Test-TcpkUpdaterStaging      -Path $expanded -NameLike $idTerms }
     _RunCheck 'Test-TcpkAppInitDlls'         { Test-TcpkAppInitDlls         -Path $expanded -NameLike $idTerms }
     _RunCheck 'Test-TcpkRegistryLoadPoints'  { Test-TcpkRegistryLoadPoints  -Path $expanded }
+    _RunCheck 'Test-TcpkWinsockCatalog'      { Test-TcpkWinsockCatalog      -Path $expanded }
+    _RunCheck 'Test-TcpkSecurityProviderLoadPoints' { Test-TcpkSecurityProviderLoadPoints -Path $expanded }
+    _RunCheck 'Test-TcpkSystemProviderLoadPoints'   { Test-TcpkSystemProviderLoadPoints   -Path $expanded }
+    _RunCheck 'Test-TcpkOfficeAddins'        { Test-TcpkOfficeAddins        -Path $expanded }
     _RunCheck 'Test-TcpkInstallerPlanting'   { Test-TcpkInstallerPlanting   -Path $expanded }
     _RunCheck 'Test-TcpkInstallerHostsWrite' { Test-TcpkInstallerHostsWrite -Path $expanded }
     _RunCheck 'Test-TcpkLoopbackExempt'      { Test-TcpkLoopbackExempt      -Path $expanded }
@@ -678,7 +718,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkMsiLaunchConditions' { Test-TcpkMsiLaunchConditions -Path $expanded }
     _RunCheck 'Test-TcpkKernelDrivers'       { Test-TcpkKernelDrivers       -Path $expanded -NameLike $idTerms }
     _RunCheck 'Test-TcpkVendorDriverAcl'     { Test-TcpkVendorDriverAcl     -Path $expanded -NameLike $idTerms }
-    _RunCheck 'Test-TcpkPwshProfileAcl'      { Test-TcpkPwshProfileAcl }
+    _RunCheck 'Test-TcpkPwshProfileAcl'      { Test-TcpkPwshProfileAcl      -Path $expanded }
     _RunCheck 'Test-TcpkHostNameResolution'  { Test-TcpkHostNameResolution -Path $expanded }
     _RunCheck 'Test-TcpkPersistenceLoadPoints' { Test-TcpkPersistenceLoadPoints -Path $expanded }
     _RunCheck 'Test-TcpkComMachineDefaults'  { Test-TcpkComMachineDefaults }
@@ -699,7 +739,8 @@ function Invoke-TcpkAudit {
         'Test-TcpkShimCache','Test-TcpkAppPaths','Test-TcpkIfeoHijack',
         'Test-TcpkCredentialManager','Test-TcpkBrowserTokenStore','Test-TcpkChromiumCleartextStores',
         'Test-TcpkNamedPipes','Test-TcpkNamedPipeDacl','Test-TcpkComObjects',
-        'Test-TcpkComPrivilegeEscalation','Test-TcpkMailslotsAlpc'
+        'Test-TcpkMsiRepairSurface',
+        'Test-TcpkMailslotsAlpc'
     )
     if (-not $idTerms.Count) {
         foreach ($n in $nameGatedChecks) { Add-TcpkCoverage -Name $n -Status 'GatedNoTerms' }
@@ -714,13 +755,14 @@ function Invoke-TcpkAudit {
         _RunCheck 'Test-TcpkMailslotDacl'        { Test-TcpkMailslotDacl        -NameLike $idTerms }
         _RunCheck 'Test-TcpkServicePermissions'  { Test-TcpkServicePermissions  -NameLike $idTerms -Path $expanded }
         _RunCheck 'Test-TcpkUnquotedServicePath' { Test-TcpkUnquotedServicePath -NameLike $idTerms -Path $expanded }
-        _RunCheck 'Test-TcpkUninstallStringHijack' { Test-TcpkUninstallStringHijack -NameLike $idTerms }
+        _RunCheck 'Test-TcpkUninstallStringHijack' { Test-TcpkUninstallStringHijack -NameLike $idTerms -Path $expanded }
+        _RunCheck 'Test-TcpkMsiRepairSurface'    { Test-TcpkMsiRepairSurface    -NameLike $idTerms -Path $expanded }
         _RunCheck 'Test-TcpkAutoStart'           { Test-TcpkAutoStart           -NameLike $idTerms }
         _RunCheck 'Test-TcpkProgramDataAcls'     { Test-TcpkProgramDataAcls     -NameLike $idTerms }
         _RunCheck 'Test-TcpkScheduledTaskAcl'    { Test-TcpkScheduledTaskAcl    -NameLike $idTerms -Path $expanded }
         _RunCheck 'Test-TcpkWmiPersistence'      { Test-TcpkWmiPersistence      -NameLike $idTerms -Path $expanded }
         _RunCheck 'Test-TcpkProtocolHandlers'    { Test-TcpkProtocolHandlers    -NameLike $idTerms -TargetPath $expanded }
-        _RunCheck 'Test-TcpkShimCache'           { Test-TcpkShimCache           -NameLike $idTerms }
+        _RunCheck 'Test-TcpkShimCache'           { Test-TcpkShimCache           -NameLike $idTerms -Path $expanded }
         _RunCheck 'Test-TcpkAppPaths'            { Test-TcpkAppPaths            -NameLike $idTerms -Path $expanded }
         _RunCheck 'Test-TcpkIfeoHijack'          { Test-TcpkIfeoHijack          -NameLike $idTerms -Path $expanded }
     }
@@ -792,6 +834,22 @@ function Invoke-TcpkAudit {
             Write-TcpkLog -Level INFO -Component 'audit.autoprocess' -Message "attached to $($auto.Name) (PID $($auto.ProcId))" | Out-Null
         }
     }
+    # By name unless a same-named process from outside the target is running. Then each check
+    # runs once per verified instance by PID, so that process's state is not reported as the
+    # target's and no instance of a multi-process app is dropped.
+    $livePlan = Get-TcpkLiveProcessPlan -ProcessName $ProcessName -Path $expanded `
+        -AutoProcess $script:TcpkAutoProcess -LaunchedProc $script:TcpkLaunchedProc
+    $liveById = [bool]$livePlan.ById
+    $liveEach = @($livePlan.Each)
+    $liveRoot = $livePlan.Root
+    if ($liveById) {
+        # Helper processes come and go; a check handed a PID that has exited only reports a skip.
+        $liveEach = @($liveEach | Where-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+        if ($liveEach.Count -and -not (Get-Process -Id $liveRoot.ProcessId -ErrorAction SilentlyContinue)) { $liveRoot = $liveEach[0] }
+        $livePids = (@($liveEach | ForEach-Object { $_.ProcessId }) -join ', ')
+        Write-Information -MessageData ("  [live-process] another '{0}' runs from outside the target; live checks scoped to PID {1}." -f $ProcessName, $livePids) -InformationAction Continue
+        Write-TcpkLog -Level INFO -Component 'audit.autoprocess' -Message "name '$ProcessName' shared with an outside process; scoped to PID $livePids" | Out-Null
+    }
     $liveProcChecks = @(
         'Test-TcpkProcessMitigations','Test-TcpkLoadedModuleSignatures','Test-TcpkListeningPorts',
         'Test-TcpkLoadedModulePaths','Test-TcpkHandleEnumeration','Test-TcpkWindowEnumeration',
@@ -801,28 +859,38 @@ function Invoke-TcpkAudit {
         'Test-TcpkThreadDacl','Test-TcpkTokenDacl','Test-TcpkProcessVirtualization',
         'Test-TcpkHandleDacl','Test-TcpkThreadStart'
     )
-    $liveProcOn = [bool]($ProcessName -and (Get-Process -Name $ProcessName -ErrorAction SilentlyContinue))
+    $liveProcOn = $false
+    if ($liveById) { $liveProcOn = [bool]$liveEach.Count }
+    elseif ($ProcessName) { $liveProcOn = [bool](Get-Process -Name $ProcessName -ErrorAction SilentlyContinue) }
     if ($liveProcOn) {
-        _RunCheck 'Test-TcpkProcessMitigations'      { Test-TcpkProcessMitigations      -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkLoadedModuleSignatures'  { Test-TcpkLoadedModuleSignatures  -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkListeningPorts'          { Test-TcpkListeningPorts          -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkLoadedModulePaths'       { Test-TcpkLoadedModulePaths       -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkHandleEnumeration'       { Test-TcpkHandleEnumeration       -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkWindowEnumeration'       { Test-TcpkWindowEnumeration       -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkUiDataExposure'      { Test-TcpkUiDataExposure      -ProcessName $ProcessName -Path $expanded }
-        _RunCheck 'Test-TcpkGuiInspector'            { Test-TcpkGuiInspector            -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkProcessToken'            { Test-TcpkProcessToken            -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkChildProcesses'          { Test-TcpkChildProcesses          -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkProcessDacl'             { Test-TcpkProcessDacl             -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkProcessEnvSecrets'       { Test-TcpkProcessEnvSecrets       -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkWindowMessages'          { Test-TcpkWindowMessages          -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkSharedMemoryDacl'        { Test-TcpkSharedMemoryDacl        -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkMemoryRegions'           { Test-TcpkMemoryRegions           -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkThreadDacl'              { Test-TcpkThreadDacl              -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkTokenDacl'               { Test-TcpkTokenDacl               -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkProcessVirtualization'   { Test-TcpkProcessVirtualization   -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkHandleDacl'              { Test-TcpkHandleDacl              -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkThreadStart'             { Test-TcpkThreadStart             -ProcessName $ProcessName }
+        _RunCheck 'Test-TcpkProcessMitigations'      { foreach ($lp in $liveEach) { Test-TcpkProcessMitigations @lp } }
+        _RunCheck 'Test-TcpkLoadedModuleSignatures'  { foreach ($lp in $liveEach) { Test-TcpkLoadedModuleSignatures @lp } }
+        _RunCheck 'Test-TcpkListeningPorts'          { foreach ($lp in $liveEach) { Test-TcpkListeningPorts @lp } }
+        _RunCheck 'Test-TcpkLoadedModulePaths'       { foreach ($lp in $liveEach) { Test-TcpkLoadedModulePaths @lp } }
+        _RunCheck 'Test-TcpkHandleEnumeration'       { foreach ($lp in $liveEach) { Test-TcpkHandleEnumeration @lp } }
+        _RunCheck 'Test-TcpkWindowEnumeration'       { foreach ($lp in $liveEach) { Test-TcpkWindowEnumeration @lp } }
+        # The window-title half of Test-TcpkUiDataExposure and all of Test-TcpkGuiInspector take
+        # only a name, which would also match the outside process. The capture-API half reads
+        # -Path alone, so it still runs.
+        if ($liveById) {
+            _RunCheck 'Test-TcpkUiDataExposure'      { Test-TcpkUiDataExposure      -Path $expanded }
+            Add-TcpkCoverage -Name 'Test-TcpkGuiInspector' -Status 'GatedNoProcess'
+        } else {
+            _RunCheck 'Test-TcpkUiDataExposure'      { Test-TcpkUiDataExposure      -ProcessName $ProcessName -Path $expanded }
+            _RunCheck 'Test-TcpkGuiInspector'        { Test-TcpkGuiInspector        -ProcessName $ProcessName }
+        }
+        _RunCheck 'Test-TcpkProcessToken'            { foreach ($lp in $liveEach) { Test-TcpkProcessToken @lp } }
+        _RunCheck 'Test-TcpkChildProcesses'          { foreach ($lp in $liveEach) { Test-TcpkChildProcesses @lp } }
+        _RunCheck 'Test-TcpkProcessDacl'             { foreach ($lp in $liveEach) { Test-TcpkProcessDacl @lp } }
+        _RunCheck 'Test-TcpkProcessEnvSecrets'       { foreach ($lp in $liveEach) { Test-TcpkProcessEnvSecrets @lp } }
+        _RunCheck 'Test-TcpkWindowMessages'          { foreach ($lp in $liveEach) { Test-TcpkWindowMessages @lp } }
+        _RunCheck 'Test-TcpkSharedMemoryDacl'        { foreach ($lp in $liveEach) { Test-TcpkSharedMemoryDacl @lp } }
+        _RunCheck 'Test-TcpkMemoryRegions'           { foreach ($lp in $liveEach) { Test-TcpkMemoryRegions @lp } }
+        _RunCheck 'Test-TcpkThreadDacl'              { foreach ($lp in $liveEach) { Test-TcpkThreadDacl @lp } }
+        _RunCheck 'Test-TcpkTokenDacl'               { foreach ($lp in $liveEach) { Test-TcpkTokenDacl @lp } }
+        _RunCheck 'Test-TcpkProcessVirtualization'   { foreach ($lp in $liveEach) { Test-TcpkProcessVirtualization @lp } }
+        _RunCheck 'Test-TcpkHandleDacl'              { foreach ($lp in $liveEach) { Test-TcpkHandleDacl @lp } }
+        _RunCheck 'Test-TcpkThreadStart'             { foreach ($lp in $liveEach) { Test-TcpkThreadStart @lp } }
     } else {
         # No live process resolved -> record the gated live-process checks so coverage.json
         # shows them as GatedNoProcess instead of silently omitting them.
@@ -832,21 +900,25 @@ function Invoke-TcpkAudit {
         _RunCheck 'Test-TcpkNamedPipes'              { Test-TcpkNamedPipes              -NameLike $idTerms }
         _RunCheck 'Test-TcpkNamedPipeDacl'           { Test-TcpkNamedPipeDacl           -NameLike $idTerms }
         _RunCheck 'Test-TcpkComObjects'              { Test-TcpkComObjects              -NameLike $idTerms -Path $expanded }
-        _RunCheck 'Test-TcpkComPrivilegeEscalation' { Test-TcpkComPrivilegeEscalation  -NameLike $idTerms -Path $expanded }
         _RunCheck 'Test-TcpkMailslotsAlpc'           { Test-TcpkMailslotsAlpc           -NameLike $idTerms }
     }
+    # Not name-gated: it finds the classes of the target by the path of their server.
+    _RunCheck 'Test-TcpkComPrivilegeEscalation'  { Test-TcpkComPrivilegeEscalation  -NameLike $idTerms -Path $expanded }
     # ETW and memory dump only when explicitly requested via -EnableDeepRuntime
-    if ($EnableDeepRuntime -and $ProcessName) {
+    if ($EnableDeepRuntime -and $ProcessName -and (-not $liveById -or $liveEach.Count)) {
         # ONE capture window across both providers, dispatched to all three analysers. This was
         # three sequential 30s captures, which cost the operator three separate exercise cycles
         # for one question, and because the DLL-probe and file-write checks read the SAME
         # provider from DIFFERENT windows, a probe and the write that followed it could never be
         # correlated. -IncludeChildren because a thick client that spawns a helper does most of
         # the interesting work in the child, and exact-PID filtering discarded all of it.
-        _RunCheck 'Invoke-TcpkActivityTrace'         { Invoke-TcpkActivityTrace         -ProcessName $ProcessName -Seconds 30 -IncludeChildren }
-        _RunCheck 'Test-TcpkMemoryDump'              { Test-TcpkMemoryDump              -ProcessName $ProcessName }
-        _RunCheck 'Test-TcpkMemorySecrets'           { Test-TcpkMemorySecrets           -ProcessName $ProcessName }
-        _RunCheck 'Invoke-TcpkManagedCarve'          { Invoke-TcpkManagedCarve          -ProcessName $ProcessName }
+        # One capture on the root instance; -IncludeChildren already follows its helpers.
+        _RunCheck 'Invoke-TcpkActivityTrace'         { Invoke-TcpkActivityTrace         @liveRoot -Seconds 30 -IncludeChildren }
+        # Name-only, same reason as Test-TcpkGuiInspector above.
+        if ($liveById) { Add-TcpkCoverage -Name 'Test-TcpkMemoryDump' -Status 'GatedNoProcess' }
+        else { _RunCheck 'Test-TcpkMemoryDump'       { Test-TcpkMemoryDump              -ProcessName $ProcessName } }
+        _RunCheck 'Test-TcpkMemorySecrets'           { foreach ($lp in $liveEach) { Test-TcpkMemorySecrets @lp } }
+        _RunCheck 'Invoke-TcpkManagedCarve'          { foreach ($lp in $liveEach) { Invoke-TcpkManagedCarve @lp } }
     }
 
     # Stop the instance TCPK launched (-LaunchTarget); the live checks that needed it are done.
@@ -942,7 +1014,7 @@ function Invoke-TcpkAudit {
     # can re-run the cmdlet with -Reveal when they need the plaintext.
     try {
         $recovered = @($all | Invoke-TcpkSecretRecovery -Target $expanded)
-        foreach ($rf in $recovered) { if ($rf) { $all.Add($rf) } }
+        foreach ($rf in $recovered) { if ($rf) { $all.Add([TcpkFinding]$rf) } }
         if ($recovered.Count -gt 0) {
             Write-Information -MessageData ("  secret recovery: {0} shipped key(s) decrypted a shipped ciphertext" -f $recovered.Count) -InformationAction Continue
             Write-TcpkLog -Level SUCCESS -Component 'secret-recovery' -Message "$($recovered.Count) recovered" | Out-Null
@@ -959,8 +1031,8 @@ function Invoke-TcpkAudit {
     # deferred until AFTER the optional LLM pass, so the LLM can read each occurrence's
     # method IL on its own file before identical findings are collapsed.
     $resolved = $all | Resolve-TcpkFindings -NoAggregate
-    $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
-    foreach ($f in $resolved) { $all.Add($f) }
+    $all = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in $resolved) { $all.Add([TcpkFinding]$f) }
     Write-Information -MessageData "  $before -> $($all.Count) findings after dedupe + triage" -InformationAction Continue
     Write-TcpkLog -Level INFO -Component 'triage' -Message "$before -> $($all.Count) findings after dedupe + triage" | Out-Null
 
@@ -970,8 +1042,8 @@ function Invoke-TcpkAudit {
     # Runs BEFORE the LLM so the model + reports inherit the proven verdicts. No model.
     try {
         $ilRefined = $all | Confirm-TcpkCallsiteUsage
-        $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
-        foreach ($f in $ilRefined) { $all.Add($f) }
+        $all = [System.Collections.Generic.List[object]]::new()
+        foreach ($f in $ilRefined) { $all.Add([TcpkFinding]$f) }
         $ilOk = @($all | Where-Object { "$($_.Confidence)" -eq 'Confirmed (IL)' }).Count
         $ilFp = @($all | Where-Object { "$($_.Confidence)" -eq 'Likely-FP (IL)' }).Count
         if ($ilOk -or $ilFp) {
@@ -1003,8 +1075,8 @@ function Invoke-TcpkAudit {
             Write-Information -MessageData "LLM Stage-2 (code-construct judgment)..." -InformationAction Continue
             try {
                 $judged = $all.ToArray() | Invoke-TcpkLlmCodeJudgment
-                $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
-                foreach ($f in $judged) { $all.Add($f) }
+                $all = [System.Collections.Generic.List[object]]::new()
+                foreach ($f in $judged) { $all.Add([TcpkFinding]$f) }
                 $llmCount = @($all | Where-Object { "$($_.Confidence)" -match '\(LLM\)' }).Count
                 Write-Information -MessageData "  LLM annotated $llmCount code-construct finding(s)" -InformationAction Continue
                 Write-TcpkLog -Level SUCCESS -Component 'llm' -Message "$llmCount finding(s) annotated" | Out-Null
@@ -1020,8 +1092,8 @@ function Invoke-TcpkAudit {
     # Runs after the IL verify and LLM passes so neither can promote it back.
     if ($script:TcpkIncludeThirdParty) {
         $leads = @($all.ToArray() | ConvertTo-TcpkThirdPartyLead)
-        $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
-        foreach ($f in $leads) { $all.Add($f) }
+        $all = [System.Collections.Generic.List[object]]::new()
+        foreach ($f in $leads) { $all.Add([TcpkFinding]$f) }
         $pkgLeads = @($all | Where-Object { @($_.AdjustmentLog) -match '^3P: ' }).Count
         if ($pkgLeads -gt 0) {
             Write-Information -MessageData "  third-party: $pkgLeads IL-proven finding(s) in package code counted as leads (application reachability not proven)" -InformationAction Continue
@@ -1040,8 +1112,8 @@ function Invoke-TcpkAudit {
     # different verdicts (e.g. Confirmed (LLM) vs Likely-FP (LLM)) stay separate.
     $beforeAgg = $all.Count
     $aggregated = $all | Resolve-TcpkFindings -AggregateOnly
-    $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
-    foreach ($f in $aggregated) { $all.Add($f) }
+    $all = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in $aggregated) { $all.Add([TcpkFinding]$f) }
     if ($all.Count -ne $beforeAgg) {
         Write-Information -MessageData "  $beforeAgg -> $($all.Count) findings after aggregating identical rules" -InformationAction Continue
         Write-TcpkLog -Level INFO -Component 'aggregate' -Message "$beforeAgg -> $($all.Count) after aggregation" | Out-Null
@@ -1053,8 +1125,8 @@ function Invoke-TcpkAudit {
     if (-not $NoCollapse) {
         $beforeCorr = $all.Count
         $correlated = @($all | Invoke-TcpkRedundancyCorrelation)
-        $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
-        foreach ($f in $correlated) { $all.Add($f) }
+        $all = [System.Collections.Generic.List[object]]::new()
+        foreach ($f in $correlated) { $all.Add([TcpkFinding]$f) }
         if ($all.Count -ne $beforeCorr) {
             Write-Information -MessageData "  $beforeCorr -> $($all.Count) distinct findings after redundancy correlation" -InformationAction Continue
             Write-TcpkLog -Level INFO -Component 'redundancy' -Message "$beforeCorr -> $($all.Count) after correlation" | Out-Null
@@ -1068,8 +1140,8 @@ function Invoke-TcpkAudit {
     # stronger Basis survives; the weaker is suppressed and logged.
     $beforeConsist = $all.Count
     $consistent = @($all | Invoke-TcpkConsistencyCheck)
-    $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
-    foreach ($f in $consistent) { $all.Add($f) }
+    $all = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in $consistent) { $all.Add([TcpkFinding]$f) }
     if ($all.Count -ne $beforeConsist) {
         Write-Information -MessageData "  $beforeConsist -> $($all.Count) findings after consistency check" -InformationAction Continue
         Write-TcpkLog -Level INFO -Component 'consistency' -Message "$beforeConsist -> $($all.Count) after consistency check" | Out-Null
@@ -1081,8 +1153,8 @@ function Invoke-TcpkAudit {
     # is a known ambient OS surface. Counts are reported only when demotion occurs.
     $beforeAttrib = $all.Count
     $attributed = @($all | Invoke-TcpkAttributionFilter)
-    $all = New-Object 'System.Collections.Generic.List[TcpkFinding]'
-    foreach ($f in $attributed) { $all.Add($f) }
+    $all = [System.Collections.Generic.List[object]]::new()
+    foreach ($f in $attributed) { $all.Add([TcpkFinding]$f) }
     $demoted = @($all | Where-Object { "$($_.AdjustmentLog)" -match 'CAP8:.*->INFO' }).Count
     if ($demoted -gt 0) {
         Write-Information -MessageData "  C8 attribution: $demoted finding(s) demoted to INFO (unproven attribution; marked AMBIENT)" -InformationAction Continue
@@ -1253,7 +1325,7 @@ function Invoke-TcpkAudit {
                 if ($covNew.Count) {
                     $covOld = @($all | Where-Object { "$($_.RuleId)" -eq 'scan.incomplete-coverage' -and "$($_.File)" -eq '(scan coverage)' })
                     foreach ($o in $covOld) { [void]$all.Remove($o) }
-                    foreach ($n in $covNew) { $all.Add($n) }
+                    foreach ($n in $covNew) { $all.Add([TcpkFinding]$n) }
                     Write-TcpkLog -Level INFO -Component 'cve.coverage' -Message "coverage finding rebuilt after the CVE step ($($cveSkipsAfter - $cveSkipsBefore - $kevFails) OSV/NVD/engine gap(s), $kevFails KEV)" | Out-Null
                 }
             }
@@ -1263,7 +1335,7 @@ function Invoke-TcpkAudit {
         #     LATEST supported version + branch EOL, rather than an old CVE's fix-in version. ---
         try {
             $curFindings = @(Get-TcpkLibraryCurrency -Path $expanded)
-            foreach ($cf in $curFindings) { $all.Add($cf) }
+            foreach ($cf in $curFindings) { $all.Add([TcpkFinding]$cf) }
             if ($curFindings.Count) {
                 Write-Information -MessageData "  Library currency: $($curFindings.Count) native lib(s) not on the latest supported release" -InformationAction Continue
                 Write-TcpkLog -Level SUCCESS -Component 'nativelib.currency' -Message "$($curFindings.Count) currency finding(s)" | Out-Null
@@ -1292,7 +1364,7 @@ function Invoke-TcpkAudit {
     #     to their true, combined severity; appended so reports + summary see them) ---
     try {
         $chains = @($all.ToArray() | Get-TcpkExploitChains)
-        foreach ($c in $chains) { $all.Add($c) }
+        foreach ($c in $chains) { $all.Add([TcpkFinding]$c) }
         if ($chains.Count) {
             Write-Information -MessageData "  exploit chains: $($chains.Count) correlated (see CRITICAL/HIGH 'chain.*' findings)" -InformationAction Continue
             Write-TcpkLog -Level SUCCESS -Component 'chains' -Message "$($chains.Count) correlated chain(s)" | Out-Null
@@ -1446,6 +1518,11 @@ function Invoke-TcpkAudit {
     $xlsxPath = Join-Path $OutDir 'report.xlsx'
 
     $all | Export-TcpkReportJson -OutFile $jsonPath -Profile $targetProfile
+    # Every occurrence before aggregation, for consumers that join findings by path (the
+    # attack graph in the GUI and the agent). Read through Read-TcpkGraphFindingRows, which
+    # keeps findings.json authoritative for what was dropped or re-scored afterwards.
+    try { Save-TcpkJson -Value @($findingsFull) -Path (Join-Path $OutDir 'findings-full.json') -Depth 8 }
+    catch { Write-TcpkLog -Level ERROR -Component 'findings-full.json' -Message $_.Exception.Message | Out-Null }
 
     # Per-DLL hardening matrix (ASLR/DEP/CFG/HighEntropyVA/...) for the Excel sheet
     # AND as a JSON sidecar the GUI's "Hardening" tab reads.
@@ -1515,7 +1592,8 @@ function Invoke-TcpkAudit {
     # --- coverage manifest (which checks ran / were gated / skipped / failed) ---
     try {
         $attachedPid = $null
-        if ($script:TcpkAutoProcess -and $script:TcpkAutoProcess.ProcId) { $attachedPid = $script:TcpkAutoProcess.ProcId }
+        if ($liveById) { $attachedPid = $liveRoot.ProcessId }
+        elseif ($script:TcpkAutoProcess -and $script:TcpkAutoProcess.ProcId) { $attachedPid = $script:TcpkAutoProcess.ProcId }
         elseif ($ProcessName) { try { $attachedPid = (Get-Process -Name $ProcessName -ErrorAction SilentlyContinue | Select-Object -First 1).Id } catch { } }
         Save-TcpkCoverage -Dir $OutDir -Elevated $isElevated -ProcessAttached "$ProcessName" `
             -AttachedPid $attachedPid -OnlineCve $cveOnline -ScanProfile $ScanProfile `

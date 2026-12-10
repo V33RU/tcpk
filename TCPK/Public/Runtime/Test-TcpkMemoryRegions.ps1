@@ -33,6 +33,14 @@ function Test-TcpkMemoryRegions {
                           rather than filing: .NET 7 and later enable W^X by
                           default, so RWX in a modern .NET process is no longer
                           the expected shape and is worth a question.
+      JIT state unknown   the module list could not be read in full (denied, or a
+                          32-bit target whose 32-bit DLLs could not be listed), so
+                          RWX is a MEDIUM lead and private exec a LOW lead (both
+                          Inferred), jit=unknown, never HIGH. A 32-bit target read
+                          from a 64-bit host is listed with EnumProcessModulesEx
+                          (LIST_MODULES_ALL), because Process.Modules on Windows
+                          PowerShell 5.1 returns only its 64-bit stubs and misses
+                          clr.dll and jvm.dll.
 
     Read-only, and never writes to the target. The region WALK opens the process with
     PROCESS_QUERY_INFORMATION only, the minimum VirtualQueryEx requires. The entropy
@@ -111,12 +119,14 @@ function Test-TcpkMemoryRegions {
 
     foreach ($p in $procs) {
         $jitFound = New-Object 'System.Collections.Generic.List[string]'
-        try {
-            foreach ($m in $p.Modules) {
-                $mn = "$($m.ModuleName)".ToLowerInvariant()
-                if ($jitModuleNames -contains $mn -and -not $jitFound.Contains($mn)) { $jitFound.Add($mn) }
-            }
-        } catch { }
+        # Get-TcpkProcessModuleList, not $p.Modules: on 5.1 a 64-bit host sees only the
+        # 64-bit stubs of a WOW64 target, so clr.dll or jvm.dll in a 32-bit app was never
+        # seen and its JIT heap was rated HIGH as a native W^X defect.
+        $ml = Get-TcpkProcessModuleList -Process $p
+        foreach ($m in @($ml.Modules)) {
+            $mn = "$($m.Name)".ToLowerInvariant()
+            if ($jitModuleNames -contains $mn -and -not $jitFound.Contains($mn)) { $jitFound.Add($mn) }
+        }
 
         # Runtime-class fallback: if no JIT DLL matched, probe the main module path.
         # Electron apps have all-in-one exes with V8 statically linked, so the module
@@ -143,6 +153,8 @@ function Test-TcpkMemoryRegions {
         }
 
         $hasJit = ($jitFound.Count -gt 0)
+        # No JIT DLL in the list only means "no JIT" when the whole list was read.
+        $jitUnknown = ((-not $hasJit) -and (-not $ml.Complete))
 
         $h = [IntPtr]::Zero
         try { $h = [Tcpk.MemRegions]::Open($p.Id) } catch { }
@@ -237,7 +249,7 @@ function Test-TcpkMemoryRegions {
                 }
             }
 
-            $jitLabel = if ($hasJit) { ($jitFound -join '+') } else { 'none' }
+            $jitLabel = if ($hasJit) { ($jitFound -join '+') } elseif ($jitUnknown) { 'unknown' } else { 'none' }
 
             # High-entropy executable memory: reported separately because it is the one
             # observation here that a JIT runtime does NOT explain away.
@@ -278,6 +290,10 @@ function Test-TcpkMemoryRegions {
                 "every Chromium-derived and Electron application produces.  Reported " +
                 "as an INFO hardening note (W^X not enforced), not as a defect.  V8 does support " +
                 "--write-protect-code-memory and --jitless; Electron apps can pass these via app.commandLine."
+            } elseif ($jitUnknown) {
+                'Whether a JIT runtime is loaded is unknown. ' + $ml.Reason + ' A JIT (.NET, the JVM, ' +
+                'V8) holds writable-executable and private executable pages by design and a plain native ' +
+                'application has no reason to, so this is a lead until the module list can be read.'
             } else {
                 'No JIT runtime was detected. A plain native application has no legitimate reason ' +
                 'to hold a writable-executable page; this is a genuine W^X hardening defect.'
@@ -290,8 +306,11 @@ function Test-TcpkMemoryRegions {
                 # MEDIUM was previously used here for JIT processes but was wrong: it implies
                 # a real defect when the observation is normal behavior for that runtime class.
                 $sev = if ($hasJit) { 'INFO' } else { 'HIGH' }
+                $conf = 'Confirmed'
+                # The pages are measured, but "defect" rests on there being no JIT.
+                if ($jitUnknown) { $sev = 'MEDIUM'; $conf = 'Inferred' }
                 New-TcpkFinding -Module 'runtime' -RuleId 'memregion.rwx' `
-                    -Severity $sev -Confidence 'Confirmed' `
+                    -Severity $sev -Confidence $conf `
                     -Title "$($p.Name): $rwxCount writable-executable region(s), $([int]($rwxBytes / 1KB)) KB" `
                     -File "$($p.Name) (PID $($p.Id))" `
                     -Evidence ("rwx=$rwxCount ($([int]($rwxBytes / 1KB)) KB); jit=$jitLabel; " + ($rwxSample -join '; ') + $entropyNote) `
@@ -303,8 +322,10 @@ function Test-TcpkMemoryRegions {
 
             if ($privExecCount -gt 0) {
                 $sev = if ($hasJit) { 'INFO' } else { 'MEDIUM' }
+                $conf = 'Confirmed'
+                if ($jitUnknown) { $sev = 'LOW'; $conf = 'Inferred' }
                 New-TcpkFinding -Module 'runtime' -RuleId 'memregion.private-exec' `
-                    -Severity $sev -Confidence 'Confirmed' `
+                    -Severity $sev -Confidence $conf `
                     -Title "$($p.Name): $privExecCount executable region(s) not backed by an image, $([int]($privExecBytes / 1KB)) KB" `
                     -File "$($p.Name) (PID $($p.Id))" `
                     -Evidence ("private-exec=$privExecCount ($([int]($privExecBytes / 1KB)) KB); jit=$jitLabel; " + ($privSample -join '; ') + $entropyNote) `

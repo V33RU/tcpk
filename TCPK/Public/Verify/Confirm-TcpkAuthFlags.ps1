@@ -73,17 +73,25 @@ function Confirm-TcpkAuthFlags {
 
             $resolved = ''
             $verdict  = 'unresolved'
-            foreach ($n in $names) {
+            :names foreach ($n in $names) {
+                # Only the gate itself: a method named exactly like the flag, or its property
+                # getter. A substring hint took IsProxyEnabled for IsPro, and the operand match
+                # in Get-TcpkMethodIl took any method that merely calls the gate. The anchored
+                # hint matches names only, never operands.
+                $hint = '^(get_)?' + [regex]::Escape($n) + '$'
                 $il = $null
-                try { $il = Get-TcpkMethodIl -DllPath $dll -SymbolHint $n -MaxMethods 3 } catch { $il = $null }
-                if (-not $il) { continue }
-                $ilText = "$il"
-                if (-not $ilText) { continue }
-                $resolved = $n
-                $alwaysTrue = $false
-                try { $alwaysTrue = [bool](Test-TcpkIlReturnsTrueUnconditionally -Il $ilText) } catch { $alwaysTrue = $false }
-                if ($alwaysTrue) { $verdict = 'hardcoded-open'; break }
-                $verdict = 'local-decision'
+                try { $il = Get-TcpkMethodIl -DllPath $dll -SymbolHint $hint -MaxMethods 3 } catch { $il = $null }
+                foreach ($m in @($il)) {
+                    if (-not $m -or -not "$($m.Il)") { continue }
+                    # The prover returns an object; its Verdict is the answer. Casting the object
+                    # to [bool] was always true and made every gate 'hardcoded-open'.
+                    $v = $null
+                    try { $v = Test-TcpkIlReturnsTrueUnconditionally -Il "$($m.Il)" } catch { $v = $null }
+                    if (-not $v -or "$($v.Verdict)" -eq 'not-bool') { continue }
+                    $resolved = "$($m.Type)::$($m.Method)"
+                    if ("$($v.Verdict)" -eq 'unconditional-true') { $verdict = 'hardcoded-open'; break names }
+                    $verdict = 'local-decision'
+                }
             }
 
             if ($verdict -eq 'hardcoded-open') {
@@ -95,7 +103,7 @@ function Confirm-TcpkAuthFlags {
             elseif ($verdict -eq 'local-decision') {
                 $f.Confidence = 'Confirmed (IL)'
                 $f.Evidence   = "$($f.Evidence) | resolved gate: $resolved (bool decided in-process)"
-                $f.Description = "$($f.Description) [TCPK IL: '$resolved' resolves to a bool-returning method that decides in-process, with no call leaving the machine. That is the client-side-trust case: the answer is computed on hardware the attacker controls, so patching the return, flipping the value in memory, or hooking the method all produce an authorised result. Pass the resolved method to New-TcpkIlPatch to demonstrate it.]"
+                $f.Description = "$($f.Description) [TCPK IL: '$resolved' is a bool-returning method that decides in-process. That is the client-side-trust case: the answer is computed on hardware the attacker controls, so patching the return, flipping the value in memory, or hooking the method all produce an authorised result. Pass the resolved method to New-TcpkIlPatch to demonstrate it.]"
             }
             else {
                 $f.Description = "$($f.Description) [TCPK IL: no bool-returning method matched the flagged identifier. The name may belong to a field, a log string, or a property whose decision is made elsewhere. Confidence left unchanged: not locating a method is not evidence the gate is absent.]"

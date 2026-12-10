@@ -29,7 +29,11 @@ function Expand-TcpkPyInstaller {
         at (archive base + entryPos); cmprsFlag 1 means the data is a zlib stream.
 
     Type codes recorded: 's' PYSOURCE entry script, 'm'/'M' PYMODULE, 'z'/'Z' PYZ
-    archive, 'b' shipped binary, everything else is written as-is.
+    archive, 'b' shipped binary, everything else is written as-is. An 'o' entry is a
+    run-time option held in its name ('pyi-runtime-tmpdir <path>'); it has no data, is
+    listed under options[...] on the inventory finding and is not counted as failed.
+    The cookie and the table of contents are read by Read-TcpkPyInstallerArchive
+    (_PyInstallerArchive.ps1), which Test-TcpkPyInstallerExtract uses too.
 
     HONESTY NOTE. This recovers .pyc bytecode, it does NOT decompile it. PyInstaller
     stores 's'/'m'/'M' entries as marshalled code objects that in many builds do not
@@ -86,13 +90,6 @@ function Expand-TcpkPyInstaller {
     )
 
     # --- local helpers -----------------------------------------------------------
-    # Big-endian (network order) uint32 read, returned as int64 so the high bit does
-    # not come back negative.
-    function _Be32([byte[]]$Buf, [int]$Off) {
-        if ($Off -lt 0 -or ($Off + 4) -gt $Buf.Length) { return [int64](-1) }
-        return ([int64]$Buf[$Off] * 16777216L) + ([int64]$Buf[$Off + 1] * 65536L) +
-               ([int64]$Buf[$Off + 2] * 256L) + [int64]$Buf[$Off + 3]
-    }
 
     # Sanitize an archive-supplied name into a relative path under the extraction root.
     # Both separators are folded to the platform separator FIRST so a Windows-style
@@ -151,7 +148,8 @@ function Expand-TcpkPyInstaller {
     $exes = @()
     $libs = @()
     if ($isDir) {
-        foreach ($f in (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -ErrorAction SilentlyContinue)) {
+        # Loop-safe walk: a junction loop in the target cannot hang the sweep.
+        foreach ($f in @(Get-TcpkChildItemSafe -Path $item.FullName -File)) {
             $ext = $f.Extension.ToLowerInvariant()
             if ($ext -eq '.exe') { $exes += $f }
             elseif ($libNames -contains $f.Name.ToLowerInvariant()) { $libs += $f }
@@ -164,47 +162,23 @@ function Expand-TcpkPyInstaller {
         $OutDir = Join-Path (Get-TcpkWorkDir -Kind 'extract') ('pyinst-' + [guid]::NewGuid().ToString('N'))
     }
 
-    $magic = [byte[]]@(0x4D, 0x45, 0x49, 0x0C, 0x0B, 0x0A, 0x0B, 0x0E)   # 'MEI' + 0C 0B 0A 0B 0E
     $rules = Get-TcpkSecretRegexRules
     $textExt = @('.py', '.pyw', '.json', '.cfg', '.ini', '.env', '.txt', '.yaml', '.yml', '.toml', '.xml')
     $anyArchive = $false
 
     foreach ($exe in $exes) {
 
-        # ---- locate the cookie in the file tail ----------------------------------
-        $fs = $null; $br = $null
-        $cookiePos = -1
-        try {
-            $fs = [System.IO.File]::OpenRead($exe.FullName)
-            $br = New-Object System.IO.BinaryReader($fs)
-            $fileLen = $fs.Length
-            # Too small to hold a cookie at all -> fall through to the not-a-PyInstaller
-            # path below rather than skipping quietly.
-            if ($fileLen -ge ($magic.Length + 16)) {
-                $tail = [int][Math]::Min([int64]$TailSearchBytes, $fileLen)
-                $tailStart = $fileLen - $tail
-                $fs.Position = $tailStart
-                $tailBuf = $br.ReadBytes($tail)
-
-                for ($i = $tailBuf.Length - $magic.Length; $i -ge 0; $i--) {
-                    $ok = $true
-                    for ($j = 0; $j -lt $magic.Length; $j++) {
-                        if ($tailBuf[$i + $j] -ne $magic[$j]) { $ok = $false; break }
-                    }
-                    if ($ok) { $cookiePos = $tailStart + $i; break }
-                }
-            }
-        } catch {
-            if ($br) { $br.Dispose() }; if ($fs) { $fs.Dispose() }
+        # ---- cookie and table of contents (shared reader, reads only) ------------
+        $arc = Read-TcpkPyInstallerArchive -Path $exe.FullName -TailSearchBytes $TailSearchBytes
+        if ($arc.ReadFailed) {
             New-TcpkFinding -Module 'static' -RuleId 'pyfrozen.read-failed' -Severity 'INFO' -Confidence 'Skipped' `
                 -Title "PyInstaller carve skipped: could not read $($exe.Name)" -File $exe.FullName `
-                -Evidence $_.Exception.Message `
+                -Evidence $arc.Error `
                 -Description 'The file could not be opened, so no conclusion about a PyInstaller archive was reached.'
             continue
         }
 
-        if ($cookiePos -lt 0) {
-            $br.Dispose(); $fs.Dispose()
+        if (-not $arc.Found) {
             # Only report per-file when the caller named this exact file. In a directory
             # sweep almost every .exe is not a PyInstaller build and one record per file
             # would drown the report; the directory-level summary below covers that case.
@@ -218,56 +192,31 @@ function Expand-TcpkPyInstaller {
             continue
         }
 
-        # ---- parse the cookie ----------------------------------------------------
-        $tocPos = -1L; $tocLen = 0L; $archiveBase = -1L; $pyver = -1L; $pylib = ''
-        try {
-            $fileLen = $fs.Length
-            $cookieSize = 24
-            if (($cookiePos + 88) -le $fileLen) {
-                $fs.Position = $cookiePos + 24
-                $probe = $br.ReadBytes(64)
-                $probeTxt = [System.Text.Encoding]::ASCII.GetString($probe)
-                if ($probeTxt.ToLowerInvariant().Contains('python')) { $cookieSize = 88 }
-            }
-            $fs.Position = $cookiePos
-            $cookie = $br.ReadBytes($cookieSize)
-            if ($cookie.Length -lt 24) { throw "cookie truncated ($($cookie.Length) bytes)" }
-
-            $lengthofPackage = _Be32 $cookie 8
-            $toc             = _Be32 $cookie 12
-            $tocLen          = _Be32 $cookie 16
-            $pyver           = _Be32 $cookie 20
-            if ($cookieSize -eq 88) {
-                $pylib = [System.Text.Encoding]::ASCII.GetString($cookie, 24, 64)
-                $z = $pylib.IndexOf([char]0); if ($z -ge 0) { $pylib = $pylib.Substring(0, $z) }
-            }
-
-            # lengthofPackage includes the cookie, so the base is measured from the end
-            # of the cookie. Anything appended after the cookie is therefore tolerated.
-            $archiveBase = $cookiePos + $cookieSize - $lengthofPackage
-            $tocPos = $archiveBase + $toc
-
-            if ($lengthofPackage -le 0 -or $archiveBase -lt 0 -or $archiveBase -ge $fileLen) {
-                throw "implausible lengthofPackage=$lengthofPackage (archive base resolved to $archiveBase, file is $fileLen bytes)"
-            }
-            if ($tocLen -le 0 -or $tocPos -lt 0 -or ($tocPos + $tocLen) -gt $fileLen) {
-                throw "implausible table of contents: pos=$tocPos len=$tocLen (file is $fileLen bytes)"
-            }
-        } catch {
-            $br.Dispose(); $fs.Dispose()
+        if (-not $arc.Ok) {
             New-TcpkFinding -Module 'static' -RuleId 'pyfrozen.parse-failed' -Severity 'INFO' -Confidence 'Skipped' `
                 -Title "PyInstaller cookie found but the archive did not parse: $($exe.Name)" -File $exe.FullName `
-                -Evidence $_.Exception.Message `
+                -Evidence $arc.Error `
                 -Description 'The CArchive cookie magic was present at the end of the file but the header fields did not describe a usable archive, so nothing was extracted. The build may use a PyInstaller variant or a modified bootloader. Treat this file as UNANALYZED, not clean.' `
                 -Fix 'Extract with pyinstxtractor and re-run the static checks against the extracted folder.'
             continue
         }
 
         $anyArchive = $true
+        $archiveBase = [int64]$arc.ArchiveBase
+        $pylib = "$($arc.PyLib)"
 
-        # ---- read and walk the table of contents --------------------------------
-        $fs.Position = $tocPos
-        $tocBuf = $br.ReadBytes([int][Math]::Min($tocLen, [int64]([int]::MaxValue)))
+        $fs = $null; $br = $null
+        try {
+            $fs = [System.IO.File]::OpenRead($exe.FullName)
+            $br = New-Object System.IO.BinaryReader($fs)
+        } catch {
+            if ($fs) { $fs.Dispose() }
+            New-TcpkFinding -Module 'static' -RuleId 'pyfrozen.read-failed' -Severity 'INFO' -Confidence 'Skipped' `
+                -Title "PyInstaller carve skipped: could not read $($exe.Name)" -File $exe.FullName `
+                -Evidence $_.Exception.Message `
+                -Description 'The table of contents was read, but the file could not be opened again for its entries, so nothing was extracted.'
+            continue
+        }
 
         $outRoot = Join-Path $OutDir $exe.BaseName
         if (-not (Test-Path -LiteralPath $outRoot)) { New-Item -ItemType Directory -Path $outRoot -Force | Out-Null }
@@ -276,25 +225,21 @@ function Expand-TcpkPyInstaller {
 
         $written    = New-Object 'System.Collections.Generic.List[object]'
         $blocked    = New-Object 'System.Collections.Generic.List[string]'
+        $options    = New-Object 'System.Collections.Generic.List[string]'
         $typeCount  = @{}
         $failed     = 0
         $totalBytes = 0L
         $capHit     = ''
-        $p = 0
         $idx = 0
+        if ($arc.Truncated) { $capHit = 'table of contents read up to its entry cap' }
 
-        while (($p + 18) -le $tocBuf.Length) {
-            $entryLen = _Be32 $tocBuf $p
-            if ($entryLen -lt 18 -or ($p + $entryLen) -gt $tocBuf.Length) { break }
-            $entryPos   = _Be32 $tocBuf ($p + 4)
-            $cmprsdSize = _Be32 $tocBuf ($p + 8)
-            $uncmprsd   = _Be32 $tocBuf ($p + 12)
-            $cmprsFlag  = $tocBuf[$p + 16]
-            $typeCode   = [char]$tocBuf[$p + 17]
-            $nameLen    = [int]($entryLen - 18)
-            $name = ''
-            if ($nameLen -gt 0) { $name = [System.Text.Encoding]::UTF8.GetString($tocBuf, $p + 18, $nameLen) }
-            $p += [int]$entryLen
+        foreach ($e in @($arc.Entries)) {
+            $entryPos   = [int64]$e.Pos
+            $cmprsdSize = [int64]$e.CSize
+            $uncmprsd   = [int64]$e.USize
+            $cmprsFlag  = [int]$e.Flag
+            $typeCode   = "$($e.Type)"
+            $name       = "$($e.Name)"
             $idx++
 
             if ($idx -gt $MaxEntries) { $capHit = "entry cap $MaxEntries reached"; break }
@@ -302,6 +247,10 @@ function Expand-TcpkPyInstaller {
 
             $key = "$typeCode"
             if ($typeCount.ContainsKey($key)) { $typeCount[$key] = $typeCount[$key] + 1 } else { $typeCount[$key] = 1 }
+
+            # A run-time option is its name ('pyi-runtime-tmpdir <path>') and carries no data by
+            # design, so it is recorded, not counted as an entry that failed.
+            if ($typeCode -ceq 'o') { $options.Add($name); continue }
 
             if ($cmprsdSize -le 0 -or $entryPos -lt 0 -or ($archiveBase + $entryPos + $cmprsdSize) -gt $fs.Length) {
                 $failed++
@@ -312,7 +261,7 @@ function Expand-TcpkPyInstaller {
             # PyInstaller stores 's'/'m'/'M' payloads as marshalled code objects with no
             # extension. Give them .pyc so they are obvious on disk and so a decompiler
             # will accept the filename.
-            if (('s', 'm', 'M') -contains "$typeCode") {
+            if (('s', 'm', 'M') -ccontains "$typeCode") {
                 if (-not $rel.ToLowerInvariant().EndsWith('.pyc')) { $rel = $rel + '.pyc' }
             }
 
@@ -333,7 +282,7 @@ function Expand-TcpkPyInstaller {
                     $data = _Inflate $raw
                     if ($null -eq $data) { $failed++; continue }
                 }
-                $ddir = Split-Path -Parent $destFull
+                $ddir = [System.IO.Path]::GetDirectoryName($destFull)
                 if ($ddir -and -not (Test-Path -LiteralPath $ddir)) { New-Item -ItemType Directory -Path $ddir -Force | Out-Null }
                 [System.IO.File]::WriteAllBytes($destFull, $data)
                 $totalBytes += $data.Length
@@ -351,19 +300,13 @@ function Expand-TcpkPyInstaller {
 
         $br.Dispose(); $fs.Dispose()
 
-        # ---- python version from the cookie -------------------------------------
-        $pyText = 'unknown'
-        if ($pyver -ge 100 -and $pyver -lt 1000) {
-            $pyText = "{0}.{1}" -f [int][Math]::Floor($pyver / 100), [int]($pyver % 100)
-        } elseif ($pyver -ge 20 -and $pyver -lt 100) {
-            $pyText = "{0}.{1}" -f [int][Math]::Floor($pyver / 10), [int]($pyver % 10)
-        }
+        $pyText = "$($arc.PyText)"
 
         $typeSummary = (($typeCount.Keys | Sort-Object | ForEach-Object { "$_=$($typeCount[$_])" }) -join ' ')
 
         New-TcpkFinding -Module 'static' -RuleId 'pyfrozen.expanded' -Severity 'INFO' -Confidence 'Confirmed' `
             -Title "Extracted $($written.Count) entries from PyInstaller archive: $($exe.Name)" -File $outRoot `
-            -Evidence ("entries=$($written.Count) blocked=$($blocked.Count) failed=$failed python=$pyText pylib='$pylib' types[$typeSummary] -> $outRoot") `
+            -Evidence ("entries=$($written.Count) blocked=$($blocked.Count) failed=$failed python=$pyText pylib='$pylib' types[$typeSummary] options[$(($options | Select-Object -First 8) -join ' | ')] -> $outRoot") `
             -AttributionBasis 'established-footprint' `
             -Description 'A PyInstaller CArchive was carved out of the executable and its entries are now on disk, so the static scanners have something to read. Point other Test-Tcpk* cmdlets at this folder for coverage of the application code surface.' `
             -Fix 'Freezing is packaging, not a security control. Assume every bundled module, string and config value in this archive is recoverable by anyone holding the executable.' `
@@ -508,7 +451,7 @@ function Expand-TcpkPyInstaller {
                     continue
                 }
                 try {
-                    $ddir = Split-Path -Parent $destFull
+                    $ddir = [System.IO.Path]::GetDirectoryName($destFull)
                     if ($ddir -and -not (Test-Path -LiteralPath $ddir)) { New-Item -ItemType Directory -Path $ddir -Force | Out-Null }
                     [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destFull, $true)
                     $libCount++

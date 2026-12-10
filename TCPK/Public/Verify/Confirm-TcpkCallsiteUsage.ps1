@@ -17,6 +17,8 @@ function Confirm-TcpkCallsiteUsage {
         external-input source -- file/registry/network/IPC/HTTP request -- or a caller
         parameter flows into the argument) -> 'Confirmed (IL)': external input reaches
         the sink. This is a bounded source->sink taint signal, not a full data-flow.
+        Severity is then raised to at least HIGH, except for reflection.dynamic-load: that
+        rule lists load calls at INFO, and the dllload.* rules grade where they read from.
       * Injection-class sink reachable + non-constant but with NO proven external
         source -> left as-is with a "review the data flow" note (not over-claimed).
       * deser.* (unsafe formatter): Deserialize()/ReadObject() actually invoked ->
@@ -161,6 +163,9 @@ function Confirm-TcpkCallsiteUsage {
                 }
             }
 
+            # The reflection.dynamic-load list read from the IL (source=il) also holds P/Invoke and
+            # Costura loads, which have no sink here: no call found here does not make it false.
+            if ($total -eq 0 -and $isRefl -and "$($f.Evidence)" -like 'source=il*') { $f; continue }
             if ($total -eq 0) {
                 $f.Confidence = 'Likely-FP (IL)'
                 $f.Severity   = 'INFO'
@@ -190,8 +195,11 @@ function Confirm-TcpkCallsiteUsage {
                 # where the pass upgraded Confidence to 'Confirmed (IL)' but left Severity untouched.
                 # CRITICAL is deliberately NOT claimed here -- it stays reserved for a measured
                 # impact fact (Resolve-TcpkImpact's policy), which an IL taint signal is not.
+                # reflection.dynamic-load is an INFO list of load calls. Where a load reads from and
+                # who can write there is measured by the dllload.* rules (Test-TcpkReflectionLoading),
+                # so input reaching the call raises nothing here.
                 $promoNote = ''
-                if (-not $pkg -and $rank["$($f.Severity)"] -lt $rank['HIGH']) {
+                if (-not $pkg -and -not $isRefl -and $rank["$($f.Severity)"] -lt $rank['HIGH']) {
                     $promoNote = " Severity raised $($f.Severity)->HIGH on this proof."
                     $f.Severity = 'HIGH'
                 }

@@ -87,12 +87,12 @@ namespace Tcpk {
         static byte FindSectionTypeIndex(IntPtr[] handles, ushort[] pids, byte[] types) {
             // Heuristic: the Section type index is consistent per boot. Find it by
             // querying one handle's type name. If we can't, return 0 (skip all).
-            var tried = new HashSet<byte>();
+            var tried = new Dictionary<byte, bool>(); // not HashSet: System.Core is not referenced by Add-Type in Windows PowerShell 5.1
             IntPtr me = GetCurrentProcess();
             for (int i = 0; i < handles.Length && tried.Count < 30; i++) {
                 byte ti = types[i];
-                if (tried.Contains(ti)) continue;
-                tried.Add(ti);
+                if (tried.ContainsKey(ti)) continue;
+                tried[ti] = true;
                 IntPtr proc = OpenProcess(0x0040, false, pids[i]); // PROCESS_DUP_HANDLE
                 if (proc == IntPtr.Zero) continue;
                 IntPtr dup;
@@ -150,7 +150,7 @@ namespace Tcpk {
             IntPtr proc = OpenProcess(0x0040, false, pid);
             if (proc == IntPtr.Zero) { Marshal.FreeHGlobal(buf); return names.ToArray(); }
 
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < allHandles.Count; i++) {
                 if (allPids[i] != (ushort)pid) continue;
                 if (allTypes[i] != sectionType) continue;
@@ -159,8 +159,8 @@ namespace Tcpk {
                 if (st != 0) continue;
                 string name = QueryObjectName(dup);
                 CloseHandle(dup);
-                if (name != null && name.Length > 0 && !seen.Contains(name)) {
-                    seen.Add(name);
+                if (name != null && name.Length > 0 && !seen.ContainsKey(name)) {
+                    seen[name] = true;
                     names.Add(name);
                 }
             }

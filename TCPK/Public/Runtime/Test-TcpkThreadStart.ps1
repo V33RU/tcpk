@@ -22,7 +22,10 @@ function Test-TcpkThreadStart {
       2. The start address is read with NtQueryInformationThread, information class
          9 (ThreadQuerySetWin32StartAddress).
       3. The module ranges come from the target's own module list
-         (BaseAddress .. BaseAddress + ModuleMemorySize).
+         (BaseAddress .. BaseAddress + ModuleMemorySize). A 32-bit (WOW64) target read
+         from a 64-bit host is listed with EnumProcessModulesEx(LIST_MODULES_ALL):
+         Process.Modules on Windows PowerShell 5.1 returns only its 64-bit stubs (the
+         exe, ntdll.dll, wow64*.dll), against which every normal thread looks unbacked.
       4. A start address inside any range is normal and is not reported. One outside
          every range is reported as unbacked.
 
@@ -72,13 +75,15 @@ function Test-TcpkThreadStart {
         the thread query would make its threads look unbacked, so every candidate is
         re-tested against a freshly refreshed module list before it is reported.
         That narrows the race, it does not remove it. If the refreshed list comes
-        back unusable (fewer than two ranges, e.g. the process is exiting) the
-        re-test is skipped and the original snapshot stands; the evidence then
-        carries retested=no, so a finding that never got the second opinion is
-        distinguishable from one that survived it.
-      * Requires the PowerShell host and the target to be the same bitness. A 32-bit
-        host cannot enumerate a 64-bit target's modules, so that combination is
-        reported Skipped rather than guessed at.
+        back unusable (fewer than two ranges, e.g. the process is exiting, or only
+        the 64-bit view of a WOW64 target) the re-test is skipped and the original
+        snapshot stands; the evidence then carries retested=no, so a finding that
+        never got the second opinion is distinguishable from one that survived it.
+      * A 32-bit host cannot enumerate a 64-bit target's modules, so that combination
+        is reported Skipped rather than guessed at. So is a WOW64 target whose 32-bit
+        module list could not be read, and any list that holds wow64.dll but no
+        kernel32.dll (the 64-bit stub view): a partial list makes backed threads look
+        unbacked.
       * Every count is scoped to the threads actually inspected, never to the
         process. -MaxThreads caps the sweep, so the evidence says
         unbacked-in-checked and regions-in-checked, alongside "checked=N of M" with
@@ -246,35 +251,11 @@ namespace Tcpk {
         'libcef.dll', 'chrome_elf.dll'                            # Chromium / Electron / CEF
     )
 
-    # Module address ranges for one process. Returns an empty array when the module
-    # list cannot be read at all (denied, exiting, cross-bitness).
-    $getRanges = {
-        param($proc)
-        $acc = New-Object 'System.Collections.Generic.List[object]'
-        try {
-            foreach ($m in $proc.Modules) {
-                # 0 is the "unusable" sentinel. Set it in the catch and test it after,
-                # rather than using continue from inside the catch: loop flow control
-                # out of a catch block that is itself nested in an outer try is not
-                # worth relying on.
-                $b = 0
-                try { $b = $m.BaseAddress.ToInt64() } catch { $b = 0 }
-                # On a 32-bit host ToInt64 sign-extends an address above 2 GB.
-                if ([IntPtr]::Size -eq 4 -and $b -lt 0) { $b = $b + 4294967296 }
-                $sz = 0
-                try { $sz = [int64]$m.ModuleMemorySize } catch { $sz = 0 }
-                if ($b -le 0 -or $sz -le 0) { continue }
-                $acc.Add([pscustomobject]@{ Start = $b; End = ($b + $sz); Name = "$($m.ModuleName)" })
-            }
-        } catch { }
-        return $acc.ToArray()
-    }
-
     foreach ($p in $procs) {
         $pname = "$($p.Name)"
         $ppid = 0
-        # Same reason as in $getRanges: set the 0 sentinel in the catch and test it
-        # after, instead of using continue from inside a catch block.
+        # Set the 0 sentinel in the catch and test it after, so no loop flow control
+        # runs from inside a catch block.
         try { $ppid = [int]$p.Id } catch { $ppid = 0 }
         if (-not $ppid) { continue }
         $label = "$pname (PID $ppid)"
@@ -293,27 +274,32 @@ namespace Tcpk {
             }
         }
 
-        $jitFound = New-Object 'System.Collections.Generic.List[string]'
-        try {
-            foreach ($m in $p.Modules) {
-                $mn = "$($m.ModuleName)".ToLowerInvariant()
-                if ($jitModules -contains $mn -and -not $jitFound.Contains($mn)) { $jitFound.Add($mn) }
-            }
-        } catch { }
-        $hasJit = ($jitFound.Count -gt 0)
-        $jitLabel = 'none'
-        if ($hasJit) { $jitLabel = ($jitFound -join '+') }
-
-        $ranges = @(& $getRanges $p)
+        # Get-TcpkProcessModuleList, not $p.Modules: on 5.1 a 64-bit host sees only the
+        # 64-bit stubs of a WOW64 target, and every thread in a 32-bit DLL would look
+        # unbacked. It reads such a target with EnumProcessModulesEx(LIST_MODULES_ALL).
+        $ml = Get-TcpkProcessModuleList -Process $p
+        $ranges = @($ml.Modules)
         # Every live process has at least its own image plus ntdll.dll mapped. Fewer
         # than two ranges means the module list was not readable, and comparing thread
         # start addresses against a partial list would flag backed threads as unbacked.
-        if ($ranges.Count -lt 2) {
+        # The same goes for a list the helper marked incomplete (WOW64 stub view).
+        if ($ranges.Count -lt 2 -or -not $ml.Complete) {
+            $why = 'Module enumeration returned fewer than two ranges (access denied, process exiting, or protected).'
+            if (-not $ml.Complete -and $ml.Reason) { $why = $ml.Reason }
             New-TcpkSkippedFinding -RuleId 'thread-start.unavailable' `
                 -Title "Cannot read the module list of $label" `
-                -Reason 'Module enumeration returned fewer than two ranges (access denied, process exiting, or protected). Without module ranges an unbacked start address cannot be distinguished from a backed one.'
+                -Reason ($why + ' Without the full module list an unbacked start address cannot be distinguished from a backed one.')
             continue
         }
+
+        $jitFound = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($m in $ranges) {
+            $mn = "$($m.Name)".ToLowerInvariant()
+            if ($jitModules -contains $mn -and -not $jitFound.Contains($mn)) { $jitFound.Add($mn) }
+        }
+        $hasJit = ($jitFound.Count -gt 0)
+        $jitLabel = 'none'
+        if ($hasJit) { $jitLabel = ($jitFound -join '+') }
 
         $threads = @()
         try { $threads = @($p.Threads) } catch { }
@@ -377,8 +363,9 @@ namespace Tcpk {
         $retested = $false
         if ($cands.Count -gt 0) {
             try { $p.Refresh() } catch { }
-            $ranges2 = @(& $getRanges $p)
-            if ($ranges2.Count -ge 2) {
+            $ml2 = Get-TcpkProcessModuleList -Process $p
+            $ranges2 = @($ml2.Modules)
+            if ($ml2.Complete -and $ranges2.Count -ge 2) {
                 $retested = $true
                 $still = New-Object 'System.Collections.Generic.List[object]'
                 foreach ($c in $cands) {

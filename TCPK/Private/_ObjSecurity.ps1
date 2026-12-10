@@ -22,7 +22,7 @@ namespace Tcpk {
   [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
   [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr h, uint a, out IntPtr tok);
   [DllImport("advapi32.dll")] static extern uint GetSecurityInfo(IntPtr handle, int objectType, int securityInfo,
-     IntPtr o, IntPtr g, IntPtr dacl, IntPtr sacl, out IntPtr sd);
+     IntPtr o, IntPtr g, out IntPtr dacl, IntPtr sacl, out IntPtr sd);
   [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd, uint rev, int si, out IntPtr str, out int len);
   [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr tok, int cls, out uint val, int len, out int ret);
@@ -32,10 +32,12 @@ namespace Tcpk {
   const uint READ_CONTROL = 0x00020000;
 
   static string SddlFrom(IntPtr handle) {
-     IntPtr sd;
+     IntPtr sd; IntPtr dacl;
      uint r = GetSecurityInfo(handle, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION,
-                              IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+                              IntPtr.Zero, IntPtr.Zero, out dacl, IntPtr.Zero, out sd);
      if (r != 0 || sd == IntPtr.Zero) return null;
+     // A NULL DACL. The conversion below is documented to fail for it.
+     if (dacl == IntPtr.Zero) { LocalFree(sd); return "D:NO_ACCESS_CONTROL"; }
      IntPtr str; int len;
      bool ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, DACL_SECURITY_INFORMATION, out str, out len);
      string s = ok ? Marshal.PtrToStringUni(str) : null;
@@ -99,14 +101,10 @@ if (-not ('Tcpk.ObjSec' -as [type])) {
 #
 # S-1-15-2-1 (ALL APPLICATION PACKAGES) and S-1-15-2-2 (ALL RESTRICTED APPLICATION
 # PACKAGES) are here because TCPK audits MSIX targets, and for a packaged application the
-# principal on the other side of the boundary IS the AppContainer. Without them a directory
-# any sandboxed package can write reads as clean, which is the wrong answer for the exact
-# class of target the tool was built for.
-#
-# Why this does not flood: every rights map that consumes this list is WRITE-only
-# (WriteData, AppendData, Delete, WriteDAC, WriteOwner, GenericWrite, GenericAll). Windows
-# grants ALL APPLICATION PACKAGES *read* on a great many paths and those never match. A
-# WRITE grant to any AppContainer is genuinely notable.
+# principal on the other side of the boundary IS the AppContainer. They count for kernel
+# objects (process, thread, token, handle), whose DACL normally grants the user the sandboxed
+# code runs as. For "what can a standard user write" on a file or key they do not count: see
+# Resolve-TcpkLowPrivAccess (_AceMasks.ps1).
 #
 # Per-package SIDs (S-1-15-2-<hash>-<hash>-...) are deliberately NOT matched. They identify
 # one specific package, so a grant to one is normal for that package's own data and says
@@ -129,15 +127,55 @@ $script:TcpkLowPrivSids = @(
     'S-1-15-2-2'        # ALL RESTRICTED APPLICATION PACKAGES
 )
 
-# Parse an SDDL string and return every allow-ACE that grants a low-privilege well-known
-# group any right in $RightsMap. Returns records @{ Account; Sid; Granted[] }.
+# Domain Users (S-1-5-21-<domain>-513; on a workgroup machine the local 'None' group with the
+# same RID) holds every ordinary account, so a write grant to it is a standard-user grant.
+# It cannot sit in the list above because the domain part differs per host. The old
+# English-name checks caught it through '\bUsers\b'; the SID checks must too.
+function Test-TcpkLowPrivSid {
+    param([AllowEmptyString()][AllowNull()][string]$Sid)
+    if (-not $Sid) { return $false }
+    if ($script:TcpkLowPrivSids -contains $Sid) { return $true }
+    return [regex]::IsMatch($Sid, '^S-1-5-21-\d+-\d+-\d+-513$')
+}
+
+# Groups every standard interactive user is in. A deny ACE for any of them applies to that
+# user whichever group the matching allow ACE names. Domain Users (-513) is NOT one of them:
+# a local account is never in a domain's Domain Users, and a user from another domain is not
+# in this one's, yet both hold BUILTIN\Users. A deny to -513 removes only a grant to -513.
+$script:TcpkStandardUserSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4')
+function Test-TcpkStandardUserSid {
+    param([AllowEmptyString()][AllowNull()][string]$Sid)
+    if (-not $Sid) { return $false }
+    return ($script:TcpkStandardUserSids -contains $Sid)
+}
+
+# Generic bits of a file or directory access mask mapped to the specific rights they stand
+# for (FILE_ALL_ACCESS, FILE_GENERIC_WRITE), generic bits dropped. Windows maps them when an
+# ACE is inherited, so an object-inherit ACE (where they usually sit) and the ACE a file gets
+# from it differ: compare allows and denies only after mapping both.
+function ConvertTo-TcpkFileSpecificMask {
+    param([int]$Mask)
+    $m = $Mask
+    if (($m -band 0x10000000) -ne 0) { $m = $m -bor 0x001F01FF }   # GENERIC_ALL
+    if (($m -band 0x40000000) -ne 0) { $m = $m -bor 0x00120116 }   # GENERIC_WRITE
+    return ($m -band 0x0FFFFFFF)
+}
+
+# Every allow entry in the SDDL of a kernel object (thread, token, object behind a handle) that
+# grants a low-privilege well-known group any right in $RightsMap. Returns records
+# @{ Account; Sid; Granted[]; Mask }, one per entry. An InheritOnly entry does not apply to the
+# object and is not listed.
+# This LISTS entries: denies are not subtracted and application package groups count. To ask what a
+# standard user may do to a file, directory or key, use Get-TcpkItemWriteGrants, Get-TcpkPlantGrants
+# or Get-TcpkKeyWriteGrants.
+#   -Sddl  from a read that asked for the DACL. A NULL DACL (Test-TcpkNullDaclSddl) is then one
+#          record: Everyone, every right of the map, Mask -1 (all bits).
+# A conditional entry is not listed, because whether its condition holds is not measured. Text
+# that does not parse lists nothing, which the caller cannot tell from a clean DACL.
 function Get-TcpkSddlLowPrivGrants {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Sddl,
           [Parameter(Mandatory)][System.Collections.IDictionary]$RightsMap)
-
-    $out = New-Object 'System.Collections.Generic.List[object]'
-    if ([string]::IsNullOrWhiteSpace($Sddl)) { return $out.ToArray() }
 
     $danger = 0
     foreach ($v in $RightsMap.Values) { $danger = $danger -bor [int]$v }
@@ -147,43 +185,26 @@ function Get-TcpkSddlLowPrivGrants {
     # otherwise any RightsMap containing ALL_ACCESS flags read-only ACEs as dangerous.
     $danger = $danger -band (-bnot 0x00120000)
 
-    $rsd = $null
-    try { $rsd = New-Object System.Security.AccessControl.RawSecurityDescriptor($Sddl) } catch { return $out.ToArray() }
-    if (-not $rsd.DiscretionaryAcl) { return $out.ToArray() }
-
-    foreach ($ace in $rsd.DiscretionaryAcl) {
-        if ("$($ace.AceType)" -notmatch 'AccessAllowed') { continue }
-        $sid = $ace.SecurityIdentifier
-        $sidVal = "$($sid.Value)"
-        if ($script:TcpkLowPrivSids -notcontains $sidVal) { continue }
-
-        $mask = [int]$ace.AccessMask
+    $text = $Sddl
+    if (Test-TcpkNullDaclSddl $Sddl) { $text = 'D:NO_ACCESS_CONTROL' }
+    $list = Get-TcpkKeyAceList -Sddl $text
+    $out = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($a in @($list.Aces)) {
+        if (-not $a -or $a.InheritOnly -or "$($a.Type)" -ne 'allow' -or -not (Test-TcpkLowPrivSid $a.Sid)) { continue }
+        $mask = [int]$a.Mask
+        if ($list.NullDacl) { $mask = -1 }
         if (($mask -band $danger) -eq 0) { continue }
-
-        $granted = @()
-        foreach ($rn in $RightsMap.Keys) { if ($mask -band [int]$RightsMap[$rn]) { $granted += $rn } }
-        $acct = try { $sid.Translate([System.Security.Principal.NTAccount]).Value } catch { $sidVal }
-
-        $out.Add([pscustomobject]@{ Account = $acct; Sid = $sidVal; Granted = $granted })
+        $out.Add([pscustomobject]@{
+            Account = (Get-TcpkSidDisplayName $a.Sid); Sid = $a.Sid
+            Granted = @(Get-TcpkMaskNames -Mask $mask -Bits $RightsMap); Mask = $mask
+        })
     }
     return $out.ToArray()
 }
 
 
-# =====================================================================================
-# Can a low-privilege principal PLACE a file at a path that does not exist yet?
-#
-# Lives here because Get-TcpkSddlLowPrivGrants does, and because nothing else in the
-# module can answer it: every other writability helper in the codebase bails the moment
-# the path is absent, which is exactly the case a dangling registration presents.
-# =====================================================================================
-# ---------------------------------------------------------------------------------
-# Can a low-privilege principal PLACE a file at this path?
-#
-# This is a different question from _IsWritable above and needs a different answer.
-# _IsWritable asks "can the attacker overwrite this existing FILE", which needs
-# WriteData on the file. A dangling registration has no file to overwrite, so the
-# question becomes "can the attacker create one", which is a right on a DIRECTORY:
+# Can a standard user CREATE a file at this path? Overwriting a file that exists is a different
+# question with a right of its own: Get-TcpkItemWriteGrants. Creating one is a right on a DIRECTORY:
 #
 #   leaf directory EXISTS      -> needs FILE_ADD_FILE (0x2) on it
 #   leaf directory is MISSING  -> needs FILE_ADD_SUBDIRECTORY (0x4) on the nearest
@@ -194,31 +215,20 @@ function Get-TcpkSddlLowPrivGrants {
 # this check pointed into %PROGRAMDATA%\<vendor>\, where the vendor directory did not
 # exist and C:\ProgramData grants Users FILE_ADD_SUBDIRECTORY by default.
 #
-# DO NOT "FIX" THIS BY DROPPING AppendData. Test-TcpkRegistryLoadPoints excludes that
-# bit on purpose and its reasoning is right for the case it handles: there the DLL
-# EXISTS and has to be REPLACED, and creating a subdirectory cannot overwrite a file.
-# It also notes that every drive root grants Users exactly this bit, so counting it
-# would flag the parent of any DLL sitting at a drive root.
+# Keep FILE_ADD_SUBDIRECTORY out of the first case: it puts no file into a directory that exists,
+# and every drive root grants it to Users by default.
 #
-# Neither argument reaches this check, because AppendData is only consulted on the
-# branch where the leaf directory is ABSENT. Creating the missing directory makes the
-# attacker its owner, which is how the file gets placed -- nothing is being replaced.
-# And a DLL registered at a drive root has a leaf directory that EXISTS, so it takes
-# the other branch and is judged on FILE_ADD_FILE, which drive roots do not grant.
-# The two rules disagree about the bit and agree about the threat model.
-#
-# Rights are matched NUMERICALLY through Get-TcpkSddlLowPrivGrants rather than by
+# Who holds the right is decided by SID and mask (Resolve-TcpkLowPrivAccess) rather than by
 # regex on the FileSystemRights string, because a substring match on 'Write' also hits
 # WriteAttributes and WriteExtendedAttributes, which change metadata and cannot plant
-# anything. Returns Ok=$false when the ACL could not be read, so an unreadable path is
-# reported as skipped rather than silently passing as clean.
+# anything. WriteDAC and WriteOwner also place the file: the holder grants itself the rest.
+# Returns Ok=$false when the ACL could not be read or parsed, so such a path is reported as
+# skipped rather than silently passing as clean.
 $script:TcpkPlantRights = [ordered]@{
     'WriteData/AddFile'          = 0x00000002
     'AppendData/AddSubdirectory' = 0x00000004
     'WriteDAC'                   = 0x00040000
     'WriteOwner'                 = 0x00080000
-    'GenericAll'                 = 0x10000000
-    'GenericWrite'               = 0x40000000
 }
 
 function Get-TcpkPlantGrants {
@@ -245,83 +255,88 @@ function Get-TcpkPlantGrants {
 
     $needed = if ($anchor -eq $leaf) { 'WriteData/AddFile' } else { 'AppendData/AddSubdirectory' }
 
+    $list = Get-TcpkFileAceList -Path $anchor
+    $grants = @()
+    if ($list.Ok) { $grants = @(Format-TcpkFileGrants -List $list -Bits $script:TcpkPlantRights -Want (0x000C0000 -bor $script:TcpkPlantRights[$needed])) }
+    return [pscustomobject]@{ Ok = [bool]$list.Ok; Anchor = $anchor; Needed = $needed; Grants = $grants }
+}
+
+# Rights that let a standard user change an existing FILE: overwrite its content, or rewrite
+# its DACL or owner and then overwrite it. WriteAttributes and WriteExtendedAttributes change
+# metadata only and are deliberately absent; the old name-and-string checks counted them
+# because 'WriteAttributes' contains 'Write'.
+$script:TcpkFileWriteBits = [ordered]@{
+    'WriteData'  = 0x00000002
+    'WriteDAC'   = 0x00040000
+    'WriteOwner' = 0x00080000
+}
+
+# Can a standard user write an EXISTING file or directory? By SID and access mask, so it
+# works on non-English Windows and ignores metadata-only rights.
+#   directory: can a file be added to it (Get-TcpkPlantGrants on a child path)
+#   file:      can it be overwritten, or its DACL / owner taken over
+# Returns [pscustomobject]@{ Ok; Item = 'dir'|'file'; Grants = string[] }. Ok is $false when
+# the ACL could not be read or parsed, so callers report a skip instead of a clean result.
+function Get-TcpkItemWriteGrants {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [switch]$Directory)
+
+    if ($Directory) {
+        $g = Get-TcpkPlantGrants -Path ([System.IO.Path]::Combine($Path, 'tcpk-plant-probe.dll'))
+        return [pscustomobject]@{ Ok = [bool]$g.Ok; Item = 'dir'; Grants = @($g.Grants | Where-Object { $_ }) }
+    }
+
+    $list = Get-TcpkFileAceList -Path $Path
+    $grants = @()
+    if ($list.Ok) { $grants = @(Format-TcpkFileGrants -List $list -Bits $script:TcpkFileWriteBits -Want 0x000C0002) }
+    return [pscustomobject]@{ Ok = [bool]$list.Ok; Item = 'file'; Grants = $grants }
+}
+
+# Can a standard user overwrite the FILES a directory hands its ACL down to? An allow ACE
+# with object-inherit (OI) carries its rights to every file created in the directory, so a
+# write grant there makes those files overwritable even when the directory itself only allows
+# reading (the grant is InheritOnly on the directory). Get-TcpkItemWriteGrants -Directory
+# answers a different question (can a file be ADDED) and correctly ignores such an ACE.
+# Returns [pscustomobject]@{ Ok; Grants = string[] }; Ok is $false when the ACL could not be
+# read or parsed. The rules are those of Resolve-TcpkLowPrivAccess, applied to the object-inherit
+# entries alone. A NULL DACL hands nothing down, although .Access shows a made-up inheritable rule
+# for it: files created there get the default DACL of whoever creates them.
+function Get-TcpkInheritedFileWriteGrants {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $fail = [pscustomobject]@{ Ok = $false; Grants = @() }
     $acl = $null
-    try { $acl = Get-Acl -LiteralPath $anchor -ErrorAction Stop } catch {
-        return [pscustomobject]@{ Ok = $false; Anchor = $anchor; Needed = $needed; Grants = @() }
-    }
-    if (-not $acl) { return [pscustomobject]@{ Ok = $false; Anchor = $anchor; Needed = $needed; Grants = @() } }
-
-    $sddl = ''
-    try { $sddl = "$($acl.Sddl)" } catch { }
-    $granted = @(Get-TcpkSddlLowPrivGrants -Sddl $sddl -RightsMap $script:TcpkPlantRights)
-    if ($granted.Count -eq 0) {
-        return [pscustomobject]@{ Ok = $true; Anchor = $anchor; Needed = $needed; Grants = @() }
-    }
-
-    # Get-TcpkSddlLowPrivGrants walks the RAW descriptor, which still contains
-    # InheritOnly ACEs. Those do not apply to the directory itself, only to what is
-    # created inside it, so a grant that is InheritOnly cannot be what lets an
-    # attacker create the entry. This is not a theoretical guard: the default DACL on
-    # C:\ProgramData carries both an InheritOnly ACE for Users and a separate
-    # container-inherit AddSubdirectory ACE, and only the second one is the primitive.
-    # Keep a grant when it has at least one effective (non-InheritOnly) allow ACE
-    # carrying the needed right, or when no matching ACE was found at all, which means
-    # the SID did not translate and the raw grant is the better evidence.
-    $neededMask = [int]$script:TcpkPlantRights[$needed]
-    $effective = @()
-    foreach ($g in $granted) {
-        $ok = $false
-        $sawRule = $false
-        foreach ($ace in @($acl.Access)) {
-            if ("$($ace.AccessControlType)" -ne 'Allow') { continue }
-            $rsid = ''
-            try { $rsid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $rsid = '' }
-            if (-not $rsid -or $rsid -ne $g.Sid) { continue }
-            $sawRule = $true
-            $prop = 0
-            try { $prop = [int]$ace.PropagationFlags } catch { $prop = 0 }
-            if (($prop -band [int][System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
-            $mask = 0
-            try { $mask = [int]$ace.FileSystemRights } catch { $mask = 0 }
-            if (($mask -band $neededMask) -eq 0) { continue }
-            $ok = $true
-            break
-        }
-        if ($ok -or (-not $sawRule)) { $effective += $g }
-    }
-    if ($effective.Count -eq 0) {
-        return [pscustomobject]@{ Ok = $true; Anchor = $anchor; Needed = $needed; Grants = @() }
-    }
-    $granted = $effective
-
-    # An explicit DENY for the same identity overrides the allow, and the SDDL walk
-    # only reads allow ACEs. Match the deny numerically against the exact right that
-    # would do the planting, not against the whole map: a deny of WriteDAC says
-    # nothing about whether the principal can still add a file.
-    $denyIds = @()
+    try { $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { return $fail }
+    if (-not $acl) { return $fail }
+    $names = @{}
     $aces = @()
-    try { $aces = @($acl.Access) } catch { }
-    foreach ($ace in $aces) {
-        $atype = ''
-        try { $atype = "$($ace.AccessControlType)" } catch { continue }
-        if ($atype -ne 'Deny') { continue }
-        $dmask = 0
-        try { $dmask = [int]$ace.FileSystemRights } catch { continue }
-        if (($dmask -band $neededMask) -eq 0) { continue }
-        try { $denyIds += "$($ace.IdentityReference.Value)" } catch { }
-        $dsid = $null
-        try { $dsid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]) } catch { }
-        if ($dsid) { $denyIds += "$($dsid.Value)" }
+    $sddl = "$($acl.Sddl)"
+    if (Test-TcpkNullDaclSddl $sddl) { return [pscustomobject]@{ Ok = $true; Grants = @() } }
+    if ($sddl) {
+        $list = Get-TcpkKeyAceList -Sddl $sddl
+        if (-not $list.Ok) { return $fail }
+        $aces = @($list.Aces | Where-Object { $_.ObjectInherit })
+    } else {
+        # A descriptor object without text: its rules. They show a conditional entry as a plain one.
+        $aces = @(foreach ($r in @($acl.Access)) {
+            if (-not $r -or ([int]$r.InheritanceFlags -band [int][System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -eq 0) { continue }
+            $sid = ''
+            try { $sid = "$($r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value)" } catch { continue }
+            $names[$sid] = "$($r.IdentityReference.Value)"
+            [pscustomobject]@{ Type = "$($r.AccessControlType)".ToLowerInvariant(); Sid = $sid; Mask = [int]$r.FileSystemRights }
+        })
     }
-
-    $out = @()
-    foreach ($g in $granted) {
-        if ($denyIds -contains "$($g.Account)") { continue }
-        if ($denyIds -contains "$($g.Sid)") { continue }
-        if (@($g.Granted) -notcontains $needed) { continue }
-        $out += "$($g.Account) -> $($g.Granted -join ',')"
-    }
-    return [pscustomobject]@{ Ok = $true; Anchor = $anchor; Needed = $needed; Grants = $out }
+    # InheritOnly describes the directory. For the files these entries are their own.
+    $acc = Resolve-TcpkLowPrivAccess -Aces @($aces | ForEach-Object { [pscustomobject]@{ Type = $_.Type; Sid = $_.Sid; Mask = $_.Mask; InheritOnly = $false } })
+    $out = @(foreach ($sid in @($acc.Keys)) {
+        $keep = @(Get-TcpkMaskNames -Mask $acc[$sid].Own -Bits $script:TcpkFileWriteBits)
+        if (-not $keep.Count) { continue }
+        $who = $names[$sid]
+        if (-not $who) { $who = Get-TcpkSidDisplayName $sid }
+        "$who -> $($keep -join ',') (inherited by files)"
+    })
+    return [pscustomobject]@{ Ok = $true; Grants = $out }
 }
 
 # Pick the image path out of a server value. LocalServer32 carries arguments and the
@@ -386,6 +401,10 @@ function Resolve-TcpkComServerImage {
 # well-known accounts (WD, AU, BU, IU, AN) and a raw SID for everything else. Matching only
 # one form silently misses half the cases.
 #
+# The stored value is the whole descriptor, so one without a DACL has a NULL DACL: every access
+# for everyone, reported as such in BadAces. Only with an owner and a group, though: AccessCheck
+# fails on a descriptor that lacks one of them, so such a value is not a readable one.
+#
 # Returns @{ Ok; Sddl; BadAces[] }. Ok=$false means the descriptor could not be parsed at
 # all, which the caller must report as unknown rather than clean.
 function Get-TcpkComSdLowPrivAces {
@@ -398,6 +417,10 @@ function Get-TcpkComSdLowPrivAces {
     $sddl = ''
     try {
         $sd = New-Object System.Security.AccessControl.RawSecurityDescriptor($Binary, 0)
+        if ($null -eq $sd.DiscretionaryAcl) {
+            if (-not $sd.Owner -or -not $sd.Group) { return $none }
+            return [pscustomobject]@{ Ok = $true; Sddl = 'D:NO_ACCESS_CONTROL'; BadAces = @('NULL DACL, every access for Everyone') }
+        }
         $sddl = $sd.GetSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
     } catch { return $none }
     if (-not $sddl) { return $none }

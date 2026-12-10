@@ -24,27 +24,33 @@ function Test-TcpkAppInitDlls {
     kind of problem:
 
       VENDOR-REPORTABLE  a configured AppInit or AppCert DLL that lives inside the
-                         audited application's install directory, or whose name
-                         matches -NameLike. The application registered itself as a
-                         global injection point, so every other process on the
-                         machine now loads vendor code. That is the vendor's own
-                         design decision and the vendor can remove it.
+                         audited application's install directory, or a System32 DLL
+                         that is byte-identical (SHA256) to one the application
+                         ships. The application registered itself as a global
+                         injection point, so other processes on the machine load
+                         vendor code. That is the vendor's own design decision and
+                         the vendor can remove it. A DLL whose FILE NAME matches
+                         -NameLike is reported the same way but only as a lead
+                         (Confidence Inferred): a name is not proof of origin.
 
-      ENVIRONMENT STATE  everything else. Populating these keys requires ADMIN,
-                         AppInit_DLLs is neutralised by default when Secure Boot is
-                         on, and Microsoft has deprecated it. The audited
-                         application's vendor cannot fix a populated AppInit_DLLs
-                         and it is NOT an application defect. It is reported because
-                         a populated key on an audited machine means the target
-                         process, along with every other process on the box, is
-                         being injected right now, which is a compromise indicator
-                         worth surfacing. The finding text says this in plain words
-                         so nobody files it against the vendor.
+      ENVIRONMENT STATE  everything else, always INFO. Populating these keys
+                         requires ADMIN, AppInit_DLLs is neutralised by default when
+                         Secure Boot is on, and Microsoft has deprecated it. The
+                         audited application's vendor cannot fix a populated
+                         AppInit_DLLs and it is NOT an application defect. It is
+                         recorded because a populated key on an audited machine means
+                         the target process, along with every other process on the
+                         box, is being injected right now, which is a compromise
+                         indicator worth surfacing. The finding text says this in
+                         plain words so nobody files it against the vendor.
 
-    Severity inputs: LoadAppInit_DLLs = 1 with RequireSignedAppInit_DLLs = 0 raises
-    it, and a configured DLL path (or, if the file is absent, its parent directory)
-    that a low-privileged group can write raises it further, because then a
-    non-admin can control what gets injected everywhere.
+    SEVERITY of a vendor-reportable DLL. The registration alone is MEDIUM when Windows
+    loads the list and LOW when it does not (LoadAppInit_DLLs is not 1, or Secure Boot is
+    on). It is HIGH, with Evidence boundary=true, only when a standard user can overwrite
+    the DLL, replace it through its directory or create it while it is missing, and the
+    loader accepts an unsigned file (RequireSignedAppInit_DLLs = 0; AppCertDlls has no
+    such check). A DLL a standard user controls is MEDIUM while a signature is required or
+    the requirement is unknown, and LOW while the list is not loaded.
 
     LIMITS, stated so the docstring does not overstate the code:
       * Reads the registry only. It does not enumerate loaded modules in any
@@ -52,30 +58,30 @@ function Test-TcpkAppInitDlls {
         the target. It proves the machine is configured to map it.
       * RequireSignedAppInit_DLLs is often absent. When absent the effective value
         is an OS default (0 on Windows 7 and earlier, 1 on Windows 8 and later),
-        derived from the CurrentBuildNumber value. When that inferred value is what
-        decides the verdict (LoadAppInit_DLLs = 1) the finding is marked
-        Confidence = Inferred rather than Confirmed; when the list is not loaded the
-        inference does not affect the verdict and the finding stays Confirmed. If
-        the build cannot be read, the requirement is reported as unknown and never
-        used to raise severity.
+        derived from the CurrentBuildNumber value. When Windows loads the list, a
+        finding that rests on that inferred value is marked Confidence = Inferred
+        rather than Confirmed; when the list is not loaded the inference does not
+        affect the verdict and the finding stays Confirmed. If the build cannot be
+        read, the requirement is reported as unknown and never used to raise severity.
       * Secure Boot state comes from Confirm-SecureBootUEFI, which is unavailable
         on BIOS machines and on some SKUs. Unknown is reported as unknown and never
         used to lower severity.
-      * Writability is decided from the allow-ACEs of the file (or, for an absent
-        file, its parent directory) that grant a well-known low-privilege SID a
-        planting right. Three consequences, stated rather than hidden:
-          - Deny ACEs are NOT evaluated, so a path explicitly denied to Users could
-            still be reported as writable.
-          - When the file EXISTS only the file's own ACL is read. FILE_DELETE_CHILD
-            granted on the parent directory also permits replacement and is NOT
-            detected, so a missing writability finding is not proof of a safe path.
-          - If the ACL cannot be read at all (Get-Acl denied, path gone), the entry
-            is treated as not writable. That is a silent negative chosen to avoid a
-            false positive, not evidence that the path is locked down.
-      * An AppInit entry that is not a rooted path is resolved by the normal DLL
-        search order at load time. This check does not reproduce that search, so
-        such an entry is reported as unresolved rather than guessed at.
-      * Signature validity of a listed DLL is not checked.
+      * Writability is decided by SID and access mask on the object itself: an
+        InheritOnly ACE does not count and a deny ACE is subtracted. An existing DLL
+        counts when it can be overwritten, or deleted and re-created through its
+        directory. A missing DLL counts when it can be created, including when its
+        directory is missing too and can be created. When an ACL cannot be read the
+        evidence says acl=unread; that is not evidence that the path is locked down.
+      * A bare name is looked up in the System32 directory of the processes the
+        registry view governs (SysWOW64 for the 32-bit view). When it is not there the
+        DLL search goes on to other directories, which this check does not follow: the
+        entry is listed as unresolved in the evidence and nothing more is claimed.
+      * Windows splits AppInit_DLLs at spaces as well as commas. An entry that is a
+        path with a space in it is read here as one path, and findings about it are
+        Inferred, because Windows does not load it as written.
+      * The signature of a listed DLL is not checked. When Windows requires one, or the
+        requirement is unknown, whether it loads the DLL is open: appinit.configured and
+        appinit.app-registers-dll are then Inferred.
       * At most 32 AppInit entries and 32 AppCert values are RESOLVED, ACL-checked
         and attributed per key. The exact entry count is reported separately from
         that sample and is what severity is decided from, but an entry past the cap
@@ -90,12 +96,12 @@ function Test-TcpkAppInitDlls {
 
 .PARAMETER Path
     Optional install directory of the audited application. A configured DLL that
-    resolves underneath it is reported as vendor-attributable instead of as
-    environment state.
+    resolves underneath it, or a System32 DLL identical to a file in it, is reported as
+    vendor-attributable instead of as environment state.
 
 .PARAMETER NameLike
     Optional vendor/package substrings. A configured DLL whose FILE NAME matches one
-    is also treated as vendor-attributable. The match is deliberately restricted to
+    is reported as a lead against the vendor. The match is deliberately restricted to
     the file name: matching the whole path would attribute an unrelated machine-wide
     DLL to the audited vendor whenever a term happened to appear in a directory
     component (a user profile name, a temp folder, an unrelated product folder).
@@ -111,15 +117,17 @@ function Test-TcpkAppInitDlls {
     )
 
     if (-not (Assert-TcpkWindows 'Test-TcpkAppInitDlls')) { return }
+    # An earlier run in this session may have indexed the target before it was updated.
+    Clear-TcpkTreeTwinCache
 
     $terms = Get-TcpkNameTerms -NameLike $NameLike
 
-    $appDir = ''
-    if ($Path) {
-        $pathItem = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
-        if ($pathItem) {
-            if ($pathItem.PSIsContainer) { $appDir = $pathItem.FullName } else { $appDir = $pathItem.DirectoryName }
-        }
+    # The tree a DLL has to sit in to be the vendor's. Empty when -Path is missing or is a
+    # system-wide directory, which would claim every DLL on the machine.
+    $appDir = Get-TcpkLoadPointRoot -Path $Path
+    if ($appDir -and (Test-TcpkLoadPointRootTooBroad -Root $appDir)) {
+        Write-Verbose "Test-TcpkAppInitDlls: -Path '$appDir' is a system-wide directory, attribution is off"
+        $appDir = ''
     }
 
     # Bounds. A sane machine has 0-2 entries; these caps only stop a hostile or
@@ -127,52 +135,50 @@ function Test-TcpkAppInitDlls {
     # the capped sample lists so severity is never decided from a truncated view.
     $maxEntries = 32
 
-    # Rights that let a low-privileged principal REPLACE or PLANT the DLL. Read and
-    # attribute rights are deliberately excluded: FILE_WRITE_ATTRIBUTES or
-    # FILE_WRITE_EA alone cannot swap the file contents, and including them produced
-    # noise on ordinary Program Files ACLs. For a directory the same bit values mean
-    # FILE_ADD_FILE / FILE_ADD_SUBDIRECTORY, which is exactly the plant primitive.
-    $plantRights = [ordered]@{
-        'WriteData/AddFile'          = 0x00000002
-        'AppendData/AddSubdirectory' = 0x00000004
-        'Delete'                     = 0x00010000
-        'WriteDac'                   = 0x00040000
-        'WriteOwner'                 = 0x00080000
-        'GenericWrite'               = 0x40000000
-        'GenericAll'                 = 0x10000000
+    # One registered DLL, judged: where it is for a process of this bitness, what a standard
+    # user can do to it, and whether it is the target's.
+    #   Owner   vendor (path or SHA256 twin) | name (only -NameLike matched) | none
+    function _Judge([string]$entry, [string]$kind, [string]$bits) {
+        $t = Resolve-TcpkAppInitEntry -Entry $entry -Kind $kind -Bitness $bits
+        $g = Get-TcpkLoadTargetGrants -Target $t
+        $sa = Resolve-TcpkLoadPointBasis -Target $t -Root $appDir -Bitness $bits
+        $owner = 'none'
+        # A bare name System32 does not hold names no file, so there is nothing to attribute.
+        $phantom = ($t.IsBare -and $g.State -eq 'absent')
+        if ($sa.Established) { $owner = 'vendor' }
+        # -AppDir '': the directory question is answered above on the normalised path, so what
+        # is left to ask is the file name.
+        elseif (-not $phantom -and (Test-TcpkAppInitVendorOwned -Resolved "$($t.Path)" -Entry $entry -AppDir '' -Terms $terms)) { $owner = 'name' }
+        [pscustomobject]@{ Entry = $entry; Target = $t; Grants = $g; Basis = $sa; Owner = $owner; Phantom = $phantom }
     }
 
-    # Returns '' when nothing low-privileged can plant here, else a description of
-    # who and what. Uses the shared SDDL parser so SID handling cannot drift from
-    # the process/thread DACL checks.
-    function _PlantGrants([string]$target) {
-        if (-not $target) { return '' }
-        if (-not (Test-Path -LiteralPath $target)) { return '' }
-        $acl = $null
-        try { $acl = Get-Acl -LiteralPath $target -ErrorAction Stop } catch { return '' }
-        if (-not $acl) { return '' }
-        $sddl = ''
-        try { $sddl = "$($acl.Sddl)" } catch { return '' }
-        $grants = @(Get-TcpkSddlLowPrivGrants -Sddl $sddl -RightsMap $plantRights)
-        if (-not $grants.Count) { return '' }
-        $parts = @()
-        foreach ($g in ($grants | Select-Object -First 4)) {
-            $parts += "$($g.Account) -> $($g.Granted -join ', ')"
+    # Evidence tokens both halves share: the state of the file, and the grant when there is one.
+    function _TargetEvidence($j) {
+        $g = $j.Grants
+        $e = New-Object 'System.Collections.Generic.List[string]'
+        $e.Add("target-state=$($g.State)")
+        if ($j.Target.Detail) { $e.Add("detail=$(ConvertTo-TcpkEvidenceText $j.Target.Detail)") }
+        if (($g.State -eq 'present' -or $g.State -eq 'absent') -and -not $g.AclOk) { $e.Add('acl=unread') }
+        $e.Add("attribution=$($j.Basis.Via)")
+        if ($j.Basis.Twin) { $e.Add("twin=$(ConvertTo-TcpkEvidenceText $j.Basis.Twin)") }
+        if ($g.How) {
+            $e.Add("how=$($g.How)")
+            $e.Add("item=$($g.Item)")
+            if ($g.Item -eq 'dir') { $e.Add("plant-dir=$(ConvertTo-TcpkEvidenceText $g.Object)") }
+            $shown = @($g.Grants | Select-Object -First 4)
+            $txt = $shown -join ' , '
+            # Capped at 4: say so, or a reader takes the sample for the complete set.
+            if (@($g.Grants).Count -gt $shown.Count) { $txt += " (+$(@($g.Grants).Count - $shown.Count) more)" }
+            $e.Add("grants=$(ConvertTo-TcpkEvidenceText $txt 600)")
         }
-        $text = ($parts -join '; ')
-        # The list above is capped at 4. Say so when it was truncated, otherwise a
-        # reader would take a capped sample for the complete set of grants.
-        if ($grants.Count -gt $parts.Count) {
-            $text += " (+$($grants.Count - $parts.Count) more low-privilege grant(s) not shown)"
-        }
-        return $text
+        return ($e.ToArray() -join '; ')
     }
 
     # --- OS build, used only to explain an ABSENT RequireSignedAppInit_DLLs ------
     $buildNum = -1
     try {
-        $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
-        if ($cv -and $cv.CurrentBuildNumber) { $buildNum = [int]"$($cv.CurrentBuildNumber)" }
+        $cv = Get-TcpkRegValueRaw -Key 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'CurrentBuildNumber'
+        if ($cv.Ok -and $cv.Found) { $buildNum = [int]"$($cv.Value)" }
     } catch { $buildNum = -1 }
 
     # --- Secure Boot. Unknown stays unknown and never lowers a severity ----------
@@ -187,17 +193,17 @@ function Test-TcpkAppInitDlls {
 
     # --- Registry views ---------------------------------------------------------
     # On a 64-bit OS the native key and WOW6432Node govern 64-bit and 32-bit
-    # processes independently, so both are read. On a 32-bit OS both views resolve
-    # to the same physical key, so only one is read -- otherwise every finding would
-    # be emitted twice.
+    # processes independently, so both are read, and each list is resolved with the
+    # bitness of the processes it governs. A 32-bit OS has one view.
+    $aiKey = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows'
     $views = @()
-    $is64 = $false
-    try { $is64 = [System.Environment]::Is64BitOperatingSystem } catch { $is64 = $false }
-    if ($is64) {
-        $views += @{ Label = '64-bit view'; View = [Microsoft.Win32.RegistryView]::Registry64 }
-        $views += @{ Label = '32-bit view (WOW6432Node)'; View = [Microsoft.Win32.RegistryView]::Registry32 }
-    } else {
-        $views += @{ Label = '32-bit OS (single view)'; View = [Microsoft.Win32.RegistryView]::Default }
+    foreach ($rec in @(Get-TcpkRegKeyBothViews -Key $aiKey -ValueName 'AppInit_DLLs', 'LoadAppInit_DLLs', 'RequireSignedAppInit_DLLs')) {
+        foreach ($b in @($rec.Bitnesses)) {
+            $label = '64-bit view'
+            if ($b -eq '32') { $label = '32-bit view (WOW6432Node)' }
+            if ("$($rec.View)" -eq 'single') { $label = '32-bit OS (single view)' }
+            $views += [pscustomobject]@{ Label = $label; Bits = "$b"; Read = $rec }
+        }
     }
 
     $anyKeyRead   = $false
@@ -210,16 +216,7 @@ function Test-TcpkAppInitDlls {
     $unreadLabels = @()
 
     foreach ($v in $views) {
-        $baseKey = $null
-        $winKey  = $null
-        try {
-            $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $v.View)
-            $winKey  = $baseKey.OpenSubKey('SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows')
-        } catch {
-            $winKey = $null
-        }
-        if (-not $winKey) {
-            if ($baseKey) { try { $baseKey.Dispose() } catch { } }
+        if (-not $v.Read.Ok) {
             $unreadLabels += $v.Label
             continue
         }
@@ -229,17 +226,16 @@ function Test-TcpkAppInitDlls {
         $keyPath = "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows ($($v.Label))"
 
         $rawAppInit = ''
+        $rawKind    = 'String'
         $loadFlag   = -1
         $reqRaw     = $null
-        try { $rawAppInit = "$($winKey.GetValue('AppInit_DLLs'))" } catch { $rawAppInit = '' }
-        try {
-            $lv = $winKey.GetValue('LoadAppInit_DLLs')
-            if ($null -ne $lv) { $loadFlag = [int]$lv }
-        } catch { $loadFlag = -1 }
-        try { $reqRaw = $winKey.GetValue('RequireSignedAppInit_DLLs') } catch { $reqRaw = $null }
-
-        try { $winKey.Dispose() } catch { }
-        if ($baseKey) { try { $baseKey.Dispose() } catch { } }
+        foreach ($val in @($v.Read.Values)) {
+            switch ("$($val.Name)") {
+                'AppInit_DLLs'              { $rawAppInit = "$($val.Value)"; $rawKind = "$($val.Kind)" }
+                'LoadAppInit_DLLs'          { try { $loadFlag = [int]$val.Value } catch { $loadFlag = -1 } }
+                'RequireSignedAppInit_DLLs' { $reqRaw = $val.Value }
+            }
+        }
 
         $entries = @(Split-TcpkAppInitValue -Raw $rawAppInit)
         if (-not $entries.Count) { continue }
@@ -266,35 +262,45 @@ function Test-TcpkAppInitDlls {
             $reqSource    = "absent; OS default 0 on build $buildNum (Windows 7 and earlier)"
         }
 
-        # Resolve entries once; reused by the writability pass below.
-        $resolvedRecords = @()
-        foreach ($e in $sampleEntries) {
-            $resolvedRecords += [pscustomobject]@{
-                Entry    = $e
-                Resolved = (Resolve-TcpkAppInitEntry -Entry $e)
-            }
+        # Judge entries once; reused by the per-entry findings below.
+        $judged = @(foreach ($e in $sampleEntries) { _Judge $e $rawKind $v.Bits })
+        # Named in the evidence only: no path, or a bare name System32 does not hold.
+        $unrooted = @($judged | Where-Object { $_.Phantom -or $_.Target.Status -eq 'unresolved' })
+        $vendorHit = @($judged | Where-Object { $_.Owner -eq 'vendor' } | Select-Object -First 1)
+
+        # Windows loads the list only with LoadAppInit_DLLs = 1, and with Secure Boot on
+        # Windows 8+ ignores it entirely. Unknown Secure Boot state changes nothing.
+        $live = ($loadFlag -eq 1 -and $secureBoot -ne $true)
+        # Loader fact (documented): with RequireSignedAppInit_DLLs = 1 only a signed DLL is
+        # loaded. The signature is not checked here, so unless 0 was measured or is the OS
+        # default, whether a listed DLL is loaded stays open. A default is an inference too.
+        $sigOpen = ($live -and $reqEffective -ne 0)
+        $loadInferred = ($sigOpen -or ($live -and $reqInferred))
+        $reqText = "$reqEffective"
+        if ($reqEffective -lt 0) { $reqText = 'unknown' }
+        $sigNote = "Windows loads the list on this host, but refuses an unsigned DLL when a signature is required ($reqSource). "
+
+        # Severity of a registration that is the target's: MEDIUM when it is loaded, LOW when
+        # it is only listed. The list of somebody else is INFO. Writing the key needs admin, so
+        # a populated list is not HIGH by itself; a DLL a standard user controls is (below).
+        $regSev = 'LOW'
+        if ($live) { $regSev = 'MEDIUM' }
+        $sev = 'INFO'
+        $cfgBasis = 'unproven'
+        $cfgSubject = $keyPath
+        if ($vendorHit.Count) {
+            $sev = $regSev
+            $cfgBasis = "$($vendorHit[0].Basis.Basis)"
+            $cfgSubject = "$($vendorHit[0].Basis.Subject)"
         }
-        $unrooted = @($resolvedRecords | Where-Object { -not $_.Resolved })
 
-        # Severity for the configured-key finding.
-        #   LoadAppInit_DLLs = 0  -> listed but not loaded, so LOW.
-        #   Loaded            -> MEDIUM.
-        #   Loaded, signing not required -> HIGH: any unsigned DLL is accepted.
-        $sev = 'LOW'
-        if ($loadFlag -eq 1) { $sev = 'MEDIUM' }
-        if ($loadFlag -eq 1 -and $reqEffective -eq 0) { $sev = 'HIGH' }
-
-        # FP guard: with Secure Boot on, Windows 8+ ignores AppInit_DLLs entirely.
-        # Reporting HIGH on a mechanism the firmware has switched off is wrong, so
-        # the ceiling drops to LOW. Unknown Secure Boot state changes nothing.
         $sbNote = "Secure Boot: $sbText."
         if ($secureBoot -eq $true) {
-            $sev = 'LOW'
-            $sbNote = 'Secure Boot is ON, so Windows 8+ ignores AppInit_DLLs entirely; severity is capped for that reason.'
+            $sbNote = 'Secure Boot is ON, so Windows 8+ ignores AppInit_DLLs entirely.'
         }
 
         $conf = 'Confirmed'
-        if ($reqInferred -and $loadFlag -eq 1) { $conf = 'Inferred' }
+        if ($loadInferred) { $conf = 'Inferred' }
 
         # An absent LoadAppInit_DLLs means 0, i.e. the list is configured but nothing
         # is loaded from it. Spell that out rather than printing the -1 sentinel.
@@ -307,18 +313,28 @@ function Test-TcpkAppInitDlls {
 
         # Evidence carries the raw value, but bounded: a registry string can be very
         # large and the exact entry count above is what the severity was decided from.
-        $rawShown = $rawAppInit
-        if ($rawShown.Length -gt 512) { $rawShown = $rawShown.Substring(0, 512) + '... (truncated)' }
+        $rawShown = ConvertTo-TcpkEvidenceText $rawAppInit 512
 
         $ev = "AppInit_DLLs=$rawShown; entries=$entryCount (showing $($sampleEntries.Count)); " +
               "LoadAppInit_DLLs=$loadText; RequireSignedAppInit_DLLs: $reqSource; SecureBoot=$sbText"
         if ($unrooted.Count) {
             # Bounded for the same reason as the raw value above: each unresolved entry
             # is attacker-influenced text straight out of the registry.
-            $unrootedText = (($unrooted | ForEach-Object { $_.Entry }) -join ', ')
-            if ($unrootedText.Length -gt 512) { $unrootedText = $unrootedText.Substring(0, 512) + '... (truncated)' }
-            $ev += "; unresolved ($($unrooted.Count) of $($sampleEntries.Count) shown entries are not rooted paths, " +
-                   "resolved by DLL search order at load time): $unrootedText"
+            $unrootedText = ConvertTo-TcpkEvidenceText (@($unrooted | ForEach-Object { $_.Entry }) -join ', ') 512
+            $ev += "; unresolved ($($unrooted.Count) of $($sampleEntries.Count) shown entries name no file in a known " +
+                   "place, the DLL search at load time decides): $unrootedText"
+        }
+
+        $cfgWhy = 'It is reported because a populated key means the target process is being injected on this host. '
+        if ($sigOpen) { $cfgWhy = $sigNote + 'The signatures were not checked. Every DLL it accepts is injected into the target process. ' }
+        if (-not $live) { $cfgWhy = 'Windows does not load the list on this host at present (LoadAppInit_DLLs is not 1, or Secure Boot is on). ' }
+        $cfgOwner = ('This is MACHINE STATE, NOT A DEFECT IN THE AUDITED APPLICATION: writing this key ' +
+                'requires administrative rights, the mechanism is deprecated by Microsoft, and the ' +
+                'application vendor cannot remove the entry or defend against it. ' + $cfgWhy +
+                'Treat an entry nobody deliberately installed as a compromise indicator. ')
+        if ($vendorHit.Count) {
+            $cfgOwner = ("At least one entry is the audited application's own DLL ($($vendorHit[0].Target.Path)); see " +
+                'appinit.app-registers-dll. Entries that are not the application''s are machine state. ')
         }
 
         New-TcpkFinding -Module 'os' -RuleId 'appinit.configured' `
@@ -327,77 +343,102 @@ function Test-TcpkAppInitDlls {
             -File $keyPath -Evidence $ev `
             -Cwe @('CWE-426', 'CWE-427') `
             -Description ('AppInit_DLLs lists DLLs that Windows loads into every process linking ' +
-                'user32.dll, which includes the audited application. ' + $sbNote + ' ' +
-                'This is MACHINE STATE, NOT A DEFECT IN THE AUDITED APPLICATION: writing this key ' +
-                'requires administrative rights, the mechanism is deprecated by Microsoft, and the ' +
-                'application vendor cannot remove the entry or defend against it. It is reported ' +
-                'because a populated key means the target process is being injected on this host. ' +
-                'Treat an entry nobody deliberately installed as a compromise indicator. This check ' +
-                'reads the registry only; it does not prove the DLL was mapped into a live process.') `
+                'user32.dll, which includes the audited application. ' + $sbNote + ' ' + $cfgOwner +
+                'This check reads the registry only; it does not prove the DLL was mapped into a live process.') `
+            -AttributionBasis $cfgBasis -Subject $cfgSubject `
             -Fix 'Identify the owner of each listed DLL. If it is not an expected product, clear AppInit_DLLs and investigate how it was set. Otherwise set LoadAppInit_DLLs to 0 and RequireSignedAppInit_DLLs to 1; Microsoft has deprecated this mechanism.'
 
-        foreach ($rec in $resolvedRecords) {
-            $resolved = $rec.Resolved
+        foreach ($j in $judged) {
+            $resolved = "$($j.Target.Path)"
             if (-not $resolved) { continue }
+
+            # Loader fact (documented): the value is split at spaces and commas, which is why the
+            # documentation asks for short file names. A path with a space is not loaded as
+            # written, and REG_SZ text with %VAR% may not be expanded: both stay leads.
+            $hasSpace = ($j.Entry -match '\s')
+            $shaky = ($hasSpace -or $j.Target.ExpansionUnverified)
+            $common = "AppInit_DLLs entry '$(ConvertTo-TcpkEvidenceText $j.Entry)' -> $(ConvertTo-TcpkEvidenceText $resolved); " +
+                "$(_TargetEvidence $j); LoadAppInit_DLLs=$loadText; RequireSignedAppInit_DLLs=$reqText; SecureBoot=$sbText"
+            if ($hasSpace) { $common += '; entry-has-space=true' }
 
             # VENDOR-REPORTABLE half: the audited application registered itself as a
             # global injection point.
-            if (Test-TcpkAppInitVendorOwned -Resolved $resolved -Entry $rec.Entry -AppDir $appDir -Terms $terms) {
+            if ($j.Owner -ne 'none') {
+                $rconf = 'Confirmed'
+                if ($shaky -or $loadInferred -or $j.Owner -eq 'name') { $rconf = 'Inferred' }
+                $rtitle = "Audited application registers a global AppInit_DLLs hook: $resolved"
+                $who = 'Unlike the other findings from this check, this one IS attributable to the application vendor. '
+                if ($j.Owner -eq 'name') {
+                    $rtitle = "AppInit_DLLs entry carries a name of the audited product: $resolved"
+                    $who = 'The file name of this DLL matches a name of the audited product, but the file is neither in its ' +
+                        'install directory nor identical to a file there. Confirm who installed it before reporting it to the vendor. '
+                }
+                $effect = 'Windows loads that DLL into every process on the machine that links user32.dll.'
+                if (-not $live) {
+                    $effect = 'Windows does not load the list on this host at present (LoadAppInit_DLLs is not 1, or Secure Boot is ' +
+                        'on). On a host where it is loaded, the DLL goes into every process that links user32.dll.'
+                } elseif ($sigOpen) {
+                    $effect = $sigNote +
+                        'The signature of this DLL was not checked. If Windows accepts it, the DLL goes into every process that links user32.dll.'
+                }
+                if ($hasSpace) {
+                    $effect += ' The entry contains a space, and Windows splits the list at spaces, so it does not load this path as written.'
+                }
                 New-TcpkFinding -Module 'os' -RuleId 'appinit.app-registers-dll' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
-                    -Title "Audited application registers a global AppInit_DLLs hook: $resolved" `
-                    -File $keyPath -Evidence "AppInit_DLLs entry '$($rec.Entry)' resolves to $resolved, inside the audited application scope; LoadAppInit_DLLs=$loadText" `
+                    -Severity $regSev -Confidence $rconf `
+                    -Title $rtitle `
+                    -File $keyPath -Evidence $common `
                     -Cwe @('CWE-426', 'CWE-427') `
-                    -Description ('Unlike the other findings from this check, this one IS attributable to ' +
-                        'the application vendor. The application ships a DLL that is registered in ' +
-                        'AppInit_DLLs, so Windows loads vendor code into every process on the machine ' +
-                        'that links user32.dll. Any memory-safety or load-order defect in that DLL ' +
-                        'becomes a machine-wide defect, and the DLL''s own file and directory ACLs ' +
-                        'become a machine-wide code-execution surface.') `
+                    -Description ($who + $effect + ' Any memory-safety or load-order defect in the DLL becomes a ' +
+                        'machine-wide defect, and its file and directory ACLs become a machine-wide ' +
+                        'code-execution surface.') `
+                    -AttributionBasis $(if ($j.Owner -eq 'vendor') { $j.Basis.Basis } else { '' }) -Subject $j.Basis.Subject `
                     -Fix 'Remove the AppInit_DLLs registration. Microsoft deprecated this mechanism; use a supported hooking or detours model scoped to the processes that actually need it.'
             }
 
-            # Writability. Missing file plus writable parent is the plant case and
-            # is reported with that distinction visible in the evidence.
-            $grantText = ''
-            $subject   = ''
-            $mode      = ''
-            if (Test-Path -LiteralPath $resolved) {
-                $grantText = _PlantGrants $resolved
-                $subject   = $resolved
-                $mode      = 'file can be replaced'
-            } else {
-                $parent = ''
-                try { $parent = [System.IO.Path]::GetDirectoryName($resolved) } catch { $parent = '' }
-                if ($parent) {
-                    $grantText = _PlantGrants $parent
-                    $subject   = $parent
-                    $mode      = 'file is absent and the parent directory accepts new files, so the DLL can be planted'
+            if (-not $j.Grants.How) { continue }
+
+            # HIGH needs a live list that accepts an unsigned file: with RequireSignedAppInit_DLLs
+            # = 1 (documented) the loader refuses a DLL that is not signed, so a file a standard
+            # user wrote is not loaded unless they can also sign it. An unknown requirement never
+            # raises severity. A list Windows does not load crosses no boundary, and turning it on
+            # needs admin: LOW. Outside the target the writable file is host state.
+            $wsev = 'INFO'
+            $wconf = 'Confirmed'
+            if ($shaky) { $wconf = 'Inferred' }
+            $wtail = ''
+            if ($j.Basis.Established) {
+                $wsev = 'LOW'
+                if ($live) { $wsev = 'MEDIUM' }
+                if ($live -and $reqEffective -eq 0 -and -not $hasSpace) {
+                    $wsev = 'HIGH'
+                    $wtail = '; boundary=true'
+                    if ($reqInferred) { $wconf = 'Inferred' }
                 }
             }
-            if (-not $grantText) { continue }
-
-            $wsev = 'HIGH'
-            # Same Secure Boot guard: if the loader ignores AppInit_DLLs, a writable
-            # entry is not a live injection path on this host.
-            if ($secureBoot -eq $true) { $wsev = 'MEDIUM' }
-            if ($loadFlag -ne 1) { $wsev = 'MEDIUM' }
-
-            $wtitle = "AppInit_DLLs entry can be replaced by a low-privileged group: $resolved"
-            if ($subject -ne $resolved) { $wtitle = "AppInit_DLLs entry is missing and can be planted by a low-privileged group: $resolved" }
+            # The view is part of the title: triage keeps one finding per rule, file and title, and
+            # the same DLL can be listed in both views with only one of them loaded.
+            $wtitle = "AppInit_DLLs entry can be replaced by a standard user ($($v.Label)): $resolved"
+            if ($j.Grants.How -eq 'create') { $wtitle = "AppInit_DLLs entry is missing and can be created by a standard user ($($v.Label)): $resolved" }
+            $wfile = "$($j.Grants.Object)"
+            if (-not $wfile) { $wfile = $resolved }
+            $scope = ''
+            if (-not $j.Basis.Established) {
+                $scope = ' The DLL is not in the audited install directory and not identical to a file there, so this is the state ' +
+                    'of the host. When the list is loaded it reaches the application too, like every process that links user32.dll.'
+            }
 
             New-TcpkFinding -Module 'os' -RuleId 'appinit.dll-writable' `
-                -Severity $wsev -Confidence 'Confirmed' `
+                -Severity $wsev -Confidence $wconf `
                 -Title $wtitle `
-                -File $subject `
-                -Evidence "AppInit_DLLs entry '$($rec.Entry)' -> $resolved; $mode; grants on ${subject}: $grantText; LoadAppInit_DLLs=$loadText; SecureBoot=$sbText" `
+                -File $wfile `
+                -Evidence "$common; loader=process:every user32.dll process:its own account; loader-class=elevated$wtail" `
                 -Cwe @('CWE-732', 'CWE-427') `
-                -Description ('A DLL registered for machine-wide injection sits at a path a ' +
-                    'low-privileged group can write. That converts an admin-only configuration into ' +
-                    'a non-admin code-execution primitive: an unprivileged user replaces or plants ' +
-                    'the file and Windows loads their code into every user32-linked process, ' +
-                    'including elevated ones and including the audited application. Deny ACEs are ' +
-                    'not evaluated by this check.') `
+                -Description ('A DLL registered for machine-wide injection sits at a path a standard user ' +
+                    'controls. ' + (Format-TcpkLoadTargetHow $j.Grants) + ' When Windows loads the list ' +
+                    '(LoadAppInit_DLLs = 1, Secure Boot off, and no signature required), that code runs in ' +
+                    'every process that links user32.dll, including elevated ones.' + $scope) `
+                -AttributionBasis $j.Basis.Basis -Subject $j.Basis.Subject `
                 -Fix 'Restrict the DLL and its directory to SYSTEM and Administrators, or remove the AppInit_DLLs registration entirely.'
         }
     }
@@ -406,78 +447,61 @@ function Test-TcpkAppInitDlls {
     # Loaded into every process that calls the CreateProcess family. Not gated by
     # Secure Boot and not gated by a Load flag, so a populated key is always live.
     # No WOW6432Node redirection applies to HKLM\SYSTEM.
-    $acPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls'
-    $smPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
-    $acKeyRead = $false
-    $acValues = @()
-    if (Test-Path -LiteralPath $acPath) {
-        $acKeyRead = $true
-        $props = $null
-        try { $props = Get-ItemProperty -LiteralPath $acPath -ErrorAction Stop } catch { $acKeyRead = $false }
-        # Exact note-property names rather than a 'PS*' wildcard: a registry value
-        # legitimately named PSHook would otherwise be silently dropped.
-        $psNoise = @('PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider')
-        if ($props) {
-            foreach ($p in $props.PSObject.Properties) {
-                if ($psNoise -contains $p.Name) { continue }
-                if (-not "$($p.Value)") { continue }
-                $acValues += [pscustomobject]@{ Name = $p.Name; Value = "$($p.Value)" }
-            }
-        }
-    } elseif (Test-Path -LiteralPath $smPath) {
-        # Parent is readable and the subkey genuinely does not exist. That is the
-        # Windows default, and it is a successful read rather than a failure.
-        # Test-Path alone cannot tell "absent" from "denied", hence the parent probe.
-        $acKeyRead = $true
-    }
+    $acRead = Read-TcpkRegKeyRaw -Key 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls' -View '64'
+    # Ok with Exists=$false is a measured absence (the Windows default), not a failed read.
+    $acKeyRead = [bool]$acRead.Ok
+    $acValues = @(foreach ($p in @($acRead.Values)) {
+        if ("$($p.Value)".Trim()) { [pscustomobject]@{ Name = "$($p.Name)"; Value = "$($p.Value)"; Kind = "$($p.Kind)" } }
+    })
+    $osBits = '32'
+    if (Test-TcpkDllResolveOs64) { $osBits = '64' }
 
     $acTotal = $acValues.Count
     foreach ($ac in ($acValues | Select-Object -First $maxEntries)) {
         $anyConfigured = $true
-        $acResolved = Resolve-TcpkAppInitEntry -Entry $ac.Value
-
-        $acGrants = ''
-        $acSubject = ''
-        if ($acResolved) {
-            if (Test-Path -LiteralPath $acResolved) {
-                $acGrants = _PlantGrants $acResolved
-                $acSubject = $acResolved
-            } else {
-                $acParent = ''
-                try { $acParent = [System.IO.Path]::GetDirectoryName($acResolved) } catch { $acParent = '' }
-                if ($acParent) {
-                    $acGrants = _PlantGrants $acParent
-                    $acSubject = $acParent
-                }
-            }
+        $aj = _Judge $ac.Value $ac.Kind $osBits
+        # Processes of both bitnesses read this one list. A bare name the 64-bit System32 does
+        # not hold can still be a 32-bit DLL in SysWOW64.
+        if ($osBits -eq '64' -and $aj.Phantom) {
+            $aj32 = _Judge $ac.Value $ac.Kind '32'
+            if ($aj32.Grants.State -eq 'present') { $aj = $aj32 }
         }
+        $acResolved = "$($aj.Target.Path)"
+        $acHow = "$($aj.Grants.How)"
 
-        $acSev = 'MEDIUM'
-        if ($acGrants) { $acSev = 'HIGH' }
+        # Registration alone MEDIUM, a DLL a standard user controls HIGH, somebody else's INFO.
+        $acSev = 'INFO'
+        $acConf = 'Confirmed'
+        $acBasis = 'unproven'
+        if ($aj.Owner -eq 'vendor') {
+            $acSev = 'MEDIUM'
+            if ($acHow) { $acSev = 'HIGH' }
+            if ($aj.Target.ExpansionUnverified) { $acConf = 'Inferred' }
+            $acBasis = "$($aj.Basis.Basis)"
+        } elseif ($aj.Owner -eq 'name') {
+            $acSev = 'MEDIUM'
+            $acConf = 'Inferred'
+            $acBasis = ''
+        }
 
         # Same bound as the AppInit raw value: a REG_SZ can hold ~1 MB and a hostile
         # or corrupt one must not be copied wholesale into the finding.
-        $acRawShown = "$($ac.Value)"
-        if ($acRawShown.Length -gt 512) { $acRawShown = $acRawShown.Substring(0, 512) + '... (truncated)' }
-        $acResolvedShown = $acResolved
-        if (-not $acResolvedShown) { $acResolvedShown = '(not a rooted path)' }
-        elseif ($acResolvedShown.Length -gt 512) { $acResolvedShown = $acResolvedShown.Substring(0, 512) + '... (truncated)' }
+        $acRawShown = ConvertTo-TcpkEvidenceText $ac.Value 512
+        $acResolvedShown = ConvertTo-TcpkEvidenceText $acResolved 512
+        if (-not $acResolvedShown) { $acResolvedShown = '(no path)' }
 
         # A registry value NAME is attacker-influenced too and can be thousands of
         # characters, so it is bounded before it reaches the title or the evidence.
-        $acName = "$($ac.Name)"
-        if ($acName.Length -gt 120) { $acName = $acName.Substring(0, 120) + '...' }
+        $acName = ConvertTo-TcpkEvidenceText $ac.Name 120
 
         $acEv = "$acName=$acRawShown; resolved=$acResolvedShown; values-in-key=$acTotal (processing at most $maxEntries)"
-        if ($acGrants) { $acEv += "; low-privilege grants on ${acSubject}: $acGrants" }
-        if ($acResolved -and -not (Test-Path -LiteralPath $acResolved)) { $acEv += '; file absent (plantable if the directory is writable)' }
-        if (-not $acResolved) { $acEv += '; entry is not a rooted path, so it is resolved by the DLL search order at load time and was not ACL-checked' }
+        $acEv += "; $(_TargetEvidence $aj); loader=process:every process that calls CreateProcess:its own account; loader-class=system"
+        if ($acSev -eq 'HIGH') { $acEv += '; boundary=true' }
 
         # Title is bounded for the same reason as the AppInit one.
         $acShown = "$($ac.Value)"
         if ($acShown.Length -gt 120) { $acShown = $acShown.Substring(0, 120) + '...' }
 
-        $acVendor = (Test-TcpkAppInitVendorOwned -Resolved $acResolved -Entry $ac.Value -AppDir $appDir -Terms $terms)
         $acDesc = ('AppCertDlls lists DLLs that Windows loads into every process that calls the ' +
             'CreateProcess family. Unlike AppInit_DLLs this is not disabled by Secure Boot and has ' +
             'no enable flag, so a populated value is live. This is MACHINE STATE, NOT A DEFECT IN ' +
@@ -486,22 +510,29 @@ function Test-TcpkAppInitDlls {
             'it means the target process is being injected on this host, and because the key is ' +
             'empty on a default Windows install, so any value is worth explaining. This check reads ' +
             'the registry only; it does not prove the DLL was mapped into a live process.')
-        if ($acVendor) {
+        if ($aj.Owner -eq 'vendor') {
             $acDesc = ('The audited application registered its own DLL in AppCertDlls, so Windows ' +
                 'loads vendor code into every process on this machine that calls the CreateProcess ' +
-                'family. This one IS attributable to the vendor: any defect in that DLL, or a weak ' +
-                'ACL on it, becomes a machine-wide code-execution surface. This check reads the ' +
-                'registry only; it does not prove the DLL was mapped into a live process.')
-            $acSev = 'HIGH'
+                'family, SYSTEM services included. This one IS attributable to the vendor: any defect ' +
+                'in that DLL becomes a machine-wide defect. ' + (Format-TcpkLoadTargetHow $aj.Grants) +
+                ' This check reads the registry and ACLs only; it does not prove the DLL was mapped ' +
+                'into a live process.')
+        } elseif ($aj.Owner -eq 'name') {
+            $acDesc = ('The file name of this AppCertDlls entry matches a name of the audited product, but ' +
+                'the file is neither in its install directory nor identical to a file there. Confirm who ' +
+                'installed it before reporting it to the vendor. ' + $acDesc)
+        } elseif ($acHow) {
+            $acDesc = $acDesc + ' ' + (Format-TcpkLoadTargetHow $aj.Grants) + ' That affects every process on this host that starts another one.'
         }
 
         New-TcpkFinding -Module 'os' -RuleId 'appcert.configured' `
-            -Severity $acSev -Confidence 'Confirmed' `
+            -Severity $acSev -Confidence $acConf `
             -Title "AppCertDlls is populated: $acName -> $acShown" `
             -File 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls' `
             -Evidence $acEv `
             -Cwe @('CWE-426', 'CWE-427') `
             -Description $acDesc `
+            -AttributionBasis $acBasis -Subject $(if ($acResolved) { $acResolved } else { "AppCertDlls:$acName" }) `
             -Fix 'Identify the owner of the DLL. If it is not an expected product, remove the value and investigate how it was set. If the application registered it, remove the registration and scope the hook to the processes that need it. Where the DLL path is writable by a low-privileged group, restrict it to SYSTEM and Administrators.'
     }
 
@@ -574,30 +605,28 @@ function Split-TcpkAppInitValue {
     return @($tokens | ForEach-Object { $_.Trim('"') })
 }
 
-# Expand environment variables and return the entry only when it is a ROOTED path.
-# A bare name ("evil.dll") is resolved by the loader's own DLL search order at load
-# time; this function deliberately returns '' for that case rather than guessing at a
-# directory, because guessing would produce an ACL verdict about the wrong file.
+# The file one AppInit or AppCert entry names, as a process of the given bitness resolves it.
+# Returns the Resolve-TcpkLoadPointDll record, not a path: the caller has to tell a bare name
+# (IsBare), a network path and an entry that names no file apart. A bare name is looked up in
+# that process's System32, the first directory of the search that does not depend on the
+# process. The processes of every user load these DLLs, so a per-user variable has no single
+# value and stays unresolved, and so does a relative path.
 function Resolve-TcpkAppInitEntry {
     [CmdletBinding()]
-    param([AllowNull()][AllowEmptyString()][string]$Entry)
-
-    $e = "$Entry".Trim().Trim('"').Trim()
-    if (-not $e) { return '' }
-    $ex = $e
-    try { $ex = [System.Environment]::ExpandEnvironmentVariables($e) } catch { $ex = $e }
-    $rooted = $false
-    try { $rooted = [System.IO.Path]::IsPathRooted($ex) } catch { $rooted = $false }
-    if (-not $rooted) { return '' }
-    return $ex
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Entry,
+        [AllowEmptyString()][string]$Kind = 'String',
+        [ValidateSet('64', '32')][string]$Bitness = '64'
+    )
+    return (Resolve-TcpkLoadPointDll -Value $Entry -Kind $Kind -Identity 'none-found' -Bitness $Bitness)
 }
 
-# Attribution predicate: does this registered DLL belong to the AUDITED APPLICATION
-# (vendor-reportable) rather than to the machine (environment state)? True only when the
-# path sits underneath the audited install directory, or when the caller supplied
-# -NameLike terms and one of them matches the FILE NAME. With neither an install
-# directory nor terms this always returns false, which is the correct default: an
-# unattributed entry must not be filed against a vendor who did not put it there.
+# Could this registered DLL belong to the AUDITED APPLICATION rather than to the machine? True
+# when the path sits underneath the audited install directory, or when the caller supplied
+# -NameLike terms and one of them matches the FILE NAME. With neither an install directory nor
+# terms this always returns false, which is the correct default: an unattributed entry must not
+# be filed against a vendor who did not put it there. Only the directory half is attribution;
+# the check reports a name match as a lead.
 #
 # FP guard on the term half: the term is matched against the file name only, never the
 # whole path. Matching the whole path escalates an unrelated machine-wide hook to a

@@ -5,12 +5,18 @@
 # API set regex, KnownDLLs read and System32 probe. Two checks given the same importer and name
 # therefore get the same verdict.
 #
-# LOADER MODEL (unpackaged desktop application, safe DLL search mode on). The documented search
+# LOADER MODEL (desktop application, safe DLL search mode on). The documented search
 # order for a module requested by base name is:
 #    1 DLL redirection (.local)        2 API sets                3 SxS manifest redirection
 #    4 already-loaded module list      5 KnownDLLs               6 package dependency graph
 #    7 the folder the application      8 System32                9 16-bit system folder
 #      loaded from                    10 Windows folder         11 current folder   12 PATH
+# With safe DLL search mode off the current folder comes right after step 7. Whether this host has
+# it off, and who sets the current folder, is read in _CwdSearch.ps1; the verdicts do not depend on it.
+# A program of an MSIX package has no step 9 to 12: the folders of the package are searched at step 6,
+# then the folder of the program and System32 (_PackageContext.ps1). For the static imports of a
+# Node.js addon or a Python extension module the folder of the module takes the place of step 7 or
+# comes before it (_AddonSearch.ps1).
 # A full path is searched only at that path. The resolver maps that order onto verdicts:
 #    not-plantable  the name is satisfied before any directory a plant could land in
 #    host-resolved  the name never reaches a directory search at all (API set, SxS, host hook)
@@ -25,14 +31,22 @@
 #      protect an explicit path.
 #    3 api- / ext- prefix                                      -> host-resolved
 #    4 kernel-mode importer                                    -> skip
-#    5 delay import of exactly node.exe from a .node importer  -> host-resolved
+#    5 delay import of exactly node.exe from a .node importer, and python3XY.dll (the running
+#      interpreter) imported by a .pyd                         -> host-resolved
 #    6 managed with DefaultDllImportSearchPaths present: System32 without AssemblyDirectory
 #      -> not-plantable; ApplicationDirectory or SafeDirectories -> app-dir-lead, except a
 #      KnownDLL name, which falls through to step 7 (KnownDLLs resolve before the application
 #      folder with or without LOAD_LIBRARY_SEARCH_* flags)
+#   6b managed, shipped in a native asset folder of the application's deps.json
+#      (_NativeAssets.ps1), not a KnownDLL                      -> app-dir-lead (native-asset)
 #    7 KnownDLL on the scan host                               -> not-plantable
 #    8 importer manifest declares a dependentAssembly supplying the name -> host-resolved
-#    9 shipped in the importer directory or the application directory   -> app-dir-lead
+#   8b that assembly is a private one shipped with the application (_SxsManifest.ps1)
+#      -> host-resolved (sxs-private) when the file is in the assembly folder, with LoadDir and
+#      Writable for that folder; phantom-lead (sxs-private-missing) when the assembly manifest
+#      lists the file and it is not there
+#    9 shipped in the importer directory, the application directory, a searched folder of the package
+#      or, for a .pyd, the folder of its python3XY.dll         -> app-dir-lead
 #   10 present in System32 / SysWOW64 on the scan host          -> app-dir-lead
 #   11 otherwise                                                -> phantom-lead
 #   A name with characters that cannot appear in a Windows file name returns skip before step 2.
@@ -49,7 +63,12 @@
 #     static imports; an external <exe>.manifest is ignored when the image embeds one (Windows
 #     Server 2003 and later); the VC90 side-by-side assembly to DLL name table; the node-gyp
 #     delay-load hook returns the host process module for node.exe; /DEPENDENTLOADFLAG sets
-#     the search flags used for an image's static imports.
+#     the LOAD_LIBRARY_SEARCH_* flags used for an image's static imports, any of them leaves the
+#     current folder and PATH out, and DEFAULT_DIRS (0x1000) stands for APPLICATION_DIR, USER_DIRS
+#     and SYSTEM32 together; the search order of packaged applications; LOAD_WITH_ALTERED_SEARCH_PATH
+#     puts the folder of the DLL in the place of the application folder; the private assembly probe
+#     sequence under the application directory;
+#     the .NET runtime probes the NATIVE_DLL_SEARCH_DIRECTORIES the host builds from deps.json.
 #   Partly documented: ApplicationDirectory (0x200) and SafeDirectories (0x1000) include the
 #     application directory and exclude the current folder and PATH; kernel-mode imports are
 #     bound by the kernel image loader against loaded modules and the importer directory, never
@@ -58,7 +77,11 @@
 #     registry key and does not publish its contents); that \KnownDlls holds the static-import
 #     closure of the registry list; that ntdll.dll is mapped into every process before user-mode
 #     loader code runs; that comctl32 v6 is only reachable through its SxS assembly.
-#   Not verified: whether a CoreCLR full-path probe of the assembly directory loads a planted
+#   Not verified: whether the DependentLoadFlags of an EXE govern the EXE's own static imports
+#     (assumed here; the verdict is kept and only its reach changes); whether flag 0x100 in them
+#     means the folder of the importing image (assumed); that the DependentLoadFlags of a .node or
+#     .pyd win over the flags the runtime loads it with (assumed); that a name a private assembly manifest
+#     lists is not searched for elsewhere when the file is missing; whether a CoreCLR full-path probe of the assembly directory loads a planted
 #     copy of a KnownDLL name; whether an unmapped api-/ext- contract is searched on disk on
 #     Windows 10/11; the VC80 assembly to DLL names (taken by analogy with the VC90 table).
 #
@@ -77,6 +100,8 @@
 #      is already its own finding (install-dir and ACL checks), and once it holds the attacker
 #      can replace the application's own binaries. Per-import findings for kernel32 and the
 #      like would add noise and no information.
+#      The same holds for the folder of a private assembly that ships the file: LoadDir and
+#      Writable name it, the verdict stays host-resolved.
 #   C. An api- or ext- contract name is host-resolved unconditionally (step 3); no schema or
 #      target-OS check is made. On an older target (Windows 7 / 8 / 8.1) a contract that the
 #      target does not map is searched on disk, so a planted file of that name can load there
@@ -89,15 +114,20 @@
 #      directory and PATH; the resolver does not surface that further reach. No consumer imports a
 #      path-qualified name (native import tables carry none, and the P/Invoke checks drop every
 #      path-qualified module before the resolver), so this has no observable effect today.
+#   E. A DLL that ships in the folder of the program counts as found for a .node too, although its
+#      search skips that folder: the program has usually loaded it already.
 #   Writability counts only low-privileged SIDs (Get-TcpkPlantGrants). The scanning account and
 #   the directory owner are not counted. Off Windows, or when the ACL cannot be read, it is
-#   "not evaluated", never "not writable".
-#   Managed importers are assumed to run in a 64-bit process (AnyCPU on a 64-bit OS); the CLR
-#   header bitness flags are not read.
+#   "not evaluated", never "not writable". The same holds for a directory on a share, which is not
+#   opened, for one on a drive that does not exist, and for a copy of the application that was
+#   unpacked for the scan: its permissions are those of the copy (Get-TcpkDllDirBar).
+#   Managed importers are assumed to run in a 64-bit process (AnyCPU on a 64-bit OS) unless the
+#   caller passes -Bitness; the CLR header bitness flags are not read here.
 #
 # CACHES. The KnownDLL set and the System32 probe describe the scan host and are kept for the
-# module's lifetime. Directory listings, ACL results and manifest dependencies describe the
-# target and are dropped by Clear-TcpkDllResolveCache, which the DLL-planting cmdlets call at
+# module's lifetime. Directory listings, ACL results, manifest dependencies, native asset folders,
+# package manifests and the search functions an image imports describe the target and are dropped by
+# Clear-TcpkDllResolveCache, which the DLL-planting cmdlets call at
 # their start and Invoke-TcpkAudit calls beside Clear-TcpkCecilCache. The resolver writes no
 # files.
 
@@ -179,9 +209,21 @@ function Clear-TcpkDllResolveCache {
     $script:TcpkDllAclCache       = @{}
     $script:TcpkManifestDepsCache = @{}
     $script:TcpkDirNamesCache     = @{}
+    $script:TcpkManifestTextCache = @{}    # _SxsManifest.ps1
+    $script:TcpkSxsPrivateCache   = @{}    # _SxsManifest.ps1
+    $script:TcpkNativeAssetCache  = @{}    # _NativeAssets.ps1
+    $script:TcpkSearchControlCache = @{}   # _NativeSearchControls.ps1
+    $script:TcpkPackageContextCache = @{}  # _PackageContext.ps1
+    $script:TcpkPythonDirCache    = @{}    # _AddonSearch.ps1
+    # Loader context per root (_DllLoader.ps1) depends on the target tree too. The service and
+    # task index is host state with its own lifetime and is not dropped here.
+    Clear-TcpkLoaderContextCache
     if ($IncludeHostConstant) {
         $script:TcpkKnownDllCache    = @{}
         $script:TcpkSysDirProbeCache = @{}
+        $script:TcpkMachinePathPlantCache = $null
+        $script:TcpkPathHolderCache = @{}
+        $script:TcpkPathBarCache = @{}
     }
 }
 
@@ -301,10 +343,13 @@ function Get-TcpkKnownDllSet {
     return $r
 }
 
-# Is $Stem present in the system directory for this bitness on the scan host?
+# Is $Stem present in a system directory the loader searches before the current directory
+# and PATH, for this bitness on the scan host?
 # $true / $false, or $null when the probe is impossible (off Windows, no SystemRoot).
 # 64-bit importer -> System32 (Sysnative from a 32-bit process); 32-bit importer on a 64-bit
-# OS -> SysWOW64. Memoized per name per bitness.
+# OS -> SysWOW64. Then the 16-bit System directory and the Windows directory, which come next
+# in the standard search order and are not redirected. A name found in any of them stops the
+# search there, so it is not a phantom. Memoized per name per bitness.
 function Test-TcpkDllInSystemDirs {
     [CmdletBinding()]
     param(
@@ -327,22 +372,47 @@ function Test-TcpkDllInSystemDirs {
     try {
         $p = [System.IO.Path]::Combine([System.IO.Path]::Combine($root, $sub), $Stem)
         $found = [System.IO.File]::Exists($p)
+        if (-not $found) { $found = [System.IO.File]::Exists([System.IO.Path]::Combine([System.IO.Path]::Combine($root, 'System'), $Stem)) }
+        if (-not $found) { $found = [System.IO.File]::Exists([System.IO.Path]::Combine($root, $Stem)) }
     } catch { return $null }
     $script:TcpkSysDirProbeCache[$key] = $found
     return $found
 }
 
+# Why the permissions of a directory are not read, '' when they can be:
+#   network        a share, a mapped drive or a URL. Classified by its text and the drive table, so
+#                  nothing on the network is touched
+#   missing-drive  the drive letter does not exist in this session
+#   copy           the target was unpacked for the scan (an .msi, .zip or .msix given to the audit),
+#                  or is a package that is not the installed one
+function Get-TcpkDllDirBar {
+    [CmdletBinding()]
+    param([AllowEmptyString()][AllowNull()][string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return '' }
+    $loc = Get-TcpkPathLocality -Path $Dir
+    if ($loc.IsNetwork) { return 'network' }
+    if ($loc.Class -eq 'missing-drive') { return 'missing-drive' }
+    $key = ConvertTo-TcpkLoaderKey $Dir
+    $work = ConvertTo-TcpkLoaderKey (Get-TcpkWorkDir -Kind 'extract' -NoCreate)
+    if ($key -and $work -and ($key -eq $work -or $key.StartsWith("$work\"))) { return 'copy' }
+    $pkg = Get-TcpkPackageContext -Dir $Dir
+    if ($pkg -and -not $pkg.Installed) { return 'copy' }
+    return ''
+}
+
 # Can a low-privileged principal create a file in $Dir?
-# Returns [pscustomobject]@{ Writable=[bool]; By=[string]; Evaluated=[bool] }.
+# Returns [pscustomobject]@{ Writable=[bool]; By=[string]; Evaluated=[bool]; Why=[string] }. Why is
+# the Get-TcpkDllDirBar reason when that is what kept the directory from being read.
 # SID-based through Get-TcpkPlantGrants (Everyone, Authenticated Users, Users, INTERACTIVE and
 # the other low-privileged SIDs it knows); the scanning account and the owner are not counted.
-# Evaluated=$false off Windows, for an empty or invalid path, and on any ACL read failure.
+# Evaluated=$false off Windows, for an empty or invalid path, for a directory Get-TcpkDllDirBar keeps
+# from being read, and on any ACL read failure.
 # Memoized per directory until Clear-TcpkDllResolveCache.
 function Get-TcpkDllLoadDirWritable {
     [CmdletBinding()]
     param([AllowEmptyString()][AllowNull()][string]$Dir)
 
-    $notEval = [pscustomobject]@{ Writable = $false; By = ''; Evaluated = $false }
+    $notEval = [pscustomobject]@{ Writable = $false; By = ''; Evaluated = $false; Why = '' }
     if ([string]::IsNullOrWhiteSpace($Dir)) { return $notEval }
     if (-not (Test-TcpkDllResolveOnWindows)) { return $notEval }
     if ($Dir.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0) { return $notEval }
@@ -351,6 +421,13 @@ function Get-TcpkDllLoadDirWritable {
     if ($script:TcpkDllAclCache.ContainsKey($key)) { return $script:TcpkDllAclCache[$key] }
 
     $r = $notEval
+    $bar = Get-TcpkDllDirBar -Dir $Dir
+    if ($bar) {
+        Write-Verbose "DLL load directory ${Dir}: permissions not read ($bar)"
+        $r.Why = $bar
+        $script:TcpkDllAclCache[$key] = $r
+        return $r
+    }
     try {
         $probe = [System.IO.Path]::Combine($Dir, 'tcpk-plant-probe.dll')
         $g = Get-TcpkPlantGrants -Path $probe
@@ -360,6 +437,7 @@ function Get-TcpkDllLoadDirWritable {
                 Writable  = ($grants.Count -gt 0)
                 By        = ($grants -join '; ')
                 Evaluated = $true
+                Why       = ''
             }
         }
     } catch {
@@ -435,31 +513,15 @@ function Get-TcpkManifestDependentNames {
     param([AllowEmptyString()][AllowNull()][string]$Text)
     $out = New-Object 'System.Collections.Generic.List[string]'
     if ([string]::IsNullOrWhiteSpace($Text)) { return ,$out.ToArray() }
-    $clean = $Text.Trim([char]0, ' ', "`t", "`r", "`n", [char]0xFEFF)
-    $end = $clean.LastIndexOf('>')
-    if ($end -ge 0 -and $end -lt ($clean.Length - 1)) { $clean = $clean.Substring(0, $end + 1) }
-    $parsed = $false
-    try {
-        $settings = New-Object System.Xml.XmlReaderSettings
-        $settings.DtdProcessing = [System.Xml.DtdProcessing]::Ignore
-        $settings.XmlResolver = $null
-        $settings.MaxCharactersInDocument = 4194304
-        $sr = New-Object System.IO.StringReader($clean)
-        $xr = [System.Xml.XmlReader]::Create($sr, $settings)
-        try {
-            $doc = New-Object System.Xml.XmlDocument
-            $doc.XmlResolver = $null
-            $doc.Load($xr)
-        } finally { $xr.Close() }
+    $doc = ConvertTo-TcpkManifestXml -Text $Text
+    if ($null -ne $doc) {
         foreach ($n in $doc.SelectNodes("//*[local-name()='dependentAssembly']/*[local-name()='assemblyIdentity']")) {
             $a = "$($n.GetAttribute('name'))".Trim()
             if ($a) { $out.Add($a) }
         }
-        $parsed = $true
-    } catch { $parsed = $false }
-    if (-not $parsed) {
+    } else {
         try {
-            $blocks = [regex]::Matches($clean, '(?is)<(?:[\w.-]+:)?dependentAssembly\b.{0,4096}?</(?:[\w.-]+:)?dependentAssembly\s*>')
+            $blocks = [regex]::Matches($Text, '(?is)<(?:[\w.-]+:)?dependentAssembly\b.{0,4096}?</(?:[\w.-]+:)?dependentAssembly\s*>')
             foreach ($b in $blocks) {
                 $m = [regex]::Match($b.Value, '(?is)<(?:[\w.-]+:)?assemblyIdentity\b[^>]{0,2048}?\bname\s*=\s*["'']([^"'']{1,256})["'']')
                 if ($m.Success) { $out.Add($m.Groups[1].Value.Trim()) }
@@ -471,10 +533,10 @@ function Get-TcpkManifestDependentNames {
 
 # DLL names the importer's manifest supplies through side-by-side dependencies. Returns
 # HashSet[string] (empty when there is no manifest or no mapped dependency).
-# Process image (.exe/.scr/.com): embedded RT_MANIFEST id 1, else the sidecar <path>.manifest
-# (an external manifest is ignored when one is embedded). Any other image: embedded id 2 only
-# (a DLL's static imports use id 2; an external manifest does not apply to it).
-# Assembly names map to DLL names through $script:TcpkSxsAssemblyDlls. Cached per path.
+# The manifest is the one Get-TcpkImporterManifestText reads (a DLL's static imports use
+# RT_MANIFEST id 2; an external manifest does not apply to it).
+# Assembly names map to DLL names through $script:TcpkSxsAssemblyDlls. Private assemblies are in
+# Get-TcpkSxsPrivateAssemblyMap. Cached per path.
 function Get-TcpkPeManifestDeps {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Path)
@@ -483,35 +545,10 @@ function Get-TcpkPeManifestDeps {
     $key = $Path.ToLowerInvariant()
     if ($script:TcpkManifestDepsCache.ContainsKey($key)) { return ,$script:TcpkManifestDepsCache[$key] }
 
-    $texts = New-Object 'System.Collections.Generic.List[string]'
-    try {
-        if ($Path.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -lt 0) {
-            $ext = ''
-            try { $ext = [System.IO.Path]::GetExtension($Path).ToLowerInvariant() } catch { $ext = '' }
-            $isProc = ($script:TcpkProcessImageExts -contains $ext)
-            $id = 2
-            if ($isProc) { $id = 1 }
-            $m = Get-TcpkPeManifestXml -Path $Path -ResourceId $id
-            if ($m -and $m.Text) {
-                $texts.Add($m.Text)
-            } elseif ($isProc) {
-                $side = "$Path.manifest"
-                if ([System.IO.File]::Exists($side)) {
-                    $fi = New-Object System.IO.FileInfo($side)
-                    if ($fi.Length -gt 0 -and $fi.Length -le 1048576) { $texts.Add([System.IO.File]::ReadAllText($side)) }
-                }
-            }
-        }
-    } catch {
-        Write-Verbose "Get-TcpkPeManifestDeps: manifest of $Path not read ($($_.Exception.Message))"
-    }
-
-    foreach ($t in $texts) {
-        foreach ($asmName in (Get-TcpkManifestDependentNames -Text $t)) {
-            $k = $asmName.ToLowerInvariant()
-            if ($script:TcpkSxsAssemblyDlls.ContainsKey($k)) {
-                foreach ($d in $script:TcpkSxsAssemblyDlls[$k]) { [void]$set.Add($d) }
-            }
+    foreach ($asmName in (Get-TcpkManifestDependentNames -Text (Get-TcpkImporterManifestText -Path $Path))) {
+        $k = $asmName.ToLowerInvariant()
+        if ($script:TcpkSxsAssemblyDlls.ContainsKey($k)) {
+            foreach ($d in $script:TcpkSxsAssemblyDlls[$k]) { [void]$set.Add($d) }
         }
     }
     $script:TcpkManifestDepsCache[$key] = $set
@@ -545,6 +582,82 @@ function Format-TcpkDllWritable {
     return $script:TcpkNotWritableText
 }
 
+# What an image's DependentLoadFlags do to the search for its static imports.
+#   Flags        the LOAD_LIBRARY_SEARCH_* bits (0x100 to 0x1000), other bits dropped
+#   Restricted   one of them is set: the current directory and PATH are not searched
+#   AppDir       the application directory is searched (APPLICATION_DIR 0x200, DEFAULT_DIRS 0x1000)
+#   ImporterDir  the importer's own folder is searched (DLL_LOAD_DIR 0x100)
+#   NoPlantDir   Restricted and neither of the two is searched
+#   System32Only 0x800 without either of the two. USER_DIRS (0x400) may be set too: directories the
+#                process adds with AddDllDirectory or SetDllDirectory, not known here
+#   Places       the searched places as text
+#   Tokens       Evidence tokens, empty when Restricted is false. System32Only is always written as
+#                dependent-load-flags=0x800, the value consumers test for
+#   Asks, Limit  who sets the flags, as the start of a sentence
+# -Runtime 'Python 3.11': the flags are those the runtime loads the importer with (_AddonSearch.ps1),
+# not flags of the image. The token is python-load-flags=<hex>.
+# The answer depends on the arguments only. It is asked for several times per import, so it is kept.
+$script:TcpkDependentLoadInfoCache = @{}
+function Get-TcpkDependentLoadInfo {
+    [CmdletBinding()]
+    param([int]$Flags = 0, [AllowEmptyString()][string]$Runtime = '')
+    $f = $Flags -band 0x1F00
+    $ck = "$f|$Runtime"
+    if ($script:TcpkDependentLoadInfoCache.ContainsKey($ck)) { return $script:TcpkDependentLoadInfoCache[$ck] }
+    $appDir = (($f -band 0x1200) -ne 0)
+    $ownDir = (($f -band 0x100) -ne 0)
+    $noDir  = ($f -ne 0 -and -not $appDir -and -not $ownDir)
+    $s32    = ($noDir -and ($f -band 0x800) -ne 0)
+    $places = New-Object 'System.Collections.Generic.List[string]'
+    if ($ownDir) { $places.Add("the importer's own directory") }
+    if ($appDir) { $places.Add('the application directory') }
+    if (($f -band 0x1400) -ne 0) { $places.Add('directories the process adds at run time') }
+    if (($f -band 0x1800) -ne 0) { $places.Add('System32') }
+    $txt = $places.ToArray() -join ', '
+    if ($places.Count -eq 1) { $txt = "$txt only" }
+    $tokens = @()
+    if ($s32) {
+        $tokens = @('dependent-load-flags=0x800')
+        if (($f -band 0x400) -ne 0) { $tokens += 'dependent-load-user-dirs=true' }
+    } elseif ($f -ne 0) {
+        $tokens = @('dependent-load-flags=0x{0:X}' -f $f)
+    }
+    $asks = 'the importer asks the loader to resolve its static imports from'
+    $limit = "The importer's DependentLoadFlags limit the search for its static imports to"
+    if ($Runtime) {
+        $tokens = @('python-load-flags=0x{0:X}' -f $f)
+        $asks = "$Runtime loads an extension module so that its static imports are resolved from"
+        $limit = "The flags $Runtime loads an extension module with limit the search for its static imports to"
+    }
+    $r = [pscustomobject]@{
+        Flags = $f; Restricted = ($f -ne 0); AppDir = $appDir; ImporterDir = $ownDir
+        NoPlantDir = $noDir; System32Only = $s32; Places = $txt; Tokens = [string[]]$tokens
+        Asks = $asks; Limit = $limit; Runtime = $Runtime
+    }
+    $script:TcpkDependentLoadInfoCache[$ck] = $r
+    return $r
+}
+
+# Of several directories the loader searches for one name, the one that decides the finding: the
+# first a standard user can write; else the first whose ACL was not read, so "not evaluated" is not
+# hidden behind a clean one; else the first. Returns { Dir; Writable }.
+function Select-TcpkPlantSearchDir {
+    [CmdletBinding()]
+    param([AllowNull()][AllowEmptyCollection()][AllowEmptyString()][string[]]$Dirs = @())
+    $first = $null
+    $unread = $null
+    foreach ($d in @($Dirs)) {
+        if ([string]::IsNullOrWhiteSpace($d)) { continue }
+        $x = [pscustomobject]@{ Dir = $d; Writable = (Get-TcpkDllLoadDirWritable -Dir $d) }
+        if ($x.Writable.Writable) { return $x }
+        if ($null -eq $first) { $first = $x }
+        if ($null -eq $unread -and -not $x.Writable.Evaluated) { $unread = $x }
+    }
+    if ($null -ne $unread) { return $unread }
+    if ($null -ne $first) { return $first }
+    return [pscustomobject]@{ Dir = ''; Writable = $null }
+}
+
 function Resolve-TcpkDllPlantability {
 <#
 .SYNOPSIS
@@ -552,7 +665,8 @@ function Resolve-TcpkDllPlantability {
 .DESCRIPTION
     Pure decision over the importer and the name, in the order documented at the top of
     _DllResolve.ps1. The only I/O is cached: the scan-host KnownDLL set, the System32 probe,
-    the importer and application directory listings, the importer manifest and directory ACLs.
+    the importer and application directory listings, the importer manifest and the private
+    assemblies it names, the *.deps.json beside a managed importer, and directory ACLs.
 .PARAMETER Name
     The imported module string as found (any case, may lack .dll, may be a path).
 .PARAMETER LoadKind
@@ -568,9 +682,23 @@ function Resolve-TcpkDllPlantability {
     Managed only: the effective DefaultDllImportSearchPaths value, or $null when absent.
 .PARAMETER Managed
     The import is a managed P/Invoke (assembly directory probed by full path first).
+.PARAMETER Bitness
+    Managed only: '32' or '64' when the caller knows what the assembly runs as. Selects the
+    KnownDLL set, the system directory and the native asset folders. Default: a 64-bit process, and
+    native asset folders of every Windows architecture. A native importer's header decides.
+.PARAMETER ProbeDirs
+    Managed only: further folders the runtime searches for native libraries, for a caller that
+    knows them (the *.deps.json files beside the assembly and in AppDir are read anyway).
 .OUTPUTS
     [pscustomobject] Stem, Verdict, Class, Reason, ReasonText, LoadDir, Writable, Confidence,
-    SetSource, Basis, DependentLoadSystem32.
+    SetSource, Basis, DependentLoadSystem32, Bitness, LoadKind, DependentLoadFlags,
+    DependentLoadNoCwdPath, Addon, Package.
+    DependentLoadFlags holds the LOAD_LIBRARY_SEARCH_* bits of the image that govern this import (0
+    for a delay or managed import). DependentLoadSystem32: they leave only System32 (and directories
+    the process adds). DependentLoadNoCwdPath: the current directory and PATH are not searched,
+    because of those flags, the flags Python loads the importer with, or the package it is in.
+    Addon: the Get-TcpkAddonSearchInfo record that governs this import, or $null.
+    Package: the Get-TcpkPackageContext record of the importer, or $null.
 #>
     [CmdletBinding()]
     param(
@@ -580,7 +708,9 @@ function Resolve-TcpkDllPlantability {
         $ImporterInfo = $null,
         [AllowEmptyString()][AllowNull()][string]$AppDir = '',
         [Nullable[int]]$SearchPaths = $null,
-        [switch]$Managed
+        [switch]$Managed,
+        [ValidateSet('', '32', '64')][string]$Bitness = '',
+        [AllowNull()][AllowEmptyCollection()][string[]]$ProbeDirs = @()
     )
 
     $raw  = "$Name"
@@ -591,12 +721,13 @@ function Resolve-TcpkDllPlantability {
         $basis = 'Inferred'
         if ($Confidence -eq 'Confirmed') { $basis = 'Measured' }
         $txt = $Text
-        if ($dls32 -and ($Verdict -eq 'app-dir-lead' -or $Verdict -eq 'phantom-lead')) {
+        $lead = ($Verdict -eq 'app-dir-lead' -or $Verdict -eq 'phantom-lead')
+        if ($dl.NoPlantDir -and $lead) {
             # The verdict is kept (amendment D), so the lead clause is stated as conditional
             # on the flag not applying instead of contradicting it.
-            $txt = "dependent-load-flags=0x800: the importer asks the loader to resolve its static imports from System32 only, so the following holds only where that flag is not applied to this load (verdict kept, not suppressed): $Text"
-        } elseif ($dls32 -and $Verdict -ne 'skip') {
-            $txt = "$Text (dependent-load-flags=0x800: the importer asks the loader to resolve its static imports from System32 only)"
+            $txt = "$($dl.Tokens[0]): $($dl.Asks) $($dl.Places), so the following holds only where that flag is not applied to this load (verdict kept, not suppressed): $Text"
+        } elseif ($dl.Restricted -and $Verdict -ne 'skip') {
+            $txt = "$Text ($($dl.Tokens[0]): $($dl.Asks) $($dl.Places))"
         }
         [pscustomobject]@{
             Stem                  = $stem
@@ -609,10 +740,20 @@ function Resolve-TcpkDllPlantability {
             Confidence            = $Confidence
             SetSource             = $SetSource
             Basis                 = $basis
-            DependentLoadSystem32 = [bool]$dls32
+            DependentLoadSystem32 = [bool]$dl.System32Only
+            # Importer bitness ('64' until the PE header has been read): a 32-bit importer
+            # sees %SystemRoot%\System32 redirected, which the PATH step must follow.
+            Bitness               = $(if ("$bits" -eq '32') { '32' } else { '64' })
+            LoadKind              = $LoadKind
+            DependentLoadFlags    = $(if ($dl.Runtime) { 0 } else { [int]$dl.Flags })
+            DependentLoadNoCwdPath = ([bool]$dl.Restricted -or $null -ne $pkg)
+            Addon                 = $addon
+            Package               = $pkg
         }
     }
-    $dls32 = $false
+    $dl = Get-TcpkDependentLoadInfo -Flags 0
+    $addon = $null
+    $pkg = $null
 
     # 1. blank
     if ([string]::IsNullOrWhiteSpace($raw)) {
@@ -653,13 +794,20 @@ function Resolve-TcpkDllPlantability {
         $p64 = $info.PSObject.Properties['IsPE32Plus']
         if ($p64 -and -not $p64.Value) { $bits = '32' }
     }
+    if ($Managed -and $Bitness) { $bits = $Bitness }
     if (-not $Managed -and $LoadKind -eq 'import' -and $null -ne $info) {
         $pd = $info.PSObject.Properties['DependentLoadFlags']
         if ($pd -and $null -ne $pd.Value) {
             $flags = 0
             try { $flags = [int]$pd.Value } catch { $flags = 0 }
-            $dls32 = (($flags -band 0x800) -ne 0)
+            $dl = Get-TcpkDependentLoadInfo -Flags $flags
         }
+    }
+
+    if ($impDir) { $pkg = Get-TcpkPackageContext -Dir $impDir }
+    if (-not $Managed -and $LoadKind -eq 'import' -and -not $dl.Restricted) {
+        $addon = Get-TcpkAddonSearchInfo -ImporterPath $ImporterPath -Info $info -Top $AppDir
+        if ($addon -and $addon.Flags) { $dl = Get-TcpkDependentLoadInfo -Flags $addon.Flags -Runtime $addon.Runtime }
     }
 
     # The directory the application-directory step searches. A managed import probes the
@@ -667,6 +815,24 @@ function Resolve-TcpkDllPlantability {
     # native DLL is searched for in the exe directory, which is AppDir when the caller knows it.
     $searchDir = $impDir
     if (-not $Managed -and -not ($script:TcpkProcessImageExts -contains $impExt) -and $AppDir) { $searchDir = $AppDir }
+    # Every directory a plant could be taken from ahead of System32, in search order. The steps
+    # below report the one that decides (Select-TcpkPlantSearchDir).
+    #   DependentLoadFlags 0x100 searches the importer's folder first; without 0x200 or 0x1000 the
+    #   application directory is not searched at all.
+    #   A managed import searches the native asset folders before the assembly directory.
+    $searchDirs = @($searchDir)
+    if ($dl.ImporterDir -and $impDir) {
+        $searchDirs = @($impDir)
+        if ($dl.AppDir) { $searchDirs = @($impDir, $searchDir) | Select-Object -Unique }
+    } elseif ($addon -and $impDir) {
+        #   A .node, and a .pyd of an older Python, is loaded with its own folder in the place of the
+        #   application directory. With the version not known both may be searched.
+        $searchDirs = @($impDir)
+        if ($addon.SearchesApp) { $searchDirs = @($impDir, $searchDir) | Select-Object -Unique }
+    }
+    #   The folders of a package come before the folder of the program.
+    if ($pkg -and -not $dl.Restricted) { $searchDirs = @(@($pkg.SearchDirs) + @($searchDirs) | Select-Object -Unique) }
+    $nativeDirs = @()
 
     # 2. path-qualified
     $isPath = ($trim.IndexOf('\') -ge 0 -or $trim.IndexOf('/') -ge 0 -or ($trim.Length -ge 2 -and $trim[1] -eq ':'))
@@ -705,6 +871,11 @@ function Resolve-TcpkDllPlantability {
         return (& $make 'host-resolved' 'exe-delay-host' 'node-exe-host' 'delay import of node.exe from a .node addon: the node-gyp delay-load hook returns the host process module for this name, so no directory is searched' '' $null 'Inferred' '')
     }
 
+    # 5b. the interpreter itself, imported by a Python extension module
+    if ($impExt -eq '.pyd' -and (ConvertTo-TcpkPythonVersion $stem)) {
+        return (& $make 'host-resolved' 'python-host' 'python-runtime-host' "$stem is the interpreter that loads this extension module: it is in the process already, and Windows takes a module of that name from the list of loaded ones before any directory is searched" '' $null 'Inferred' '')
+    }
+
     # 6. managed DefaultDllImportSearchPaths
     if ($Managed -and $null -ne $SearchPaths) {
         $v = [int]$SearchPaths
@@ -712,6 +883,22 @@ function Resolve-TcpkDllPlantability {
         if ((($v -band 0x2) -eq 0) -and (($v -band 0xFFFD) -eq 0x800)) {
             return (& $make 'not-plantable' 'searchpath-system32' 'searchpath-system32' "DefaultDllImportSearchPaths=$hex (System32 without AssemblyDirectory): the runtime loads with LOAD_LIBRARY_SEARCH_SYSTEM32, so the application directory, current directory and PATH are not searched" '' $null 'Inferred' '')
         }
+    }
+    # 6b. managed, shipped in a native asset folder
+    if ($Managed) {
+        $nativeDirs = @(Get-TcpkManagedNativeDirs -ImporterPath $ImporterPath -AppDir $AppDir -Bitness $Bitness -ProbeDirs $ProbeDirs)
+        if ($nativeDirs.Count) {
+            $searchDirs = @($nativeDirs) + @($searchDirs)
+            if (-not (Get-TcpkKnownDllSet -Bitness $bits).Set.Contains($stem)) {
+                foreach ($nd in $nativeDirs) {
+                    if (-not (Get-TcpkDllDirNameSet -Dir $nd).Contains($stem)) { continue }
+                    $w = Get-TcpkDllLoadDirWritable -Dir $nd
+                    return (& $make 'app-dir-lead' 'native-asset' 'deps-native-asset' "$stem ships in $nd, a native library folder of the application's deps.json, which the .NET runtime searches by full path before the assembly directory and the OS search order, so that copy is taken; it is substitutable only if that folder is writable by a lower-privileged user: $nd is $(Format-TcpkDllWritable $w)" $nd $w 'Inferred' '')
+                }
+            }
+        }
+    }
+    if ($Managed -and $null -ne $SearchPaths) {
         # KnownDLLs (search order step 5) resolve before the application folder (step 7) with or
         # without LOAD_LIBRARY_SEARCH_* flags, so a KnownDLL name under ApplicationDirectory or
         # SafeDirectories falls through to step 7 instead of becoming an application-directory
@@ -745,6 +932,18 @@ function Resolve-TcpkDllPlantability {
         if ($deps.Contains($stem)) {
             return (& $make 'host-resolved' 'sxs-assembly' 'sxs-dependent' "the importer manifest declares a side-by-side dependency that supplies $stem; the SxS step resolves it before the application directory, so a loose copy in a searched directory is not loaded" '' $null 'Inferred' $setSource)
         }
+        # 8b. private side-by-side assembly shipped with the application
+        $priv = (Get-TcpkSxsPrivateAssemblyMap -Path $ImporterPath -AppDir $AppDir)[$stem]
+        if ($priv) {
+            # The SxS step gives the loader a full path, so the search flags do not apply.
+            $dl = Get-TcpkDependentLoadInfo -Flags 0
+            $w = Get-TcpkDllLoadDirWritable -Dir $priv.Dir
+            $wt = Format-TcpkDllWritable $w
+            if ($priv.Exists) {
+                return (& $make 'host-resolved' 'sxs-private' 'sxs-private-assembly' "the importer manifest depends on the private side-by-side assembly $($priv.Assembly), which supplies $stem from $($priv.Dir); the SxS step resolves it before the application directory, so a loose copy in a searched directory is not loaded; that folder is $wt" $priv.Dir $w 'Inferred' $setSource)
+            }
+            return (& $make 'phantom-lead' 'sxs-private-missing' 'sxs-private-file-missing' "the importer manifest depends on the private side-by-side assembly $($priv.Assembly); its manifest $($priv.Manifest) lists $stem and the file is not in $($priv.Dir), the one folder the SxS step takes it from; $($priv.Dir) is $wt" $priv.Dir $w 'Inferred' $setSource)
+        }
     }
 
     # 9. shipped beside the importer or in the application directory
@@ -753,6 +952,11 @@ function Resolve-TcpkDllPlantability {
         $where = $impDir
     } elseif ($AppDir -and (Get-TcpkDllDirNameSet -Dir $AppDir).Contains($stem)) {
         $where = $AppDir
+    } else {
+        $more = @()
+        if ($pkg) { $more += @($pkg.SearchDirs) }
+        if ($addon -and $addon.RuntimeDir) { $more += $addon.RuntimeDir }
+        foreach ($m in $more) { if ((Get-TcpkDllDirNameSet -Dir $m).Contains($stem)) { $where = $m; break } }
     }
     if ($where) {
         $w = Get-TcpkDllLoadDirWritable -Dir $where
@@ -766,18 +970,33 @@ function Resolve-TcpkDllPlantability {
     $inSys = Test-TcpkDllInSystemDirs -Stem $stem -Bitness $bits
     $w = $null
     $wt = 'writability not evaluated (writable=not-evaluated)'
-    if ($searchDir) {
-        $w = Get-TcpkDllLoadDirWritable -Dir $searchDir
+    $pick = Select-TcpkPlantSearchDir -Dirs $searchDirs
+    if ($pick.Dir) {
+        $searchDir = $pick.Dir
+        $w = $pick.Writable
         $wt = Format-TcpkDllWritable $w
     }
+    # A folder that is searched only on the strength of the application's deps.json is not measured.
+    $conf = 'Confirmed'
+    if ($nativeDirs -contains $searchDir) { $conf = 'Inferred' }
+    $firstTxt = 'the application directory is'
+    if ($nativeDirs -contains $searchDir) { $firstTxt = 'the native library folders of the deps.json and the assembly directory are' }
+    elseif ($addon -and $addon.SearchesApp) { $firstTxt = "the folder of the module and the application directory are" }
+    elseif ($addon) { $firstTxt = "$($addon.Runtime) loads the module so that the folder of the module is" }
+    elseif ($dl.ImporterDir) { $firstTxt = 'the directories its DependentLoadFlags add are' }
+    elseif ($pkg) { $firstTxt = 'the package and the folder of the program are' }
     if ($inSys -eq $true) {
-        return (& $make 'app-dir-lead' 'system32-name' 'system32-appdir-precedes' "$stem exists in the system directory of the scan host but is not a KnownDLL there; the application directory is searched before System32, so a copy planted in $searchDir wins: $searchDir is $wt" $searchDir $w 'Confirmed' $setSource)
+        return (& $make 'app-dir-lead' 'system32-name' 'system32-appdir-precedes' "$stem exists in the system directory of the scan host (System32/SysWOW64, System or the Windows directory) but is not a KnownDLL there; $firstTxt searched before them, so a copy planted in $searchDir wins: $searchDir is $wt" $searchDir $w $conf $setSource)
     }
 
     # 11. phantom
+    $reach = 'the search reaches the current directory and PATH'
+    if ($pkg) { $reach = 'the search ends in the folders of the package, the folder of the program and System32, without the current directory and PATH' }
+    elseif ($dl.Runtime) { $reach = "the search ends in the directories $($dl.Runtime) names when it loads the module, without the current directory and PATH" }
+    elseif ($dl.Restricted -and -not $dl.NoPlantDir) { $reach = 'the search ends in the directories its DependentLoadFlags name, without the current directory and PATH' }
     if ($Managed -and $impDir) { $wt = "$wt; the runtime probes the assembly directory $impDir by full path before the OS search" }
     if ($null -eq $inSys) {
-        return (& $make 'phantom-lead' 'phantom' 'phantom-resolves-nowhere' "$stem is not shipped beside the importer, not a KnownDLL and not side-by-side; the system directory could not be probed on this host (system-probe=skipped), so if it is absent there too the search reaches the current directory and PATH; $searchDir is $wt" $searchDir $w 'Inferred' $setSource)
+        return (& $make 'phantom-lead' 'phantom' 'phantom-resolves-nowhere' "$stem is not shipped beside the importer, not a KnownDLL and not side-by-side; the system directory could not be probed on this host (system-probe=skipped), so if it is absent there too $reach; $searchDir is $wt" $searchDir $w 'Inferred' $setSource)
     }
-    return (& $make 'phantom-lead' 'phantom' 'phantom-resolves-nowhere' "$stem resolves nowhere the loader looks (not shipped beside the importer, not a KnownDLL, not side-by-side, not in the system directory: system-resolved=false), so the search reaches the current directory and PATH; $searchDir is $wt" $searchDir $w 'Confirmed' $setSource)
+    return (& $make 'phantom-lead' 'phantom' 'phantom-resolves-nowhere' "$stem resolves nowhere the loader looks (not shipped beside the importer, not a KnownDLL, not side-by-side, not in the system directory: system-resolved=false), so $reach; $searchDir is $wt" $searchDir $w $conf $setSource)
 }

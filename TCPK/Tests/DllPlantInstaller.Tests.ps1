@@ -9,6 +9,7 @@
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
+    . (Join-Path (Split-Path $PSCommandPath -Parent) '_LoadSitePe.ps1')
 
     # PE builder copied from DllPlantNative.Tests.ps1 (itself from DllResolve / PeImportContract).
     function New-TestPe {
@@ -149,16 +150,32 @@ BeforeAll {
     #   -Sys    names present in the scan host system directory
     #   -Live   names in the live \KnownDlls directory
     #   -Grants Get-TcpkPlantGrants result; $null makes the ACL read throw
+    #   -Protected  directories that count as installed and closed to a standard user
+    #   -Identity   leaf name -> text of the process manifest embedded in that program
+    #   -Detection  EnableInstallerDetection: a value, 'unset' or 'denied'
+    #   -SlowMark   milliseconds it takes to look for the mark of a framework
+    #   -Throws     judging the LoadLibrary names fails
     function Invoke-Installer {
         param(
             [Parameter(Mandatory)][string]$ExePath,
             [bool]$Win = $true,
             [string[]]$Sys = @(),
             [string[]]$Live = @(),
-            $Grants = $null
+            $Grants = $null, [string[]]$Protected = @(), [hashtable]$Identity = @{}, $Detection = 'unset', [hashtable]$More = @{}, [switch]$Expired, [int]$SlowMark = 0, [switch]$Throws
         )
-        InModuleScope TCPK -Parameters @{ p = $ExePath; win = $Win; sys = $Sys; live = $Live; grants = $Grants } {
-            param($p, $win, $sys, $live, $grants)
+        InModuleScope TCPK -Parameters @{ p = $ExePath; win = $Win; sys = $Sys; live = $Live; grants = $Grants; x = @{ Closed = $Protected; Id = $Identity; Det = $Detection; More = $More; Expired = [bool]$Expired; Slow = $SlowMark; Throws = [bool]$Throws } } {
+            param($p, $win, $sys, $live, $grants, $x)
+            $script:TT_X = $x
+            if ($x.Closed.Count) { Mock Test-TcpkInstallerInProtectedDir { $script:TT_X.Closed -contains $Dir } }
+            if ($x.Id.Count) { Mock Get-TcpkPeManifestXml { $t = $script:TT_X.Id[[IO.Path]::GetFileName($Path)]; if ($t) { [pscustomobject]@{ Text = $t; Id = 1 } } } }
+            if ($x.Expired) { Mock Test-TcpkCheckBudgetExpired { $true } }
+            if ($x.Slow) { Mock Get-TcpkInstallerMarker { Start-Sleep -Milliseconds $script:TT_X.Slow; '' } }
+            if ($x.Throws) { Mock Get-TcpkRuntimeLoadOwnNames { throw 'no names' } }
+            Mock Get-TcpkRegValueRaw {
+                $v = $script:TT_X.Det
+                if ($Name -ne 'EnableInstallerDetection') { $v = 'unset' }
+                [pscustomobject]@{ Ok = ("$v" -ne 'denied'); KeyExists = $true; Found = ("$v" -notin 'unset', 'denied'); Key = $Key; Name = $Name; View = $View; Kind = 'DWord'; Value = $v; Error = '' }
+            }
             $script:TT_Win = $win; $script:TT_Sys = @($sys); $script:TT_Live = @($live); $script:TT_Grants = $grants
             Mock Test-TcpkIsWindows { $true }
             Mock Test-TcpkDllResolveOnWindows { $script:TT_Win }
@@ -169,7 +186,8 @@ BeforeAll {
             Mock Get-TcpkKnownDllRegistryNames { ,[string[]]@() }
             Clear-TcpkDllResolveCache -IncludeHostConstant
             $out = New-Object 'System.Collections.Generic.List[object]'
-            foreach ($f in @(Test-TcpkInstallerPlanting -Path $p)) { if ($f) { $out.Add($f) } }
+            $more = $x.More
+            foreach ($f in @(Test-TcpkInstallerPlanting -Path $p @more)) { if ($f) { $out.Add($f) } }
             Clear-TcpkDllResolveCache -IncludeHostConstant
             $out.ToArray()
         }
@@ -369,6 +387,205 @@ Describe 'Test-TcpkInstallerPlanting resolver wiring' {
             @(Test-TcpkInstallerPlanting -Path $p)
         })
         $r.Count | Should -Be 0
+    }
+}
+
+Describe 'Names a setup program passes to LoadLibrary' {
+    BeforeAll {
+        function New-Setup([string]$Dir, [object[]]$Calls = @(), [string[]]$Strings = @(), [string]$Name = 'setup.exe', [switch]$X86, [object[]]$Imports = @(), [string]$SectionName = '.rdata') {
+            $f = Join-Path (New-FixDir $Dir) $Name
+            New-LoadSitePe -Path $f -Calls $Calls -Strings $Strings -X86:$X86 -Imports $Imports -SectionName $SectionName
+            return $f
+        }
+        function Get-Dyn($R) { return @($R | Where-Object RuleId -eq 'installer.dynamic-load-name') }
+        $script:Kn = @('kernel32.dll')
+        $script:Inno = '<assembly><assemblyIdentity type="win32" name="JR.Inno.Setup" version="1.0.0.0"/></assembly>'
+        $script:Nsis = "<assembly><assemblyIdentity version='1.0.0.0' processorArchitecture='*' name='Nullsoft.NSIS.exehead' type='win32'/></assembly>"
+    }
+
+    It 'are one finding, MEDIUM without elevation' {
+        $exe = New-Setup 'dyn' @((Site 'ghost.dll'), (Site 'version.dll' 'LoadLibraryA'), (Site 'plug.dll' 'LoadLibraryExW' 0x1000))
+        $r = @(Invoke-Installer -ExePath $exe -Live $script:Kn -Sys 'version.dll' -Grants $script:GrantNone)
+        $r.Count | Should -Be 1
+        $f = (Get-Dyn $r)[0]
+        $f.Severity | Should -Be 'MEDIUM'
+        $f.Confidence | Should -Be 'Inferred'
+        $f.Evidence | Should -Match 'missing=ghost\.dll,plug\.dll; system-resident=version\.dll; call=LoadLibraryW at rva 0x[0-9A-F]+; execution-level=none'
+        $f.Evidence | Should -Not -Match 'uac-installer-detection|installer-framework|setdefaultdlldirectories'
+    }
+    It 'are HIGH when the manifest asks for elevation' {
+        $exe = New-Setup 'dyn-admin' @((Site 'version.dll'))
+        Set-Manifest -Exe $exe -Level 'requireAdministrator'
+        $f = (Get-Dyn (Invoke-Installer -ExePath $exe -Live $script:Kn -Sys 'version.dll' -Grants $script:GrantNone))[0]
+        $f.Severity | Should -Be 'HIGH'
+        $f.Description | Should -Match 'Administrator rights'
+    }
+    It 'are LOW when the image names SetDefaultDllDirectories' {
+        $exe = New-Setup 'dyn-dd' @((Site 'version.dll')) -Strings 'SetDefaultDllDirectories', 'KERNEL32'
+        Set-Manifest -Exe $exe -Level 'requireAdministrator'
+        $f = (Get-Dyn (Invoke-Installer -ExePath $exe -Live $script:Kn -Sys 'version.dll' -Grants $script:GrantNone))[0]
+        $f.Severity | Should -Be 'LOW'
+        $f.Evidence | Should -Match 'setdefaultdlldirectories=present'
+    }
+    It 'are not a finding when <Why>' -ForEach @(
+        @{ Why = 'the call keeps to System32'; Call = @('version.dll', 'LoadLibraryExW', 0x800) }
+        @{ Why = 'the file is mapped as data'; Call = @('version.dll', 'LoadLibraryExW', 0x2) }
+        @{ Why = 'the name has a path'; Call = @('C:\Windows\System32\version.dll', 'LoadLibraryW', 0) }
+        @{ Why = 'every process has the DLL'; Call = @('ntdll.dll', 'LoadLibraryW', 0) }
+        @{ Why = 'the DLL lies beside the installer'; Call = @('helper.dll', 'LoadLibraryW', 0) }
+    ) {
+        $exe = New-Setup 'dyn-no' @((Site $Call[0] $Call[1] $Call[2]))
+        [IO.File]::WriteAllText((Join-Path (Split-Path $exe -Parent) 'helper.dll'), 'x')
+        $r = @(Invoke-Installer -ExePath $exe -Live $script:Kn -Sys 'version.dll', 'ntdll.dll' -Grants $script:GrantNone)
+        @($r.RuleId) | Should -Be @('installer.imports-resolved')
+    }
+    It 'are recorded as not judged when the flags were not read, outside a protected directory' {
+        $exe = New-Setup 'dyn-flags' @((Site 'version.dll' 'LoadLibraryExW' -1))
+        $r = @(Invoke-Installer -ExePath $exe -Live $script:Kn -Sys 'version.dll' -Grants $script:GrantNone)
+        @($r.RuleId) | Should -Be @('installer.imports-resolved', 'installer.not-evaluated')
+        $r[1].Evidence | Should -Match 'setup\.exe for version\.dll: the flags were not read'
+        $r = @(Invoke-Installer -ExePath $exe -Live $script:Kn -Sys 'version.dll' -Grants $script:GrantNone -Protected (Split-Path $exe -Parent))
+        @($r.RuleId) | Should -Be @('installer.imports-resolved')
+    }
+    It 'are not repeated for a name of the import table' {
+        $exe = New-Setup 'dyn-both' @((Site 'dwmapi.dll')) -Imports @(@{ Dll = 'dwmapi.dll'; Names = @('F') })
+        $r = @(Invoke-Installer -ExePath $exe -Live $script:Kn -Sys 'dwmapi.dll' -Grants $script:GrantNone)
+        @($r.RuleId) | Should -Be @('installer.searchorder-import')
+    }
+    It 'are not taken from text that no call uses' {
+        $exe = New-Setup 'dyn-text' -Strings 'ghost.dll'
+        @((Invoke-Installer -ExePath $exe -Live $script:Kn -Grants $script:GrantNone).RuleId) | Should -Be @('installer.imports-resolved')
+    }
+
+    It 'are read from a program without a setup name by the mark of <Want>' -ForEach @(@{ Want = 'inno-setup' }, @{ Want = 'nsis' }, @{ Want = 'wix-burn' }) {
+        $sec = '.rdata'
+        $id = @{ 'other.exe' = '<assembly><assemblyIdentity name="Acme.Tool"/><!-- <assemblyIdentity name="JR.Inno.Setup"/> --></assembly>' }
+        if ($Want -eq 'wix-burn') { $sec = '.wixburn' } else { $id['Product-1.2.3.exe'] = @{ 'inno-setup' = $script:Inno; 'nsis' = $script:Nsis }[$Want] }
+        $exe = New-Setup "mark-$Want" @((Site 'version.dll')) -Name 'Product-1.2.3.exe' -SectionName $sec
+        $null = New-Setup "mark-$Want" @((Site 'version.dll')) -Name 'other.exe'
+        $r = @(Invoke-Installer -ExePath (Split-Path $exe -Parent) -Live $script:Kn -Sys 'version.dll' -Grants $script:GrantNone -Identity $id)
+        $r.Count | Should -Be 1
+        $r[0].File | Should -Be $exe
+        $r[0].Evidence | Should -Match "installer-framework=$Want"
+    }
+    It 'are not read from an uninstaller, which has the same mark: <Name>' -ForEach @(
+        @{ Name = 'unins000.exe' }, @{ Name = 'uninst.exe' }, @{ Name = 'Uninstall Acme.exe' }, @{ Name = 'acme-uninstaller.exe' }
+    ) {
+        $exe = New-Setup ('un-' + ($Name -replace '\W', '')) @((Site 'version.dll')) -Name $Name -Imports @(@{ Dll = 'dwmapi.dll'; Names = @('F') })
+        $id = @{ $Name = $script:Inno }
+        @(Invoke-Installer -ExePath (Split-Path $exe -Parent) -Live $script:Kn -Sys 'version.dll', 'dwmapi.dll' -Grants $script:GrantNone -Identity $id | Where-Object { $_ }).Count | Should -Be 0
+        (Get-Dyn (Invoke-Installer -ExePath $exe -Live $script:Kn -Sys 'version.dll', 'dwmapi.dll' -Grants $script:GrantNone -Identity $id)).Count | Should -Be 1
+    }
+}
+
+Describe 'Setup programs in a directory' {
+    It '<Name> is looked at by its name: <Want>' -ForEach @(
+        @{ Name = 'setup.exe'; Want = $true }, @{ Name = 'Acme Setup 1.2.3.exe'; Want = $true }, @{ Name = 'acme-installer.exe'; Want = $true }
+        @{ Name = 'acme.exe'; Want = $false }, @{ Name = 'reinstalled.exe'; Want = $false }
+    ) {
+        $at = New-FixDir ('name-' + ($Name -replace '\W', ''))
+        New-LoadSitePe -Path (Join-Path $at $Name)
+        @(Invoke-Installer -ExePath $at -Live 'kernel32.dll' -Grants $script:GrantNone).Count | Should -Be ([int]$Want)
+    }
+}
+
+Describe 'A setup or update program in its installation' {
+    It 'is one INFO record when a standard user cannot add files beside it' {
+        $at = New-FixDir 'installed'
+        New-LoadSitePe -Path (Join-Path $at 'updater.exe') -Calls @((Site 'ghost.dll')) -Imports @(@{ Dll = 'dwmapi.dll'; Names = @('F') }, @{ Dll = 'gone.dll'; Names = @('F') })
+        Set-Manifest -Exe (Join-Path $at 'updater.exe') -Level 'requireAdministrator'
+        $r = @(Invoke-Installer -ExePath $at -Live 'kernel32.dll' -Sys 'dwmapi.dll' -Grants $script:GrantNone -Protected $at)
+        @($r.RuleId) | Should -Be @('installer.protected-location')
+        $r[0].Severity | Should -Be 'INFO'
+        $r[0].Evidence | Should -Match 'updater\.exe; dir-writable=false'
+        $open = @(Invoke-Installer -ExePath $at -Live 'kernel32.dll' -Sys 'dwmapi.dll' -Grants $script:GrantNone)
+        @($open | Where-Object Severity -eq 'HIGH').Count | Should -Be 3
+    }
+    It '<Dir> writable=<W> read=<E> is protected: <Want>' -ForEach @(
+        @{ Dir = 'C:\Program Files\Acme'; W = $false; E = $true; Want = $true }
+        @{ Dir = 'C:\Program Files (x86)\Acme\bin'; W = $false; E = $true; Want = $true }
+        @{ Dir = 'C:\Windows\Installer'; W = $false; E = $true; Want = $true }
+        @{ Dir = 'C:\Program Files\Acme'; W = $true; E = $true; Want = $false }
+        @{ Dir = 'C:\Program Files\Acme'; W = $false; E = $false; Want = $false }
+        @{ Dir = 'C:\Windows\Temp'; W = $true; E = $true; Want = $false }
+        @{ Dir = 'C:\Users\me\Downloads'; W = $false; E = $true; Want = $false }
+        @{ Dir = 'C:\Program Files Acme'; W = $false; E = $true; Want = $false }
+    ) {
+        InModuleScope TCPK -Parameters @{ o = @{ Dir = $Dir; W = $W; E = $E } } {
+            param($o)
+            $script:TT_O = $o
+            Mock Get-TcpkMachineFixedEnv { [pscustomobject]@{ Ok = $true; Os64 = $true; Sources = @{}; Values = @{ SystemRoot = 'C:\Windows'; ProgramFiles64 = 'C:\Program Files'; ProgramFiles86 = 'C:\Program Files (x86)' } } }
+            Mock Get-TcpkDllLoadDirWritable { [pscustomobject]@{ Writable = $script:TT_O.W; By = ''; Evaluated = $script:TT_O.E; Why = '' } }
+            Test-TcpkInstallerInProtectedDir -Dir $o.Dir
+        } | Should -Be $Want
+    }
+}
+
+Describe 'UAC installer detection' {
+    It 'is shown as <Want> and does not change the severity' -ForEach @(
+        @{ Value = 1; Want = 'uac-installer-detection=1(elevation-likely)' }, @{ Value = 0; Want = 'uac-installer-detection=0' }
+        @{ Value = 'unset'; Want = 'uac-installer-detection=not-set' }, @{ Value = 'denied'; Want = 'uac-installer-detection=not-read' }
+    ) {
+        $exe = Join-Path (New-FixDir 'uac') 'setup.exe'
+        New-LoadSitePe -Path $exe -X86 -Calls @((Site 'ghost.dll')) -Imports @(@{ Dll = 'gone.dll'; Names = @('F') })
+        $r = @(Invoke-Installer -ExePath $exe -Live 'kernel32.dll' -Grants $script:GrantNone -Detection $Value)
+        $r.Count | Should -Be 2
+        foreach ($f in $r) {
+            $f.Severity | Should -Be 'MEDIUM'
+            ($f.Evidence -split '; ') | Should -Contain $Want
+        }
+    }
+    It 'is left out for <Why>' -ForEach @(@{ Why = 'a 64-bit program'; X86 = $false; Level = '' }, @{ Why = 'a declared level'; X86 = $true; Level = 'asInvoker' }) {
+        $exe = Join-Path (New-FixDir "uac-no-$X86") 'setup.exe'
+        New-LoadSitePe -Path $exe -X86:$X86 -Calls @((Site 'ghost.dll'))
+        if ($Level) { Set-Manifest -Exe $exe -Level $Level }
+        (Invoke-Installer -ExePath $exe -Live 'kernel32.dll' -Grants $script:GrantNone -Detection 1)[0].Evidence | Should -Not -Match 'uac-installer-detection'
+    }
+}
+
+Describe 'Setup programs that were not looked at' {
+    BeforeAll {
+        $script:Many = New-FixDir 'cover'
+        foreach ($n in 'setup1.exe', 'setup2.exe', 'setup3.exe') { New-LoadSitePe -Path (Join-Path $script:Many $n) }
+    }
+    It 'are counted when -MaxFiles cuts the list' {
+        $r = @(Invoke-Installer -ExePath $script:Many -Live 'kernel32.dll' -Grants $script:GrantNone -More @{ MaxFiles = 2 })
+        $f = @($r | Where-Object RuleId -eq 'installer.not-evaluated')[0]
+        $f.Confidence | Should -Be 'Skipped'
+        $f.Severity | Should -Be 'INFO'
+        $f.Evidence | Should -Match '1 more setup program\(s\) than -MaxFiles 2'
+        @($r | Where-Object RuleId -eq 'installer.imports-resolved')[0].Evidence | Should -Be 'inspected=2'
+    }
+    It 'are not counted as clean when they cannot be read' {
+        $exe = Join-Path (New-FixDir 'cover-bad') 'setup.exe'
+        [IO.File]::WriteAllText($exe, 'x' * 300)
+        $r = @(Invoke-Installer -ExePath $exe -Grants $script:GrantNone)
+        @($r.RuleId) | Should -Be @('installer.not-evaluated')
+        $r[0].Evidence | Should -Match 'setup\.exe \(not a readable program image\)'
+    }
+    It 'are named when the time runs out' {
+        $r = @(Invoke-Installer -ExePath $script:Many -Live 'kernel32.dll' -Grants $script:GrantNone -Expired)
+        @($r.RuleId) | Should -Be @('installer.not-evaluated')
+        $r[0].Evidence | Should -Match '^not evaluated \(3\): .*the time ran out'
+    }
+    It 'are not those found by name when the search for marks is slow' {
+        $at = New-FixDir 'cover-slow'
+        foreach ($n in 'a.exe', 'b.exe', 'setup.exe') { New-LoadSitePe -Path (Join-Path $at $n) -Calls @((Site 'ghost.dll')) }
+        $r = @(Invoke-Installer -ExePath $at -Live 'kernel32.dll' -Grants $script:GrantNone -SlowMark 2200 -More @{ MaxSeconds = 4 })
+        @($r | Where-Object RuleId -eq 'installer.dynamic-load-name').File | Should -Be (Join-Path $at 'setup.exe')
+        @($r | Where-Object RuleId -eq 'installer.not-evaluated')[0].Evidence | Should -Match '1 program\(s\) not looked at for the mark'
+    }
+    It 'keep their import findings when the LoadLibrary names cannot be judged' {
+        $exe = Join-Path (New-FixDir 'cover-throw') 'setup.exe'
+        New-LoadSitePe -Path $exe -Calls @((Site 'ghost.dll')) -Imports @(@{ Dll = 'gone.dll'; Names = @('F') })
+        $r = @(Invoke-Installer -ExePath $exe -Live 'kernel32.dll' -Grants $script:GrantNone -Throws)
+        @($r.RuleId) | Should -Be @('installer.plantable-import', 'installer.not-evaluated')
+        $r[1].Evidence | Should -Match 'LoadLibrary calls of .*setup\.exe \(no names\)'
+    }
+    It 'are named when their LoadLibrary calls could not be read' {
+        $exe = Join-Path (New-FixDir 'cover-arm') 'setup.exe'
+        New-LoadSitePe -Path $exe -Machine 0xAA64 -Calls @((Site 'ghost.dll'))
+        @(Invoke-Installer -ExePath $exe -Live 'kernel32.dll' -Grants $script:GrantNone | Where-Object RuleId -eq 'installer.not-evaluated')[0].Evidence | Should -Match 'LoadLibrary calls of .*setup\.exe'
     }
 }
 

@@ -23,6 +23,8 @@ function Test-TcpkMsiLaunchConditions {
       msi.launch-conditions-absent          LOW   No LaunchCondition rows at all.
       msi.launch-condition-no-platform-floor INFO Conditions exist, none reference a
                                                   Windows version property.
+      msi.launch-conditions.capped          INFO  More than 20 packages: the rest was not read.
+      msi.launch-conditions.unread          INFO  The package could not be opened or queried.
 
     Reads the MSI database through the same WindowsInstaller COM path Test-TcpkMsiCustomActions
     uses. Skipped cleanly when that COM object is unavailable.
@@ -45,8 +47,14 @@ function Test-TcpkMsiLaunchConditions {
         if ($item.Extension -ne '.msi') { return }
         $msiFiles = @($item)
     } else {
-        $msiFiles = @(Get-ChildItem -Path $Path -Recurse -Filter '*.msi' -File -ErrorAction SilentlyContinue |
-                      Select-Object -First 20)
+        # The safe walker: Get-ChildItem -Recurse follows a junction loop on Windows PowerShell 5.1.
+        $all = @(Get-TcpkChildItemSafe -Path $item.FullName -File | Where-Object { $_.Extension -eq '.msi' })
+        $msiFiles = @($all | Select-Object -First 20)
+        if ($all.Count -gt $msiFiles.Count) {
+            New-TcpkSkippedFinding -RuleId 'msi.launch-conditions.capped' `
+                -Title 'MSI launch-condition check stopped after 20 packages' `
+                -Reason "$($all.Count - $msiFiles.Count) of $($all.Count) packages under $($item.FullName) were not read, the first is $($all[$msiFiles.Count].FullName). Run the check on them directly."
+        }
     }
     if (-not $msiFiles.Count) { return }
 
@@ -60,25 +68,27 @@ function Test-TcpkMsiLaunchConditions {
 
     foreach ($msi in $msiFiles) {
         $conds = New-Object 'System.Collections.Generic.List[string]'
-        $readOk = $false
         try {
             $db   = $installer.OpenDatabase($msi.FullName, 0)
-            $view = $db.OpenView('SELECT `Condition`, `Description` FROM `LaunchCondition`')
+            # A query on a table the package does not have throws like any other failure, so the list of
+            # tables (_Tables, present in every package) says first whether LaunchCondition is there.
+            $view = $db.OpenView('SELECT `Name` FROM `_Tables` WHERE `Name` = ''LaunchCondition''')
             $view.Execute()
-            $readOk = $true
-            $rec = $view.Fetch()
-            while ($rec -ne $null) {
-                $c = "$($rec.StringData(1))"
-                if ($c -and $conds.Count -lt 12) { $conds.Add($c) }
+            if ($null -ne $view.Fetch()) {
+                $view = $db.OpenView('SELECT `Condition`, `Description` FROM `LaunchCondition`')
+                $view.Execute()
                 $rec = $view.Fetch()
+                while ($rec -ne $null) {
+                    $c = "$($rec.StringData(1))"
+                    if ($c -and $conds.Count -lt 12) { $conds.Add($c) }
+                    $rec = $view.Fetch()
+                }
             }
         } catch {
-            # A missing LaunchCondition table throws rather than returning no rows, which is
-            # itself the answer: the installer declares no conditions. Any other failure is
-            # not distinguishable here, so treat only an empty read as conclusive.
-            $readOk = $true
+            New-TcpkSkippedFinding -RuleId 'msi.launch-conditions.unread' `
+                -Title "MSI launch conditions not read: $($msi.Name)" -Reason "$($msi.FullName): $($_.Exception.Message)"
+            continue
         }
-        if (-not $readOk) { continue }
 
         if ($conds.Count -eq 0) {
             New-TcpkFinding -Module 'os' -RuleId 'msi.launch-conditions-absent' `

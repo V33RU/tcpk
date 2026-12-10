@@ -1,41 +1,73 @@
 function Test-TcpkComPrivilegeEscalation {
 <#
 .SYNOPSIS
-    C34. COM AppID privilege escalation surface: RunAs, weak DCOM permissions,
-    and auto-elevation markers.
+    C34. COM servers of the target that run out of process: the account they run under, who
+    may launch and call them, and classes that can be started elevated.
 
 .DESCRIPTION
-    Out-of-process COM servers (LocalServer32) can run under a different account
-    than the caller. If the AppID is misconfigured, any local user can activate
-    a COM object that runs as SYSTEM or a privileged service account, triggering
-    privileged operations without elevation.
+    An out-of-process COM server can run under another account than its caller. The AppID
+    decides which, and its two security descriptors decide who gets in.
 
-    Three checks:
+    Classes are read from HKLM\SOFTWARE\Classes\CLSID in the 64-bit and the 32-bit registry
+    view. HKCR is not used: it lays the registrations of the user who scans over the machine's.
+    With -Path a class is examined when its server file is below that directory. Covered are
+    LocalServer32 servers, services (AppID LocalService) and InprocServer32 DLLs whose AppID has
+    a DllSurrogate, which COM hosts in dllhost.exe. A DLL without a surrogate runs in its caller
+    and has no AppID identity.
 
-    1. AppID RunAs: if HKCR\AppID\{guid}\RunAs is set to a privileged identity
-       (NT AUTHORITY\SYSTEM, any service SID, "Interactive User" on a session
-       running as admin), a low-privilege caller can activate the server and
-       call its methods at that privilege level.
+    THE ACCOUNT. LocalService wins over RunAs, RunAs over the default, which is the user who
+    activates the class. Every severity below follows from the account that was read:
 
-    2. DCOM launch and access permissions: if LaunchPermission or AccessPermission
-       is absent (null DACL = everyone allowed) or grants launch/activate rights
-       to Everyone / Authenticated Users, any local user can activate the server.
-       A null DACL falls back to the machine-wide DefaultLaunchPermission, which
-       on default Windows installations allows all authenticated local users.
+                           RunAs   Launch grant  Access grant  no Launch / Access value
+      system, service      HIGH    HIGH          HIGH          MEDIUM lead
+      one named account    MEDIUM  MEDIUM        MEDIUM        MEDIUM lead      (all leads)
+      Interactive User     MEDIUM  MEDIUM        MEDIUM        MEDIUM lead      (all leads)
+      service key unread   -       MEDIUM        MEDIUM        MEDIUM lead      (all leads)
+      disabled service     -       LOW           LOW           INFO
+      the activating user  -       INFO          LOW           INFO
 
-    3. Elevation-capable marker: HKCR\AppID\{guid} with the Elevation\Enabled
-       DWORD = 1 marks a COM server as UAC auto-elevable. If combined with a
-       weak AppID DACL or writable registration path, this is an elevation bypass.
+    RunAs is INFO when both permission values are set and neither admits a broad group. A missing
+    value is INFO when the machine default that replaces it admits none either. For AccessPermission
+    that is the stock state.
 
-    The cmdlet locates CLSIDs registered by the target app using the same
-    registry query used by Test-TcpkComObjects, then traces them to their AppID.
+    ELEVATION. Elevation\Enabled=1 on the CLSID key lets a client ask for the class through the
+    elevation moniker. A class that is not part of Windows then shows a consent prompt, so the
+    flag alone is INFO. It matters when a standard user decides what runs after the prompt: the
+    server file can be replaced or created, or its registration can be changed. COM refuses the
+    elevated start of a class without a LocalizedString value (the name in the prompt) and of one
+    whose AppID sets an account, so for these the flag stays INFO.
+
+    Rules:
+      com.appid.runas                        see table  RunAs is set and used
+      com.appid.launch-perm-weak             see table  LaunchPermission grants a broad group
+      com.appid.access-perm-weak             see table  AccessPermission grants a broad group
+      com.appid.no-launch-perm               see table  machine default applies
+      com.appid.no-access-perm               see table  machine default applies
+      com.appid.perm-unparsed                INFO       descriptor could not be parsed (Skipped)
+      com.appid.auto-elevation               INFO       class can be started elevated
+      com.appid.elevated-server-plantable    HIGH       and a standard user controls its file
+      com.appid.elevated-key-writable        HIGH       and a standard user can repoint it. A lead
+                                                        when only the CLSID key is open, not the key
+                                                        that names the server
+      com.appid.not-evaluated                INFO       keys or ACLs that were not read (Skipped)
+
+    LIMITS
+      * Registration state only. No server is started and no method is called.
+      * A class that is tied to a service by its AppID alone, without a server file of its own in
+        the registration, has no path that ties it to the target and is not found.
+      * A server can replace the AccessPermission descriptor by calling CoInitializeSecurity.
+      * Without -Path classes are found by name. That ties nothing to the target, so every
+        finding is INFO.
 
 .PARAMETER NameLike
-    Substring to match in the CLSID InprocServer32/LocalServer32 value.
+    Text to look for in the server value. Used only without -Path.
 
 .PARAMETER Path
-    Target install directory. When set, only COM servers whose binary resolves
-    inside this path are inspected.
+    Install directory of the target (or a file in it). Only classes whose server file is below
+    it are examined.
+
+.EXAMPLE
+    Test-TcpkComPrivilegeEscalation -Path 'C:\Program Files\Acme'
 
 .OUTPUTS
     [TcpkFinding]
@@ -45,220 +77,247 @@ function Test-TcpkComPrivilegeEscalation {
 
     if (-not (Assert-TcpkWindows 'Test-TcpkComPrivilegeEscalation')) { return }
 
-    $terms = Get-TcpkNameTerms -NameLike $NameLike
-    if (-not $terms.Count) { return }
-
-    # Collect CLSIDs for the target product (same query pattern as Test-TcpkComObjects)
-    $regOut = [System.Collections.Generic.List[string]]::new()
-    foreach ($term in $terms) {
-        $o = & reg.exe query 'HKCR\CLSID' /s /f "$term" /d 2>$null
-        if ($o -and $LASTEXITCODE -eq 0) { $o | ForEach-Object { $regOut.Add($_) } }
+    $classes = @()
+    $unread = New-Object 'System.Collections.Generic.List[string]'
+    if ($Path) {
+        $found = Get-TcpkComTargetClasses -Root (Get-TcpkLoadPointRoot -Path $Path)
+        $classes = @($found.Classes)
+    } else {
+        $terms = @(Get-TcpkNameTerms -NameLike $NameLike)
+        if (-not $terms.Count) { return }
+        $found = Find-TcpkComClasses -Text $terms
+        $classes = @($found.Classes | Where-Object { @($_.Servers | Where-Object { Test-TcpkTermMatch -Text $_.Raw -Terms $terms }).Count })
     }
-    if (-not $regOut.Count) { return }
+    foreach ($u in @($found.Unread)) { $unread.Add($u) }
 
-    # Parse the reg output to extract (CLSID, binary path) pairs from LocalServer32 entries.
-    # We only care about out-of-process (LocalServer32) servers for privilege escalation;
-    # InprocServer32 runs in the caller's process and cannot cross a privilege boundary by itself.
-    $clsids = [System.Collections.Generic.Dictionary[string,string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $currentKey = $null
-    foreach ($line in $regOut) {
-        if ($line -match '^HKEY_CLASSES_ROOT\\(.+)$') { $currentKey = $matches[1]; continue }
-        if ($line -match '^\s+\(Default\)\s+REG_[A-Z_]+\s+(.+)$' -and $currentKey) {
-            $val = $matches[1]
-            if ($currentKey -notmatch '\\LocalServer32') { continue }
-            if (-not (Test-TcpkTermMatch -Text $val -Terms $terms)) { continue }
-            if ($Path -and -not (Test-TcpkPathUnderTarget -Value $val -InstallDir $Path)) { continue }
-            if ($currentKey -match '^CLSID\\([^\\]+)') { $clsids[$matches[1]] = $val }
+    # One finding about a class. Found by name only, it is INFO whatever it says.
+    function _Emit([string]$rule, [string]$severity, [string]$confidence, [hashtable]$f) {
+        $basis = 'established-footprint'
+        if (-not $Path) { $basis = 'name-match-only'; $severity = 'INFO' }
+        New-TcpkFinding -Module 'os' -RuleId $rule -Severity $severity -Confidence $confidence `
+            -Title $f.Title -File $f.File -Evidence $f.Evidence -Cwe $f.Cwe `
+            -AttributionBasis $basis -Subject $f.Subject -Description $f.Description -Fix $f.Fix
+    }
+
+    # Severity and confidence by Get-TcpkComAppIdentity Grade. The descriptor and the account are
+    # both read, so a grant is Confirmed where the account is known to be privileged or known not
+    # to be; in between what the account is worth is an assumption.
+    $grade = @{
+        'privileged'    = @{ RunAs = 'HIGH'; Launch = 'HIGH'; Access = 'HIGH'; Absent = 'MEDIUM'; Confidence = 'Confirmed' }
+        'other-account' = @{ RunAs = 'MEDIUM'; Launch = 'MEDIUM'; Access = 'MEDIUM'; Absent = 'MEDIUM'; Confidence = 'Inferred' }
+        'interactive'   = @{ RunAs = 'MEDIUM'; Launch = 'MEDIUM'; Access = 'MEDIUM'; Absent = 'MEDIUM'; Confidence = 'Inferred' }
+        'unknown'       = @{ RunAs = 'MEDIUM'; Launch = 'MEDIUM'; Access = 'MEDIUM'; Absent = 'MEDIUM'; Confidence = 'Inferred' }
+        'inactive'      = @{ RunAs = 'INFO'; Launch = 'LOW'; Access = 'LOW'; Absent = 'INFO'; Confidence = 'Confirmed' }
+        'caller'        = @{ RunAs = 'INFO'; Launch = 'INFO'; Access = 'LOW'; Absent = 'INFO'; Confidence = 'Confirmed' }
+    }
+    # The machine defaults a missing permission value falls back to, as 'open', 'closed' (no broad
+    # group) or 'unread'. Documented for a default that is not set: AccessPermission then admits only
+    # the account of the server and SYSTEM, LaunchPermission also every interactive user.
+    $default = @{ LaunchPermission = 'unread'; AccessPermission = 'unread' }
+    $ole = Read-TcpkRegKeyRaw -Key 'HKLM\SOFTWARE\Microsoft\Ole' -ValueName @('DefaultLaunchPermission', 'DefaultAccessPermission')
+    if ($ole.Ok) {
+        foreach ($n in @($default.Keys)) {
+            $v = Get-TcpkServiceDllRegValue -Read $ole -Name "Default$n"
+            if (-not $v -or -not $v.Value) { $default[$n] = $(if ($n -eq 'AccessPermission') { 'closed' } else { 'open' }); continue }
+            $sd = Get-TcpkComSdLowPrivAces -Binary $v.Value
+            if ($sd.Ok) { $default[$n] = $(if (@($sd.BadAces).Count) { 'open' } else { 'closed' }) }
         }
     }
-    if (-not $clsids.Count) { return }
+    $seenApp = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $seenUp = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
-    # Privileged RunAs values: SYSTEM and service accounts.
-    $privilegedRunAsRx = '(?i)(nt authority\\system|localservice|networkservice|' +
-                         'interactive user|nt service\\|svchost)'
+    foreach ($c in $classes) {
+        $id = Get-TcpkComAppIdentity -AppId $c.AppId -View $c.View
+        # Documented for RunAs: COM connects to a server that runs as SYSTEM, it does not start one.
+        if ($id.Kind -eq 'runas' -and $id.Class -eq 'system') { $id.Text = 'RunAs is LocalSystem. COM does not start a server under that account, it connects callers to an instance that something else started as LocalSystem.' }
+        foreach ($u in @($id.Unread)) { $unread.Add($u) }
 
-    $seenAppId = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        # The servers that run out of process. A service has no server file in the registration.
+        $hosted = @(foreach ($s in @($c.Servers)) {
+            $l = Get-TcpkComServerLoader -Class $c -Server $s -Identity $id
+            if ($l.Used -and $l.OutOfProcess) { [pscustomobject]@{ Server = $s; Loader = $l } }
+        })
+        if (-not $hosted.Count -and $id.Kind -ne 'service') { continue }
 
-    foreach ($clsid in $clsids.Keys) {
-        $serverBin = $clsids[$clsid]
+        $viewText = ''
+        if ($c.View -eq '32') { $viewText = ', 32-bit view' }
+        $tokens = New-Object 'System.Collections.Generic.List[string]'
+        $tokens.Add("clsid=$($c.Clsid)")
+        $tokens.Add("view=$($c.View)")
+        $first = @(@($hosted | Where-Object { $_.Server.InTree }) + $hosted)[0]
+        if ($first) {
+            $tokens.Add("server-key=$($first.Server.SubKey)")
+            $tokens.Add("server=$(ConvertTo-TcpkEvidenceText $first.Server.Raw)")
+        }
+        if ($id.Service) { $tokens.Add("service=$(ConvertTo-TcpkEvidenceText $id.Service)") }
+        elseif ($id.HasSurrogate -and $first -and $first.Server.SubKey -eq 'InprocServer32') { $tokens.Add("surrogate=$(if ($id.Surrogate) { ConvertTo-TcpkEvidenceText $id.Surrogate } else { 'dllhost.exe' })") }
+        $tokens.Add("runs-as=$(if ($id.Account) { ConvertTo-TcpkEvidenceText $id.Account } else { $id.Kind })")
+        # A reader of the evidence takes the first loader-class, so an elevated finding starts from
+        # $about and adds its own.
+        $about = $tokens.ToArray() -join '; '
+        $ev = "$about; loader-class=$($id.Class)"
 
-        # Resolve AppID for this CLSID
-        $appId = $null
-        try {
-            $appId = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\CLSID\$clsid" `
-                          -Name AppID -ErrorAction Stop).AppID
-        } catch { }
+        # ---- AppID: account and permissions ---------------------------------------
+        # One AppID usually serves many classes and reads the same in both views: report it once.
+        $sig = "$($id.AppId)|$($id.RunAs)|$($id.Service)|$($id.Grade)"
+        foreach ($b in @($id.Launch, $id.Access)) { $sig += '|' + $(if ($b -is [byte[]]) { [BitConverter]::ToString($b) } else { "$b" }) }
+        if ($id.Exists -and $seenApp.Add($sig)) {
+            $g = $grade[$id.Grade]
+            $sds = @{}
+            if ($id.Launch) { $sds.LaunchPermission = Get-TcpkComSdLowPrivAces -Binary $id.Launch }
+            if ($id.Access) { $sds.AccessPermission = Get-TcpkComSdLowPrivAces -Binary $id.Access }
 
-        # ---- Check 1: AppID RunAs ----
-        if ($appId) {
-            if (-not $seenAppId.Add($appId)) { continue }
-
-            $runAs = $null
-            try {
-                $runAs = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\AppID\$appId" `
-                              -Name RunAs -ErrorAction Stop).RunAs
-            } catch { }
-
-            if ($runAs) {
-                $isPrivileged = $runAs -match $privilegedRunAsRx
-
-                New-TcpkFinding -Module 'os' -RuleId 'com.appid.runas' `
-                    -Severity $(if ($isPrivileged) { 'HIGH' } else { 'MEDIUM' }) `
-                    -Confidence $(if ($isPrivileged) { 'Confirmed' } else { 'Inferred' }) `
-                    -Title "COM AppID $appId RunAs='$runAs' (CLSID $clsid)" `
-                    -File "HKCR\AppID\$appId" `
-                    -Evidence "CLSID=$clsid Binary=$serverBin RunAs=$runAs" `
-                    -Cwe @('CWE-269','CWE-732') `
-                    -Description ("The COM AppID has RunAs='$runAs', meaning the out-of-process " +
-                        "COM server (CLSID $clsid, $serverBin) runs under that account regardless " +
-                        "of the calling user's privilege level. " +
-                        $(if ($isPrivileged) {
-                            "This is a privileged RunAs value. Any user who can activate this COM " +
-                            "object can call its methods with the server running as " + $runAs + ". " +
-                            "If any method performs a privileged action (write to HKLM, create a " +
-                            "file in a protected directory, start a service, etc.), this is a local " +
-                            "privilege escalation primitive. Check the DCOM launch/access permissions " +
-                            "next: if they allow standard users to activate the server, this is confirmed LPE."
-                        } else {
-                            "Verify the RunAs account does not have privilege above what callers " +
-                            "should be able to exercise. If callers are restricted users and the " +
-                            "RunAs account has admin/service-level privilege, review each exposed " +
-                            "COM method for privileged operations."
-                        })) `
-                    -Fix ('Restrict DCOM launch permissions to admin-only if the server runs as a ' +
-                        'privileged account (set LaunchPermission DACL via dcomcnfg.exe or ' +
-                        'OleView). Alternatively, remove the RunAs value and let the server run ' +
-                        'as the calling user (requires design change if the service functionality ' +
-                        'needs elevated access).')
+            if ($id.Kind -eq 'runas') {
+                $runSev = $g.RunAs
+                $who = 'Who may launch and call it is decided by the two permission values of the AppID.'
+                if (@($sds.Values | Where-Object { $_.Ok -and -not @($_.BadAces).Count }).Count -eq 2) {
+                    $runSev = 'INFO'
+                    $who = 'Both permission values of the AppID are set and admit no broad group, so an ordinary user is not let in.'
+                }
+                $what = 'Whoever may launch and call the server uses that account through its methods. If a method writes files or registry keys, starts programs or returns data the caller could not read, the caller gets the effect with the rights of that account.'
+                _Emit 'com.appid.runas' $runSev $g.Confidence @{
+                    Title = "COM AppID $($id.AppId) RunAs='$($id.RunAs)' (CLSID $($c.Clsid)$viewText)"
+                    File = $id.Key; Subject = "$($id.Key)\RunAs"; Evidence = "$ev; RunAs=$(ConvertTo-TcpkEvidenceText $id.RunAs)"; Cwe = @('CWE-269', 'CWE-732')
+                    Description = "$($id.Text) $what $who"
+                    Fix = 'Remove RunAs if the server can work with the rights of its caller. If it cannot, restrict LaunchPermission and AccessPermission of the AppID to the accounts that need the server, and check the caller in every method that does privileged work.'
+                }
             }
 
-            # ---- Check 2: DCOM launch/access permissions ----
-            $launchPerm = $null; $accessPerm = $null
-            try {
-                $appIdProps = Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\AppID\$appId" -ErrorAction Stop
-                $launchPerm = $appIdProps.LaunchPermission
-                $accessPerm = $appIdProps.AccessPermission
-            } catch { }
-
-            # An EXPLICIT descriptor that grants a broad principal. This used to be
-            # invisible: the only test was "is LaunchPermission absent", so an AppID that
-            # set one and opened it to Everyone produced no finding at all, while the
-            # safer case of leaving it unset did. AccessPermission was read from the
-            # registry and then never looked at. Both are graded now, and an explicit
-            # permissive descriptor outranks an absent one because it is a deliberate
-            # setting rather than an inherited default.
-            foreach ($permCheck in @(
-                @{ Name = 'LaunchPermission'; Value = $launchPerm; Rule = 'com.appid.launch-perm-weak'
-                   What = 'launch and activate' }
-                @{ Name = 'AccessPermission'; Value = $accessPerm; Rule = 'com.appid.access-perm-weak'
-                   What = 'call into an already-running instance of' }
-            )) {
-                if (-not $permCheck.Value) { continue }
-                $sdInfo = Get-TcpkComSdLowPrivAces -Binary $permCheck.Value
-                if (-not $sdInfo.Ok) {
-                    New-TcpkFinding -Module 'os' -RuleId 'com.appid.perm-unparsed' `
-                        -Severity 'INFO' -Confidence 'Skipped' `
-                        -Title "COM AppID $appId $($permCheck.Name) could not be parsed" `
-                        -File "HKCR\AppID\$appId" `
-                        -Evidence "CLSID=$clsid; $($permCheck.Name) present but not a readable security descriptor" `
-                        -Fix 'Inspect the AppID with dcomcnfg.exe or OleViewDotNet by hand.'
+            foreach ($perm in @(
+                    @{ Name = 'LaunchPermission'; Value = $id.Launch; Grade = $g.Launch; Weak = 'com.appid.launch-perm-weak'; None = 'com.appid.no-launch-perm'
+                       May = 'launch or activate the server'; Default = 'DefaultLaunchPermission'
+                       Stock = 'On a stock Windows that lets every interactively logged-on user start it.' }
+                    @{ Name = 'AccessPermission'; Value = $id.Access; Grade = $g.Access; Weak = 'com.appid.access-perm-weak'; None = 'com.appid.no-access-perm'
+                       May = 'call a running instance of the server, also one that somebody else started'; Default = 'DefaultAccessPermission'
+                       Stock = 'On a stock Windows that admits SYSTEM, administrators and the account of the server itself, but the server can set another descriptor with CoInitializeSecurity.' }
+                )) {
+                if (-not $perm.Value) {
+                    $absent = $g.Absent
+                    if ($default[$perm.Name] -eq 'closed') { $absent = 'INFO' }
+                    _Emit $perm.None $absent 'Inferred' @{
+                        Title = "COM AppID $($id.AppId) has no explicit $($perm.Name) (falls back to machine default$viewText)"
+                        File = $id.Key; Subject = "$($id.Key)\$($perm.Name)"; Evidence = "$ev; $($perm.Name) value absent; machine-default=$($default[$perm.Name])"; Cwe = @('CWE-732', 'CWE-269')
+                        Description = "$($id.Text) The AppID does not say who may $($perm.May), so $($perm.Default) under HKLM\SOFTWARE\Microsoft\Ole decides. $($perm.Stock) The machine value is reported separately (com.machine-default-perms-weak) when it is open."
+                        Fix = "Set an explicit $($perm.Name) on the AppID that names only the accounts that need the server (dcomcnfg.exe, Component Services)."
+                    }
                     continue
                 }
-                if (@($sdInfo.BadAces).Count -eq 0) { continue }
-
-                $aceList = (@($sdInfo.BadAces) | Select-Object -First 3) -join ' '
-                New-TcpkFinding -Module 'os' -RuleId $permCheck.Rule `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
-                    -Title "COM AppID $appId $($permCheck.Name) grants a broad principal" `
-                    -File "HKCR\AppID\$appId" `
-                    -Evidence "CLSID=$clsid; Binary=$serverBin; risky ACEs: $aceList; SDDL=$($sdInfo.Sddl)" `
-                    -Cwe @('CWE-284','CWE-732','CWE-269') `
-                    -Description ("The AppID sets an explicit $($permCheck.Name) and that descriptor " +
-                        'allows Everyone, Authenticated Users, Users, INTERACTIVE or ANONYMOUS. This ' +
-                        'server has a privileged RunAs, so any local account matching one of those ' +
-                        'groups can ' + $permCheck.What + ' a process running at that privilege. ' +
-                        'The security descriptor is the only thing standing between a standard user ' +
-                        'and the server, and it is open. Unlike a missing value, which merely inherits ' +
-                        'the machine default, this was set deliberately and reads as intentional. ' +
-                        'Confirm by calling CoCreateInstance(CLSCTX_LOCAL_SERVER) on the CLSID from a ' +
-                        'standard user session and checking whether the server starts.') `
-                    -Fix ("Restrict the AppID $($permCheck.Name) to Administrators or the specific " +
-                        'service SID that needs it, using dcomcnfg.exe (Component Services) or ' +
-                        'OleViewDotNet. Removing the value is NOT a fix: it falls back to the ' +
-                        'machine-wide default, which on a stock install already allows Authenticated ' +
-                        'Users to launch locally.')
-            }
-
-            # A missing AccessPermission inherits the machine default the same way a missing
-            # LaunchPermission does, and was never reported.
-            if (-not $accessPerm) {
-                New-TcpkFinding -Module 'os' -RuleId 'com.appid.no-access-perm' `
-                    -Severity 'MEDIUM' -Confidence 'Inferred' `
-                    -Title "COM AppID $appId has no explicit AccessPermission (falls back to machine default)" `
-                    -File "HKCR\AppID\$appId" `
-                    -Evidence "CLSID=$clsid; AccessPermission value absent" `
-                    -Cwe @('CWE-732','CWE-269') `
-                    -Description ('The AppID has no AccessPermission registry value, so calls into a ' +
-                        'running instance are governed by the machine-wide DefaultAccessPermission ' +
-                        'under HKLM\SOFTWARE\Microsoft\Ole. LaunchPermission controls who may START ' +
-                        'the server; AccessPermission controls who may CALL it once it is running, ' +
-                        'including an instance started by somebody else. A server with a privileged ' +
-                        'RunAs and no explicit AccessPermission can therefore be reachable by a ' +
-                        'standard user even when launch is locked down.') `
-                    -Fix ('Set an explicit AccessPermission on the AppID restricting calls to the ' +
-                        'accounts that need them, via dcomcnfg.exe or OleViewDotNet.')
-            }
-
-            # NULL LaunchPermission = falls back to machine DefaultLaunchPermission
-            # which on default Windows allows Authenticated Users to launch locally.
-            if (-not $launchPerm) {
-                New-TcpkFinding -Module 'os' -RuleId 'com.appid.no-launch-perm' `
-                    -Severity 'MEDIUM' -Confidence 'Inferred' `
-                    -Title "COM AppID $appId has no explicit LaunchPermission (falls back to machine default)" `
-                    -File "HKCR\AppID\$appId" `
-                    -Evidence "CLSID=$clsid; LaunchPermission value absent" `
-                    -Cwe @('CWE-732','CWE-269') `
-                    -Description ('The AppID has no LaunchPermission registry value. DCOM falls back ' +
-                        'to the machine-wide DefaultLaunchPermission (HKLM\SOFTWARE\Microsoft\Ole). ' +
-                        'On default Windows installations this allows all Authenticated Users to ' +
-                        'launch COM servers locally. If the server runs as a privileged account ' +
-                        '(see RunAs), this allows any authenticated user to activate it. ' +
-                        'Confirm by checking the machine DefaultLaunchPermission SDDL and whether ' +
-                        'standard user accounts can CoCreateInstance(CLSCTX_LOCAL_SERVER) this CLSID.') `
-                    -Fix ('Set an explicit LaunchPermission on the AppID that restricts launch to ' +
-                        'Administrators or a specific service SID. Use dcomcnfg.exe (Component Services) ' +
-                        'or OleViewDotNet to set the DCOM application''s Launch and Activation ' +
-                        'Permissions to Administrators only.')
-            }
-
-            # ---- Check 3: Auto-elevation marker ----
-            $elevEnabled = $null
-            try {
-                $elevEnabled = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\AppID\$appId\Elevation" `
-                                    -Name Enabled -ErrorAction Stop).Enabled
-            } catch { }
-
-            if ($elevEnabled -eq 1) {
-                New-TcpkFinding -Module 'os' -RuleId 'com.appid.auto-elevation' `
-                    -Severity 'HIGH' -Confidence 'Confirmed' `
-                    -Title "COM AppID $appId has Elevation\Enabled=1 (UAC auto-elevation)" `
-                    -File "HKCR\AppID\$appId\Elevation" `
-                    -Evidence "CLSID=$clsid; Binary=$serverBin; Elevation\Enabled=1" `
-                    -Cwe @('CWE-269','CWE-250') `
-                    -Description ('The COM AppID has the Elevation\Enabled DWORD set to 1, marking it ' +
-                        'as a UAC auto-elevable COM server. When a standard-user caller activates ' +
-                        'this CLSID, Windows automatically elevates the COM server without a UAC ' +
-                        'prompt (for built-in Windows components) or shows a UAC prompt (for ' +
-                        'third-party). If the server binary path is writable by a standard user ' +
-                        '(binary planting) or the CLSID registration path is writable (COM hijack), ' +
-                        'an attacker can replace the server binary and achieve silent elevation. ' +
-                        'Check the binary path ACL and the CLSID registration key ACL for ' +
-                        'non-admin write access.') `
-                    -Fix ('Ensure the binary pointed to by LocalServer32 is stored in a path ' +
-                        'writable only by SYSTEM/Administrators. Verify the CLSID and AppID ' +
-                        'registry keys have admin-only write ACLs. If the server does not need ' +
-                        'auto-elevation, remove the Elevation\Enabled value.')
+                $sd = $sds[$perm.Name]
+                if (-not $sd.Ok) {
+                    _Emit 'com.appid.perm-unparsed' 'INFO' 'Skipped' @{
+                        Title = "COM AppID $($id.AppId) $($perm.Name) could not be parsed"
+                        File = $id.Key; Subject = "$($id.Key)\$($perm.Name)"; Evidence = "$ev; $($perm.Name) present but not a readable security descriptor"; Cwe = @()
+                        Description = "The value is set but is not a security descriptor this scan can read, so who may $($perm.May) is not known."
+                        Fix = 'Inspect the AppID with dcomcnfg.exe by hand.'
+                    }
+                    continue
+                }
+                if (-not @($sd.BadAces).Count) { continue }
+                $bound = 'The caller is another account than the server, so the descriptor is what separates them.'
+                if ($id.Grade -eq 'caller') { $bound = 'The server has no account of its own, so starting it gains the caller nothing. Calling into an instance another user started is what the grant is worth.' }
+                elseif ($id.Grade -eq 'inactive') { $bound = 'As long as that is so, nobody reaches the server.' }
+                elseif ($id.Grade -eq 'unknown') { $bound = 'Without the account it is not known whether the grant crosses a boundary.' }
+                _Emit $perm.Weak $perm.Grade $g.Confidence @{
+                    Title = "COM AppID $($id.AppId) $($perm.Name) grants a broad principal (CLSID $($c.Clsid)$viewText)"
+                    File = $id.Key; Subject = "$($id.Key)\$($perm.Name)"; Cwe = @('CWE-284', 'CWE-732', 'CWE-269')
+                    Evidence = "$ev; risky ACEs: $(@($sd.BadAces | Select-Object -First 3) -join ' '); SDDL=$($sd.Sddl)"
+                    Description = "$($id.Text) The $($perm.Name) of its AppID is set explicitly and lets Everyone, Authenticated Users, Users, INTERACTIVE or ANONYMOUS $($perm.May). $bound The descriptor and the account were read on this host; no call was made."
+                    Fix = "Restrict $($perm.Name) of the AppID to administrators or to the accounts that need the server (dcomcnfg.exe, Component Services). Deleting the value is not a fix: the machine default then applies."
+                }
             }
         }
+
+        # ---- Elevation moniker ------------------------------------------------------
+        if (-not $c.Elevated -and $id.ElevationFlag -and $seenUp.Add("app|$($id.AppId)")) {
+            _Emit 'com.appid.auto-elevation' 'INFO' 'Confirmed' @{
+                Title = "COM AppID $($id.AppId) carries Elevation\Enabled=1, which COM reads from the CLSID key"
+                File = "$($id.Key)\Elevation"; Subject = "$($id.Key)\Elevation"; Evidence = "$ev; Elevation\Enabled=1; location=appid"; Cwe = @('CWE-269')
+                Description = 'The flag is documented for the CLSID key. On the AppID key it has no documented effect, and the class does not carry it, so the class is not expected to start elevated. It is recorded because the vendor meant it to.'
+                Fix = 'Delete the value from the AppID key.'
+            }
+        }
+        if (-not $c.Elevated) { continue }
+        # Documented (CO_E_RUNAS_VALUE_MUST_BE_AAA): the elevation moniker refuses a class with any
+        # identity but "activate as activator", and (CO_E_MISSING_DISPLAYNAME) one without a
+        # LocalizedString value.
+        $shown = Get-TcpkRegValueRaw -Key $c.Key -Name 'LocalizedString' -View $c.View
+        if (-not $shown.Ok) { $unread.Add("$(Format-TcpkRegKeyView $c.Key $c.View) ($($shown.Error))"); continue }
+        $named = ("$($shown.Value)".Trim() -ne '')
+        $usable = ($id.Kind -eq 'launching-user' -and $named)
+        if ($seenUp.Add("class|$($c.Clsid)|$usable|$(@($hosted | ForEach-Object { $_.Server.Target.Path }) -join '|')")) {
+            $now = 'A client can ask COM to start this class with an administrator token. Windows shows a consent prompt first unless the class is on its own list of approved Windows classes, so the flag alone gives a standard user nothing. What runs after the prompt is the registered server file.'
+            $can = 'can be started elevated'
+            if (-not $usable) {
+                $can = 'is marked for elevated start, which COM refuses'
+                $now = "The class is marked for elevated start, but its AppID sets the account of the server, and COM refuses elevated activation in that case. $($id.Text)"
+                if (-not $named) { $now = 'The class is marked for elevated start, but its key has no LocalizedString value, the name the consent prompt shows. COM refuses elevated activation in that case.' }
+            }
+            _Emit 'com.appid.auto-elevation' 'INFO' 'Confirmed' @{
+                Title = "COM class $($c.Clsid) $can (Elevation\Enabled=1$viewText)"
+                File = "$($c.Key)\Elevation"; Subject = "$($c.Key)\Elevation"; Evidence = "$ev; Elevation\Enabled=1; location=clsid; usable=$("$usable".ToLowerInvariant())"; Cwe = @('CWE-269')
+                Description = $now
+                Fix = 'Remove Elevation\Enabled if no client uses the elevation moniker. Otherwise keep the server file, its directory and the CLSID key writable by administrators only.'
+            }
+        }
+        if (-not $usable) { continue }
+
+        $loader = "loader=com:$($c.Clsid):elevated; loader-class=elevated"
+        # Whoever can change a server key names another file. Whoever can change only the class key
+        # can add TreatAs or name another AppID. What an elevated start makes of that is not
+        # documented, so it is a lead, and the server keys are asked first.
+        foreach ($q in @(@($hosted | ForEach-Object { @{ Key = $_.Server.Key; Need = 'SetValue' } }) + @(@{ Key = $c.Key; Need = 'Any' }))) {
+            $k = Get-TcpkKeyWriteGrants -Key $q.Key -View $c.View -Need $q.Need
+            if (-not $k.Ok) { $unread.Add("ACL of $(Format-TcpkRegKeyView $q.Key $c.View) ($($k.Error))"); continue }
+            if (-not @($k.Grants).Count -or -not $seenUp.Add("key|$($c.View)|$($c.Clsid)")) { continue }
+            $conf = 'Confirmed'
+            $verb = 'repoint'
+            $then = 'the registry key that names its server can be changed by a standard user. The next time an administrator approves the elevation prompt of this class, COM starts what the changed key names with an administrator token.'
+            if ($q.Key -eq $c.Key) {
+                $conf = 'Inferred'
+                $verb = 'change the CLSID key of'
+                $then = 'a standard user can change its CLSID key, which is not the key that names the server. A TreatAs subkey or another AppID there redirects an ordinary activation. Whether an elevated one follows it was not established.'
+            }
+            _Emit 'com.appid.elevated-key-writable' 'HIGH' $conf @{
+                Title = "A standard user can $verb COM class $($c.Clsid), which can be started elevated$viewText"
+                File = (Format-TcpkRegKeyView $q.Key $c.View); Subject = (Format-TcpkRegKeyView $q.Key $c.View); Cwe = @('CWE-732', 'CWE-269')
+                Evidence = "$about; Elevation\Enabled=1; key=$($q.Key); grants=$(ConvertTo-TcpkEvidenceText (@($k.Grants | Select-Object -First 4) -join ' , ')); $loader; boundary=true"
+                Description = "The class is marked for elevated start, and $then The flag and the key permissions were read on this host; nothing was activated."
+                Fix = 'Remove the write grant from the CLSID key and its subkeys, so that they inherit the permissions of HKLM\SOFTWARE\Classes.'
+            }
+        }
+
+        foreach ($h in $hosted) {
+            $s = $h.Server
+            $w = Get-TcpkLoadTargetGrants -Target $s.Target
+            if ($w.State -eq 'network' -or $w.State -eq 'unresolved') { $unread.Add("server file $(ConvertTo-TcpkEvidenceText $s.Raw 160) of $($c.Clsid) ($($w.State))"); continue }
+            if (-not $w.How) {
+                if (-not $w.AclOk -and $w.State -ne 'not-a-file') { $unread.Add("ACL of $($s.Target.Path)") }
+                continue
+            }
+            if (-not $seenUp.Add("file|$($c.Clsid)|$($s.Target.Path)")) { continue }
+            $conf = 'Confirmed'
+            if (-not $s.Verified) { $conf = 'Inferred' }
+            $plant = ''
+            if ($w.Item -eq 'dir') { $plant = "plant-dir=$(ConvertTo-TcpkEvidenceText $w.Object); " }
+            $verb = 'replace the'
+            if ($w.How -eq 'create') { $verb = 'create the missing' }
+            _Emit 'com.appid.elevated-server-plantable' 'HIGH' $conf @{
+                Title = "A standard user can $verb server file of COM class $($c.Clsid), which can be started elevated: $(Get-TcpkWinPathLeaf $s.Target.Path)"
+                File = "$($s.Target.Path)"; Subject = "$($s.Target.Path)"; Cwe = @('CWE-732', 'CWE-427', 'CWE-269')
+                Evidence = "$about; Elevation\Enabled=1; resolved=$(ConvertTo-TcpkEvidenceText $s.Target.Path); target-state=$($w.State); how=$($w.How); item=$($w.Item); ${plant}grants=$(ConvertTo-TcpkEvidenceText (@($w.Grants | Select-Object -First 4) -join ' , ')); $loader; boundary=true"
+                Description = "The class is marked for elevated start. $(Format-TcpkLoadTargetHow $w) The next time an administrator approves the elevation prompt of this class, that file runs with an administrator token. The registration and the permissions were read on this host; nothing was activated."
+                Fix = 'Install the server in a directory only administrators can write and register that path. If the class is no longer shipped, delete its registration.'
+            }
+        }
+    }
+
+    if ($unread.Count) {
+        $list = @($unread | Select-Object -Unique)
+        New-TcpkFinding -Module 'os' -RuleId 'com.appid.not-evaluated' -Severity 'INFO' -Confidence 'Skipped' `
+            -Title "COM server check: $($list.Count) item(s) could not be read" `
+            -File "$script:TcpkComClassesKey\CLSID" `
+            -Evidence (ConvertTo-TcpkEvidenceText (@($list | Select-Object -First 12) -join ' , ') 1500) `
+            -Description 'These registry keys, files or permissions were not read, so nothing is known about the COM servers behind them. They are not clean results.' `
+            -Fix 'Run the check again from an elevated session, or look at the listed items by hand.'
     }
 }

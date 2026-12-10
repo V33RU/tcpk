@@ -200,6 +200,11 @@ BeforeAll {
             param($d, $win, $grants, $insys, $live)
             $script:TT_Win = $win; $script:TT_Grants = $grants; $script:TT_InSys = $insys; $script:TT_Live = @($live)
             Mock Test-TcpkDllResolveOnWindows { $script:TT_Win }
+            Mock Get-TcpkTargetComHosts { [pscustomobject]@{ State = 'evaluated'; Hosts = @(); Unread = @() } }
+            # The services and tasks of this host are not read, so a writable directory stays HIGH.
+            Mock Get-TcpkLoaderHostIndex { $s = 'not-evaluated'; if ($script:TT_Win) { $s = 'failed' }; [pscustomobject]@{ Map = @{}; Services = $s; Tasks = $s; ServiceDlls = $s } }
+            Mock Get-TcpkMachinePathPlantDirs { }
+            Mock Get-TcpkMachinePathGaps { }
             Mock Test-TcpkDllResolveOs64 { $true }
             Mock Get-TcpkPlantGrants { if ($null -eq $script:TT_Grants) { throw 'ACL read failed' }; $script:TT_Grants }
             Mock Test-TcpkDllInSystemDirs { if ($script:TT_Win) { $script:TT_InSys } else { $null } }
@@ -275,7 +280,9 @@ Describe 'Test-TcpkDllSideload resolver gating' {
         $null = New-TestPe -Path (Join-Path $d 'app.exe') -Imports @(@{ Dll = 'VERSION.dll'; Names = @('GetFileVersionInfoW') })
         $f = Invoke-Sideload -Dir $d -Win -Grants $script:GrantNone -InSys $true -Live @('kernel32.dll')
         $f.Count | Should -Be 1
-        $f[0].Severity | Should -Be 'MEDIUM'
+        # LOW: the name is in System32 and the directory is not writable, so only a copy of the
+        # binary started elsewhere loads a plant (Get-TcpkDllPlantContext).
+        $f[0].Severity | Should -Be 'LOW'
         $f[0].Evidence | Should -Match 'dir writable=False'
         $f[0].Description | Should -Match 'not writable by Everyone / Authenticated Users / Users / INTERACTIVE'
         $f[0].Description | Should -Not -Match 'NOT user-writable'
@@ -392,18 +399,23 @@ Describe 'Get-TcpkDependencyTree shared predicates' {
         [IO.File]::WriteAllBytes((Join-Path $script:TreeDir 'version.dll'), [byte[]](1, 2, 3))
 
         function Invoke-Tree {
-            param([switch]$Win, [string[]]$Live = @())
+            param([switch]$Win, [string[]]$Live = @(), [string]$By = '', [string[]]$PathDirs = @(), [string]$Exe = $script:TreeExe)
             $saved = $env:SystemRoot
             try {
                 $env:SystemRoot = $script:FakeRoot
-                InModuleScope TCPK -Parameters @{ exe = $script:TreeExe; win = [bool]$Win; live = $Live } {
-                    param($exe, $win, $live)
+                InModuleScope TCPK -Parameters @{ exe = $Exe; win = [bool]$Win; live = $Live; by = $By; pathDirs = $PathDirs } {
+                    param($exe, $win, $live, $by, $pathDirs)
                     $script:TT_Win = $win; $script:TT_Live = @($live)
                     Mock Test-TcpkIsWindows { $true }
                     Mock Test-TcpkDllResolveOnWindows { $script:TT_Win }
+                    Mock Get-TcpkTargetComHosts { [pscustomobject]@{ State = 'evaluated'; Hosts = @(); Unread = @() } }
                     Mock Test-TcpkDllResolveOs64 { $true }
                     Mock Get-TcpkKnownDllObjectNames { ,[string[]]@($script:TT_Live) }
                     Mock Get-TcpkKnownDllRegistryNames { ,[string[]]@() }
+                    $script:TT_By = $by; $script:TT_PathDirs = @($pathDirs)
+                    Mock Get-TcpkMachinePathDirs { $script:TT_PathDirs }
+                    Mock Get-TcpkPathLocality { [pscustomobject]@{ IsNetwork = ($Path -like '*netshare*'); Class = 'local'; Letter = '' } }
+                    Mock Get-TcpkPlantGrants { [pscustomobject]@{ Ok = $true; Anchor = 'x'; Needed = ''; Grants = @($script:TT_By | Where-Object { $_ }) } }
                     Clear-TcpkDllResolveCache -IncludeHostConstant
                     @(Get-TcpkDependencyTree -Path $exe -MaxDepth 1)
                 }
@@ -441,5 +453,44 @@ Describe 'Get-TcpkDependencyTree shared predicates' {
         $m = $n | Where-Object { $_.DllName -eq 'tcpk-no-such-module.dll' }
         $m.Status | Should -Be 'MISSING'
         $m.HijackRisk | Should -Be 'HIGH'
+    }
+
+    It 'rates the application directory by what a standard user can do, and writes nothing to it' {
+        $before = @(Get-ChildItem -LiteralPath $script:TreeDir).Count
+        $stamp = (Get-Item -LiteralPath $script:TreeDir).LastWriteTimeUtc
+        ((Invoke-Tree -Win -Live 'kernel32.dll') | Where-Object { $_.DllName -eq 'version.dll' }).HijackRisk | Should -Be 'MEDIUM'
+        $n = Invoke-Tree -Win -Live 'kernel32.dll' -By 'BUILTIN\Users -> WriteData/AddFile'
+        ($n | Where-Object { $_.DllName -eq 'version.dll' }).HijackRisk | Should -Be 'HIGH'
+        ($n | Where-Object { $_.DllName -eq 'kernel32.dll' }).HijackRisk | Should -Be 'NONE'
+        ($n | Where-Object { $_.DllName -like 'api-ms-*' }).HijackRisk | Should -Be 'NONE'
+        @(Get-ChildItem -LiteralPath $script:TreeDir).Count | Should -Be $before
+        (Get-Item -LiteralPath $script:TreeDir).LastWriteTimeUtc | Should -Be $stamp
+    }
+
+    It 'rates a System32 name HIGH when a copy planted in the application directory would win' {
+        $d = New-FixDir 'tree-s32'
+        $exe = Join-Path $d 'app.exe'
+        $null = New-TestPe -Path $exe -Imports @(@{ Dll = 'version.dll'; Names = @('F') })
+        $n = @(Invoke-Tree -Win -Exe $exe)
+        $n[0].Status | Should -Be 'FOUND-SYSTEM32'
+        $n[0].HijackRisk | Should -Be 'NONE'
+        (@(Invoke-Tree -Win -Exe $exe -By 'BUILTIN\Users -> WriteData/AddFile'))[0].HijackRisk | Should -Be 'HIGH'
+    }
+
+    It 'looks in the system directory a 32-bit program sees' {
+        $d = New-FixDir 'tree-32'
+        $exe = Join-Path $d 'app.exe'
+        $null = New-TestPe -Path $exe -Is64 $false -Imports @(@{ Dll = 'version.dll'; Names = @('F') })
+        (@(Invoke-Tree -Win -Exe $exe))[0].Status | Should -Be 'MISSING'
+    }
+
+    It 'searches the machine PATH and never an entry on a share' {
+        $net = New-FixDir 'netshare'; $loc = New-FixDir 'pathlocal'
+        [IO.File]::WriteAllBytes((Join-Path $net 'tcpk-no-such-module.dll'), [byte[]](1, 2, 3))
+        ((Invoke-Tree -Win -PathDirs $net) | Where-Object { $_.DllName -eq 'tcpk-no-such-module.dll' }).Status | Should -Be 'MISSING'
+        [IO.File]::WriteAllBytes((Join-Path $loc 'tcpk-no-such-module.dll'), [byte[]](1, 2, 3))
+        $m = (Invoke-Tree -Win -PathDirs $net, $loc) | Where-Object { $_.DllName -eq 'tcpk-no-such-module.dll' }
+        $m.Status | Should -Be 'FOUND-PATH'
+        $m.HijackRisk | Should -Be 'MEDIUM'
     }
 }

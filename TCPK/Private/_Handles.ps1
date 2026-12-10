@@ -29,7 +29,7 @@ namespace Tcpk {
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
   [DllImport("advapi32.dll")] static extern uint GetSecurityInfo(IntPtr handle, int objectType, int securityInfo,
-     IntPtr o, IntPtr g, IntPtr dacl, IntPtr sacl, out IntPtr sd);
+     out IntPtr o, IntPtr g, out IntPtr dacl, IntPtr sacl, out IntPtr sd);
   [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd, uint rev, int si, out IntPtr str, out int len);
 
@@ -37,9 +37,16 @@ namespace Tcpk {
   const int ObjectTypeInformation = 2;
   const int ObjectNameInformation = 1;
 
-  static string SddlOf(IntPtr h) {
-     IntPtr sd;
-     if (GetSecurityInfo(h, 6, 4, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd) != 0 || sd == IntPtr.Zero) return null;
+  // The DACL of the object as SDDL. null: not read. "": the object has no security descriptor, which
+  // is the normal state of an unnamed object created without one. "D:NO_ACCESS_CONTROL": it has one
+  // with a NULL DACL, open to everyone. Windows returns no DACL in both of the last two cases; a
+  // descriptor that exists has an owner.
+  public static string SddlOf(IntPtr h) {
+     IntPtr sd, owner, dacl;
+     // SE_KERNEL_OBJECT; OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION. Both need READ_CONTROL.
+     if (GetSecurityInfo(h, 6, 5, out owner, IntPtr.Zero, out dacl, IntPtr.Zero, out sd) != 0 || sd == IntPtr.Zero) return null;
+     // Decided here because the conversion below is documented to fail for a NULL DACL.
+     if (dacl == IntPtr.Zero) { LocalFree(sd); return owner == IntPtr.Zero ? "" : "D:NO_ACCESS_CONTROL"; }
      IntPtr str; int len;
      bool ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 4, out str, out len);
      string s = ok ? Marshal.PtrToStringUni(str) : null;

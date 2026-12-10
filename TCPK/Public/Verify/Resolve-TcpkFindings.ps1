@@ -40,9 +40,12 @@ function Resolve-TcpkFindings {
         [switch]$NoCollapse
     )
 
-    begin { $all = New-Object 'System.Collections.Generic.List[TcpkFinding]' }
+    # List[object]: see the note on $all in Invoke-TcpkAudit.ps1. -Findings is already typed.
+    begin { $all = [System.Collections.Generic.List[object]]::new() }
     process { foreach ($f in $Findings) { $all.Add($f) } }
     end {
+        # Get-TcpkAggregateLocLabel (_Finding.ps1) reproduces this for the attack graph's
+        # recovery of collapsed rows; keep the two in step.
         function _TcpkLocLabel {
             param([TcpkFinding]$f)
             $detail = ''
@@ -59,7 +62,7 @@ function Resolve-TcpkFindings {
             return '(unspecified)'
         }
         function _TcpkAggregate {
-            param([System.Collections.Generic.List[TcpkFinding]]$list)
+            param([System.Collections.Generic.List[object]]$list)
             # deser.idunno-anticsrf-* descriptions state per-copy measurements (DLL, IL site,
             # application root, registration level and pipeline section) that no title carries,
             # so each such finding (one per DLL or config file) is kept on its own.
@@ -138,7 +141,7 @@ function Resolve-TcpkFindings {
 
         # 1) Dedupe by (RuleId, File, Title)
         $seen = @{}
-        $uniq = New-Object 'System.Collections.Generic.List[TcpkFinding]'
+        $uniq = [System.Collections.Generic.List[object]]::new()
         foreach ($f in $all) {
             $key = "$($f.RuleId)::$($f.File)::$($f.Title)"
             if ($seen.ContainsKey($key)) { continue }

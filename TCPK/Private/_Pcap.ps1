@@ -28,6 +28,46 @@ function Get-TcpkTshark {
     return $null
 }
 
+# A string field in a tshark UAT record (-o uat:...) is double-quoted and tshark unescapes
+# backslashes in it, so C:\keys\k.pem loaded as C:keysk.pe. \xNN decodes exactly, so a backslash,
+# quote, space or control char goes in that way. With no raw whitespace left, PowerShell never
+# wraps the argument in quotes of its own either.
+function ConvertTo-TcpkUatString {
+    param([AllowEmptyString()][string]$Value)
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $Value.ToCharArray()) {
+        $c = [int]$ch
+        if ($c -le 0x20 -or $c -eq 0x22 -or $c -eq 0x5c -or $c -eq 0x7f) { [void]$sb.Append(('\x{0:x2}' -f $c)) }
+        else { [void]$sb.Append($ch) }
+    }
+    return '"' + $sb.ToString() + '"'
+}
+
+# Windows PowerShell 5.1, and pwsh before 7.3 or with $PSNativeCommandArgumentPassing = Legacy,
+# build one command line and leave embedded double quotes bare, so the child's argv parser eats
+# them. 7.3+ in Standard or Windows mode escapes them itself (tshark.exe is not on its legacy list).
+function Test-TcpkLegacyNativeArgs {
+    param(
+        $PSVersion = $PSVersionTable.PSVersion,
+        $Mode = (Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue)
+    )
+    if ($PSVersion.Major -lt 7) { return $true }
+    if ($null -eq $Mode) { return $true }   # 7.0 to 7.2 without the feature
+    return ("$Mode" -eq 'Legacy')
+}
+
+# Escape one argument for the Windows argv rules: backslashes in front of a quote double and the
+# quote gets its own backslash. PowerShell wraps an argument holding whitespace in quotes, so
+# trailing backslashes double as well, or they would escape that closing quote.
+function ConvertTo-TcpkLegacyNativeArg {
+    param([AllowEmptyString()][string]$Value)
+    $s = $Value -replace '(\\*)"', '$1$1\"'
+    $ws = $false
+    foreach ($ch in $s.ToCharArray()) { if ([char]::IsWhiteSpace($ch)) { $ws = $true; break } }
+    if ($ws -and $s -match '(\\+)$') { $s += $Matches[1] }
+    return $s
+}
+
 # Run one tshark field query over a capture and return rows as ordered dictionaries keyed by the
 # requested field names. Deterministic (-n = no name resolution). Fully guarded: a tshark error,
 # a bad capture, or empty output yields an empty array, never a throw. $Max caps rows returned.
@@ -47,11 +87,20 @@ function Invoke-TcpkTsharkQuery {
     $sep = "`t"
     $a = @('-r', $Pcap, '-n')
     if ($KeylogFile -and (Test-Path -LiteralPath $KeylogFile)) { $a += @('-o', "tls.keylog_file:$KeylogFile") }
-    if ($RsaKeyFile -and (Test-Path -LiteralPath $RsaKeyFile)) { $a += @('-o', ('uat:rsa_keys:"' + $RsaKeyFile + '",""')) }
+    if ($RsaKeyFile -and (Test-Path -LiteralPath $RsaKeyFile)) {
+        # give tshark the file Test-Path saw: a relative or PowerShell-style path means
+        # something else to the child process
+        $rk = $RsaKeyFile
+        try { $rk = (Resolve-Path -LiteralPath $RsaKeyFile -ErrorAction Stop).ProviderPath } catch { }
+        $a += @('-o', ('uat:rsa_keys:' + (ConvertTo-TcpkUatString $rk) + ',""'))
+    }
     if ($Filter) { $a += @('-Y', $Filter) }
     $a += @('-T', 'fields', '-E', "separator=$sep", '-E', "occurrence=$Occurrence")
     if ($Aggregator) { $a += @('-E', "aggregator=$Aggregator") }
     foreach ($f in $Fields) { $a += @('-e', $f) }
+    # Without this, 5.1 strips the quotes from the UAT record and from quoted filters. tshark
+    # then rejects the option and prints its leftover ("C:\") on stdout, which became a row.
+    if (Test-TcpkLegacyNativeArgs) { $a = @(foreach ($x in $a) { ConvertTo-TcpkLegacyNativeArg "$x" }) }
     $lines = @()
     try { $lines = & $Tshark @a 2>$null } catch { return @() }
     if (-not $lines) { return @() }
@@ -175,10 +224,13 @@ function ConvertFrom-TcpkBasicAuth {
 # The analysis: run the finding queries and emit [TcpkFinding]s. 'Confirmed (dynamic)' is used
 # where a dissected field is taken as the exposure (credential or auth header, plaintext HTTP
 # request, negotiated TLS version or cipher, Set-Cookie flags, SNMP community), or for an INFO
-# inventory. Known gaps: with -KeylogFile / -RsaKeyFile, decrypted HTTPS dissects as http, and
-# SMTP AUTH is read without the server's reply. 'Inferred' when the rule sees only a port, a
-# label length, a regex hit on a name, URI or raw frame, or an ARP address pattern. Every query
-# is independently guarded, so one failing dissector never sinks the rest.
+# inventory. Traffic decrypted with -KeylogFile / -RsaKeyFile still dissects as http, smtp or
+# ftp, so the cleartext rules that read those fields filter on !tls, and the cookie and URL rules
+# read the TLS layer, not the port ('frame matches' sees the raw bytes, which stay ciphertext).
+# Known gap: SMTP AUTH is read without the server's reply.
+# 'Inferred' when the rule sees only a port, a label length, a regex hit on a name, URI or raw
+# frame, or an ARP address pattern. Every query is independently guarded, so one failing
+# dissector never sinks the rest.
 function Get-TcpkPcapFindings {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Tshark, [Parameter(Mandatory)][string]$Pcap, [string]$KeylogFile, [string]$RsaKeyFile)
@@ -189,7 +241,7 @@ function Get-TcpkPcapFindings {
 
     # 1. HTTP Basic credentials in cleartext (highest value; dedup by host+user)
     $seenBasic = @{}
-    foreach ($r in (Invoke-TcpkTsharkQuery @q -Filter 'http.authorization' `
+    foreach ($r in (Invoke-TcpkTsharkQuery @q -Filter 'http.authorization and !tls' `
                         -Fields @('ip.dst', 'http.host', 'http.request.uri', 'http.authorization'))) {
         $user = ConvertFrom-TcpkBasicAuth $r.'http.authorization'
         if (-not $user) { continue }
@@ -206,7 +258,7 @@ function Get-TcpkPcapFindings {
 
     # 2. Cleartext HTTP transport (one finding per host)
     $httpHosts = @{}
-    foreach ($r in (Invoke-TcpkTsharkQuery @q -Filter 'http.request' `
+    foreach ($r in (Invoke-TcpkTsharkQuery @q -Filter 'http.request and !tls' `
                         -Fields @('ip.dst', 'tcp.dstport', 'http.host'))) {
         $h = if ($r.'http.host') { $r.'http.host' } else { $r.'ip.dst' }
         if ($h) { $httpHosts[$h] = "$($r.'ip.dst'):$($r.'tcp.dstport')" }
@@ -237,9 +289,10 @@ function Get-TcpkPcapFindings {
             -Fix 'Require TLS 1.2 or 1.3 and disable SSL 3.0 / TLS 1.0 / 1.1 on the server.'))
     }
 
-    # 4. FTP credentials in cleartext
+    # 4. FTP credentials in cleartext. USER/PASS after AUTH TLS (explicit FTPS) dissect as ftp
+    # once keys decrypt them, so frames with a TLS layer are left out.
     $ftp = Invoke-TcpkTsharkQuery @q `
-                -Filter 'ftp.request.command == "USER" || ftp.request.command == "PASS"' `
+                -Filter '(ftp.request.command == "USER" || ftp.request.command == "PASS") and !tls' `
                 -Fields @('ip.dst', 'ftp.request.command', 'ftp.request.arg')
     $ftpHosts = @($ftp | ForEach-Object { $_.'ip.dst' } | Where-Object { $_ } | Sort-Object -Unique)
     foreach ($h in $ftpHosts) {
@@ -304,9 +357,11 @@ function Get-TcpkPcapFindings {
     $secretRx = '(?i)[?&](token|api[_-]?key|apikey|access[_-]?token|password|passwd|pwd|secret|auth|client[_-]?secret|refresh[_-]?token)=[^&\s]{1,}'
     $secretSeen = @{}
     foreach ($r in (Invoke-TcpkTsharkQuery @q -Filter 'http.request' `
-                        -Fields @('ip.dst', 'http.host', 'http.request.uri'))) {
+                        -Fields @('ip.dst', 'http.host', 'http.request.uri', 'frame.protocols'))) {
         $uri = "$($r.'http.request.uri')"
         if ($uri -notmatch $secretRx) { continue }
+        # still a lead over TLS (URLs get logged), but not a cleartext one
+        $overTls = "$($r.'frame.protocols')" -match '(^|:)tls(:|$)'
         $host_ = if ($r.'http.host') { $r.'http.host' } else { $r.'ip.dst' }
         $paramKey = ($Matches[1] + '').ToLower()
         $key = "$host_|$paramKey"
@@ -314,9 +369,9 @@ function Get-TcpkPcapFindings {
         $secretSeen[$key] = $true
         $truncated = $Matches[0] -replace '(=[^&]{4})[^&]*', '$1...'
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.secret-in-url' -Severity 'HIGH' `
-            -Confidence 'Inferred' -Cwe @('CWE-598', 'CWE-319') `
+            -Confidence 'Inferred' -Cwe $(if ($overTls) { @('CWE-598') } else { @('CWE-598', 'CWE-319') }) `
             -Title "Credential-style parameter name in HTTP URL sent to $host_" `
-            -Evidence "param $truncated in request to $host_" `
+            -Evidence "param $truncated in request to $host_ $(if ($overTls) { '(inside TLS)' } else { '(plaintext HTTP)' })" `
             -Description "A parameter named $paramKey was observed in the HTTP URL query string. Only the name is matched; check that the value is a real secret. URL params are logged by servers, proxies, load balancers, and browser history -- they are not a safe location for secrets." `
             -Fix 'Move tokens and credentials to Authorization or custom request headers, or a POST body. Never embed them in the URL.'))
     }
@@ -324,9 +379,10 @@ function Get-TcpkPcapFindings {
     # 9. Cookie security flags (Secure / HttpOnly absent, or cookie set over cleartext HTTP)
     $cookieSeen = @{}
     foreach ($r in (Invoke-TcpkTsharkQuery @q -Filter 'http.set_cookie' `
-                        -Fields @('ip.src', 'tcp.srcport', 'http.set_cookie'))) {
+                        -Fields @('ip.src', 'frame.protocols', 'http.set_cookie'))) {
         $cookie   = "$($r.'http.set_cookie')"
-        $isHttps  = ($r.'tcp.srcport' -eq '443')
+        # HTTPS is decided by the TLS layer in this frame; port 443 says nothing once keys decrypt
+        $isHttps  = "$($r.'frame.protocols')" -match '(^|:)tls(:|$)'
         $name_    = if ($cookie -match '^([^=;]+)') { $Matches[1].Trim() } else { '?' }
         $missSecure   = $cookie -notmatch '(?i)\bSecure\b'
         $missHttpOnly = $cookie -notmatch '(?i)\bHttpOnly\b'
@@ -346,9 +402,10 @@ function Get-TcpkPcapFindings {
             -Fix "Add Secure;HttpOnly to all session cookies. Add SameSite=Strict for sensitive sessions."))
     }
 
-    # 10. SMTP cleartext authentication (AUTH LOGIN / AUTH PLAIN observed in cleartext)
+    # 10. SMTP cleartext authentication (AUTH LOGIN / AUTH PLAIN observed in cleartext). AUTH sent
+    # after STARTTLS or on implicit TLS (465) dissects as smtp once decrypted, hence !tls.
     $smtpSeen = @{}
-    foreach ($r in (Invoke-TcpkTsharkQuery @q -Filter 'smtp.req.command == "AUTH"' `
+    foreach ($r in (Invoke-TcpkTsharkQuery @q -Filter 'smtp.req.command == "AUTH" and !tls' `
                         -Fields @('ip.dst', 'smtp.req.parameter'))) {
         $param = "$($r.'smtp.req.parameter')".ToUpper().Trim()
         if ($param -notmatch '^(LOGIN|PLAIN|CRAM-MD5)') { continue }
@@ -473,11 +530,11 @@ function Get-TcpkPcapFindings {
 
     # 17. NTLM / Negotiate authentication over cleartext HTTP (hash capture / relay risk)
     $ntlmSeen = @{}
-    foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'http.authorization' `
+    foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'http.authorization and !tls' `
                         -Fields @('ip.dst','tcp.dstport','http.host','http.authorization') -Max 30)) {
         $auth  = "$($r.'http.authorization')"
         $dport = "$($r.'tcp.dstport')"
-        if ($dport -eq '443' -or $auth -notmatch '(?i)^(NTLM|Negotiate)\s+') { continue }
+        if ($auth -notmatch '(?i)^(NTLM|Negotiate)\s+') { continue }
         $h = if ($r.'http.host') { $r.'http.host' } else { $r.'ip.dst' }
         if ($ntlmSeen.ContainsKey($h)) { continue }
         $ntlmSeen[$h] = $true
@@ -514,11 +571,11 @@ function Get-TcpkPcapFindings {
     # 19. JWT Bearer token transmitted over cleartext HTTP (full token captured on wire)
     $jwtHttpSeen = @{}
     $rxJwtPfx = 'eyJ[A-Za-z0-9_\-]{20,}'
-    foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'http.authorization' `
+    foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'http.authorization and !tls' `
                         -Fields @('ip.dst','tcp.dstport','http.host','http.authorization') -Max 20)) {
         $auth  = "$($r.'http.authorization')"
         $dport = "$($r.'tcp.dstport')"
-        if ($dport -eq '443' -or $auth -notmatch "(?i)Bearer\s+($rxJwtPfx)") { continue }
+        if ($auth -notmatch "(?i)Bearer\s+($rxJwtPfx)") { continue }
         $h = if ($r.'http.host') { $r.'http.host' } else { $r.'ip.dst' }
         if ($jwtHttpSeen.ContainsKey($h)) { continue }
         $jwtHttpSeen[$h] = $true
@@ -1167,18 +1224,21 @@ function Get-TcpkZigbeePcapFindings {
     $allZb = @(Invoke-TcpkTsharkQuery @q -Filter 'zbee_nwk' -Fields @('frame.number') -Max 2000)
     $total = $allZb.Count
 
-    # Unencrypted Zigbee Network frames
+    # Zigbee NWK data frames with neither NWK nor APS security. Only data frames count: a
+    # trust-center rejoin sends its NWK Rejoin Request/Response commands unsecured by design. A
+    # Transport Key goes out with NWK security off but APS-secured, so it is not counted either.
+    # A bare boolean field in a display filter tests presence, not value, hence the == compares.
     $unenc = @(Invoke-TcpkTsharkQuery @q `
-                  -Filter 'zbee_nwk and !zbee_nwk.fcf.security' `
+                  -Filter 'zbee_nwk.frame_type == 0 and zbee_nwk.security == 0 and !(zbee_aps.security == 1)' `
                   -Fields @('frame.number','zbee_nwk.src','zbee_nwk.dst') -Max 20)
     if ($unenc.Count) {
         $s = "frame $($unenc[0].'frame.number') src=$($unenc[0].'zbee_nwk.src') dst=$($unenc[0].'zbee_nwk.dst')"
         $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.zigbee-unencrypted' -Severity 'HIGH' `
             -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-319') `
-            -Title "Unencrypted Zigbee NWK frames: $($unenc.Count) observed" `
+            -Title "Unencrypted Zigbee NWK data frames: $($unenc.Count) observed" `
             -Evidence "sample: $s" `
-            -Description 'Zigbee NWK frames with security bit clear are present. All payload data (commands, sensor readings, actuation) is visible to any 802.15.4 receiver in range of the network.' `
-            -Fix 'Enable Zigbee network-layer security (AES-128 CCM*). All NWK frames must carry zbee_nwk.fcf.security=1.'))
+            -Description 'Zigbee NWK data frames with neither NWK nor APS security are present. Their payload (commands, sensor readings, actuation) is visible to any 802.15.4 receiver in range of the network.' `
+            -Fix 'Enable Zigbee network-layer security (AES-128 CCM*). Data frames must carry zbee_nwk.security=1.'))
     }
 
     # APS Transport Key command in the air
@@ -1196,7 +1256,7 @@ function Get-TcpkZigbeePcapFindings {
     }
 
     # IEEE 802.15.4 frames without MAC-layer security
-    $wpanUnsec = @(Invoke-TcpkTsharkQuery @q -Filter 'wpan and !wpan.fcf.security' `
+    $wpanUnsec = @(Invoke-TcpkTsharkQuery @q -Filter 'wpan.security == 0' `
                       -Fields @('frame.number') -Max 5)
 
     # Summary INFO finding (always emitted when Zigbee is present)

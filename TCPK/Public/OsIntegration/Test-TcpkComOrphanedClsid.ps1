@@ -1,45 +1,37 @@
 function Test-TcpkComOrphanedClsid {
 <#
 .SYNOPSIS
-    C27. CLSIDs the application activates that are registered NOWHERE, so an attacker can
-    define them first.
+    C27. COM classes the target activates that are registered nowhere.
 
 .DESCRIPTION
-    Test-TcpkComHijack covers the case where a class IS registered in HKLM and HKCU is left
-    free, so a standard user can shadow it. This covers the case it deliberately skips: a
-    class the application asks for that no registration answers at all.
+    Test-TcpkComHijack examines classes that are registered. This check looks at the others: classes
+    the target's managed code asks for that no registration answers. The request fails today. A user
+    can register the class under HKCU\Software\Classes\CLSID, and the next request of a program of
+    that user loads the DLL named there. Nothing stops working, because there was no server before.
 
-    WHY THE ORPHANED CASE IS THE WORSE ONE. Shadowing a real class replaces something that
-    works, so the original functionality breaks or changes and someone may notice. An
-    orphaned CLSID has no incumbent. Registering it takes nothing away, nothing
-    malfunctions, and the only observable change is that a request which used to fail now
-    succeeds and loads a DLL. HKCU is writable by the user who owns it, so this needs no
-    privilege, and the load happens whenever the application next asks for that class.
+    Only classes the target's own code uses are examined:
+      * GetTypeFromCLSID with a literal, or 'new' of a [ComImport] class: an activation
+      * a [ComImport] class that no scanned code constructs: a declaration, reported as a lead
+    Most GUIDs in a binary are interface, type library and assembly IDs, which are never registered
+    under CLSID, so GUID-shaped text is not used here.
 
-    WHY THE CANDIDATE SET IS NARROW, ON PURPOSE. The obvious approach is to scan the binary
-    for GUID-shaped strings and report any not present in the registry. That would be
-    wrong: most GUIDs in a PE are interface IDs, type-library IDs and assembly IDs, none of
-    which are ever registered under CLSID, so nearly every one would be reported. Two
-    sources are used instead, both of which mean the application activates a CLASS:
+    A class is reported when it is absent from HKLM and HKCU in the 64-bit and the 32-bit view, from
+    the index of packaged COM classes, and from the manifests of the target. When a view cannot be
+    read nothing is called absent; a comhijack.unread record says so.
 
-      1. Type.GetTypeFromCLSID with a recoverable literal. In IL the argument is a Guid
-         built by newobj Guid(String), so the constant is recovered by walking back through
-         the ctor to the ldstr rather than reading the instruction immediately before the
-         call.
-      2. [ComImport] types that are NOT interfaces. A coclass carries a CLSID; an interface
-         carries an IID and is excluded, because an unregistered IID is normal and means
-         nothing.
-
-    A CLSID found this way is reported only when absent from BOTH HKLM and HKCU, in the
-    native and WOW6432Node views.
+    The entry is in the user's own hive, so it only reaches programs of the same user, and COM
+    ignores it above medium integrity: LOW, or INFO when every program that activates the class is a
+    service or always elevated.
 
     Rules:
-      comhijack.orphaned-clsid  HIGH  The application activates a class that no registration
-                                      defines. Registering it under HKCU is unprivileged and
-                                      breaks nothing.
+      comhijack.orphaned-clsid  LOW or INFO
+      comhijack.unread          INFO
 
 .PARAMETER Path
     File or directory.
+
+.EXAMPLE
+    Test-TcpkComOrphanedClsid -Path 'C:\Program Files\Acme'
 
 .OUTPUTS
     [TcpkFinding]
@@ -50,116 +42,72 @@ function Test-TcpkComOrphanedClsid {
     if (-not (Assert-TcpkWindows 'Test-TcpkComOrphanedClsid')) { return }
     if (-not (Test-Path -LiteralPath $Path)) { return }
 
-    $guidRx = '^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$'
-    # clsid -> how it was found, so the evidence names the activation site
-    $found = [ordered]@{}
+    $acts = Get-TcpkComActivations -Path $Path
+    if (-not $acts.Count) { return }
+    $root = Get-TcpkLoadPointRoot -Path $Path
+    $index = Get-TcpkComClassIndex
+    $hklm = Get-TcpkComIndexSet -Index $index -Hive 'HKLM'
+    $hkcu = Get-TcpkComIndexSet -Index $index -Hive 'HKCU'
+    $absent = @($acts.Keys | Where-Object { -not $hklm.Contains($_) -and -not $hkcu.Contains($_) })
+    if (-not $absent.Count) { return }
+    Clear-TcpkDllResolveCache
 
-    foreach ($pe in Get-TcpkPeFiles -Path $Path) {
-        if (Test-TcpkIsFrameworkFile $pe.Name) { continue }
-        $asm = Get-TcpkCecilAssembly -DllPath $pe.FullName
-        if (-not $asm) { continue }
-        $mod = $null
-        try { $mod = $asm.MainModule } catch { $mod = $null }
-        if (-not $mod) { continue }
-        $types = @()
-        try { $types = @($mod.GetTypes()) } catch { $types = @() }
+    $unread = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($u in $index.Unread) { $unread.Add($u) }
+    $manifest = Get-TcpkComManifestClasses -Root $root
+    $sid = Get-TcpkCurrentUserSid
+    $judged = 0
 
-        foreach ($t in $types) {
-            # ---- source 2: [ComImport] COCLASS (not an interface) ------------
-            $isImport = $false; $isIface = $true
-            try { $isImport = [bool]$t.IsImport; $isIface = [bool]$t.IsInterface } catch { }
-            if ($isImport -and -not $isIface) {
-                try {
-                    foreach ($ca in $t.CustomAttributes) {
-                        if ("$($ca.AttributeType.FullName)" -ne 'System.Runtime.InteropServices.GuidAttribute') { continue }
-                        if ($ca.ConstructorArguments.Count -lt 1) { continue }
-                        $g = "$($ca.ConstructorArguments[0].Value)"
-                        if ($g -match $guidRx -and -not $found.Contains($g)) {
-                            $found[$g] = "[ComImport] coclass $($t.Name) in $($pe.Name)"
-                        }
-                    }
-                } catch { }
-            }
+    foreach ($clsid in $absent) {
+        if ($index.Unread.Count) { break }
+        if ($manifest.Contains($clsid)) { $judged++; Write-Verbose "Test-TcpkComOrphanedClsid: $clsid is supplied by a manifest of the target"; continue }
+        # Classes of packaged applications are listed here and have no CLSID key.
+        $pkg = @(foreach ($h in 'HKLM', 'HKCU') { Read-TcpkRegKeyRaw -Key "$h\SOFTWARE\Classes\PackagedCom\ClassIndex\$clsid" -View $index.Views[0] -ValueName @('') })
+        if (@($pkg | Where-Object { $_.Ok -and $_.Exists }).Count) { $judged++; Write-Verbose "Test-TcpkComOrphanedClsid: $clsid is a packaged COM class"; continue }
+        $bad = @($pkg | Where-Object { -not $_.Ok })
+        if ($bad.Count) { $unread.Add("$($bad[0].Key) ($($bad[0].Error))"); continue }
 
-            # ---- source 1: Type.GetTypeFromCLSID(new Guid("...")) -------------
-            $methods = @()
-            try { $methods = @($t.Methods) } catch { continue }
-            foreach ($m in $methods) {
-                if (-not $m.HasBody) { continue }
-                $instrs = $null
-                try { $instrs = @($m.Body.Instructions) } catch { continue }
-                if (-not $instrs) { continue }
-
-                for ($i = 0; $i -lt $instrs.Count; $i++) {
-                    $ins = $instrs[$i]
-                    $op = ''
-                    try { $op = "$($ins.OpCode.Name)" } catch { continue }
-                    if ($op -ne 'call' -and $op -ne 'callvirt') { continue }
-                    $mref = $ins.Operand -as [Mono.Cecil.MethodReference]
-                    if ($null -eq $mref) { continue }
-                    $mn = ''; $dt = ''
-                    try { $mn = "$($mref.Name)"; $dt = "$($mref.DeclaringType.FullName)" } catch { continue }
-                    if ($dt -ne 'System.Type' -or $mn -ne 'GetTypeFromCLSID') { continue }
-
-                    # The Guid is constructed just before the call, so the literal is not
-                    # the previous instruction. Walk back a short window looking for the
-                    # ldstr that feeds newobj Guid(String).
-                    $lit = ''
-                    for ($j = $i - 1; $j -ge 0 -and $j -ge ($i - 6); $j--) {
-                        $bop = ''
-                        try { $bop = "$($instrs[$j].OpCode.Name)" } catch { continue }
-                        if ($bop -ne 'ldstr') { continue }
-                        $cand = ''
-                        try { $cand = "$($instrs[$j].Operand)" } catch { $cand = '' }
-                        if ($cand -match $guidRx) { $lit = $cand; break }
-                    }
-                    if ($lit -and -not $found.Contains($lit)) {
-                        $found[$lit] = "Type.GetTypeFromCLSID in $($t.Name)::$($m.Name) ($($pe.Name))"
-                    }
-                }
-            }
+        $judged++
+        $list = @($acts[$clsid])
+        $ctx = Get-TcpkComActivationContext -Activations $list -Root $root
+        $lists = "list of services, tasks or COM registrations that start the target ($($ctx.HostToken))"
+        if (-not (Test-TcpkLoaderLookupComplete -Loader $ctx) -and -not $unread.Contains($lists)) { $unread.Add($lists) }
+        $conf = 'Inferred'; $obsBasis = 'Inferred'
+        $verb = 'declares'
+        $lead = 'The target declares this COM class and nothing registers it. No code that constructs it was found, so whether it is ever activated is not known.'
+        if (@($list | Where-Object { $_.Basis -eq 'activated' }).Count) {
+            $conf = 'Confirmed'; $obsBasis = 'Measured'
+            $verb = 'activates'
+            $lead = 'The target activates this COM class and nothing registers it, so the request fails today.'
         }
-    }
-
-    if ($found.Count -eq 0) { return }
-
-    foreach ($raw in $found.Keys) {
-        # Normalise to the braced form the registry uses.
-        $clsid = $raw
-        if (-not $clsid.StartsWith('{')) { $clsid = '{' + $clsid }
-        if (-not $clsid.EndsWith('}'))   { $clsid = $clsid + '}' }
-
-        # Absent from every view, or it is not orphaned and belongs to Test-TcpkComHijack.
-        $views = @(
-            "HKLM:\Software\Classes\CLSID\$clsid",
-            "HKLM:\Software\Classes\Wow6432Node\CLSID\$clsid",
-            "HKLM:\Software\Wow6432Node\Classes\CLSID\$clsid",
-            "HKCU:\Software\Classes\CLSID\$clsid",
-            "HKCU:\Software\Classes\Wow6432Node\CLSID\$clsid"
-        )
-        $registered = $false
-        foreach ($v in $views) {
-            try { if (Test-Path -LiteralPath $v) { $registered = $true; break } } catch { }
+        $sev = 'LOW'
+        $who = 'A user can register the class in their own HKCU, and programs of that user that ask for it then load the DLL named there. Nothing stops working, because there was no server before. It is the same user, so it is a way to stay on the machine and not a way to more rights.'
+        if (-not $ctx.ReadsPerUser) {
+            $sev = 'INFO'
+            $who = 'Every program of the target that asks for it is a service or always elevated. Those do not read the classes of a standard user, so an HKCU entry does not reach them.'
         }
-        if ($registered) { continue }
+        $by = @($list | Select-Object -First 3 | ForEach-Object { ConvertTo-TcpkEvidenceText "$($_.Name) ($($_.Basis): $($_.Site))" -Max 160 }) -join ', '
+        if ($list.Count -gt 3) { $by = "$by and $($list.Count - 3) more" }
 
         New-TcpkFinding -Module 'os' -RuleId 'comhijack.orphaned-clsid' `
-            -Severity 'HIGH' -Confidence 'Confirmed' `
-            -Title "Application activates an unregistered class: $clsid" `
-            -File $Path `
-            -Evidence ("$clsid activated by $($found[$raw]); absent from HKLM and HKCU CLSID in both registry views") `
+            -Severity $sev -Confidence $conf `
+            -Title "Application $verb an unregistered COM class: $clsid" `
+            -File $list[0].Image `
+            -Evidence "clsid=$clsid; activated-by=$by; absent=HKLM,HKCU; view=$($index.Views -join ','); hive=HKCU of $sid; loader=$($ctx.Token); loader-class=$($ctx.Class); loader-host=$($ctx.HostToken)" `
             -Cwe @('CWE-1188', 'CWE-427') `
-            -Description ('The application asks COM for this class and nothing on the system registers it, ' +
-                'so the request fails today. That failure is the opportunity: an attacker creates the key ' +
-                'under HKCU\Software\Classes\CLSID with an InprocServer32 value pointing at their DLL, and ' +
-                'the next activation loads it into this process. HKCU is writable by the user who owns it, ' +
-                'so no privilege is needed. This is worse than shadowing a registered class, because there ' +
-                'is no incumbent to displace: nothing stops working, no behaviour changes, and the only ' +
-                'difference is that a call which used to fail now succeeds. The server DLL does not need a ' +
-                '.dll extension either, so the payload can sit among ordinary-looking files. The candidate ' +
-                'set here is deliberately narrow: only classes the application demonstrably activates, ' +
-                'never the interface or type-library GUIDs that also appear in a binary and are never ' +
-                'registered under CLSID.') `
-            -Fix 'Remove the activation if the class is a leftover from a component the product no longer ships, which is the usual cause. If it is genuinely required, ensure the installer registers it under HKLM so there is an incumbent, and verify at runtime that the loaded server is the expected signed module rather than accepting whatever the resolution returns.'
+            -Description "$lead $who" `
+            -Fix 'Remove the activation when it is a leftover of a component that is no longer shipped. When the class is needed, have the installer register it in HKLM or supply it through a registration-free COM manifest.' `
+            -AttributionBasis 'established-code' -Subject $clsid -Dimension 'com-class-registration' -ObsValue 'absent' -Basis $obsBasis
+    }
+
+    if ($unread.Count) {
+        $show = @($unread | Select-Object -First 10 | ForEach-Object { ConvertTo-TcpkEvidenceText $_ }) -join ' | '
+        New-TcpkFinding -Module 'os' -RuleId 'comhijack.unread' -Severity 'INFO' -Confidence 'Skipped' `
+            -Title "COM class lists or loader lists that could not be read: $($unread.Count)" `
+            -File $Path `
+            -Evidence "not-read=$($unread.Count); first=$show; classes-not-judged=$($absent.Count - $judged)" `
+            -Description 'A class is only called unregistered when every place that can register it was read, and the severity needs the lists of services and tasks. These could not be read, so the result for the classes that depend on them is unknown, not clean.' `
+            -Fix 'Run the scan elevated.' `
+            -Subject $Path -Dimension 'com-class-registration-unread' -ObsValue "$($unread.Count)" -Basis 'Measured'
     }
 }

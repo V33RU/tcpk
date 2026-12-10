@@ -1,12 +1,21 @@
 function Invoke-TcpkActivityTrace {
 <#
 .SYNOPSIS
-    E24. One ETW capture window, analysed three ways: DLL probes, file writes, registry writes.
+    E24. One ETW capture window, analysed five ways: DLL probes, file writes, registry writes,
+    module loads and privileged writes in directories other users control.
 
 .DESCRIPTION
-    The ProcMon-equivalent entry point. Starts a SINGLE logman session carrying both the
-    kernel file and kernel registry providers, waits while the operator exercises the target,
-    then runs all three analysers over the one capture.
+    The ProcMon-equivalent entry point. Starts a SINGLE logman session carrying the kernel
+    file, kernel registry and kernel process providers, waits while the operator exercises the
+    target, then runs the analysers over the one capture.
+
+    The account each traced process runs as is read from its token while it runs: the tree
+    before the capture starts, and every process that appeared in the window right after it
+    stops. A process that exited before that is reported with an account that was not read,
+    which never carries boundary=true.
+
+    Detection only: nothing is written into, copied to or loaded from a directory the trace
+    names. Each rule reads the ACL of the directory and reports who can add files there.
 
     WHY THIS EXISTS. Test-TcpkDllSearchTrace, Test-TcpkFileActivity and Test-TcpkRegistryWrites
     each opened their own session. The first two subscribe to the SAME provider, and the audit
@@ -18,6 +27,19 @@ function Invoke-TcpkActivityTrace {
     kernel driver), and reads and queries are not captured, only creates, writes and probes.
     Where ProcMon shows you everything and asks you to filter, this applies a security rule set
     and reports findings. -Include and -Exclude narrow it further.
+
+    The checks:
+      DllSearch         a DLL the process asked a directory for and did not find (the create
+                        and its OperationEnd are paired by Irp), where a standard user can
+                        create that file. dll-search.name-not-found, always a lead.
+      FileWrites        file writes outside the install tree or under credential-like names.
+      RegistryWrites    registry writes to credential-like values and persistence keys.
+      ImageLoads        modules loaded in the window, short-lived processes included, that a
+                        standard user can replace. Graded as Test-TcpkLoadedModulePaths grades.
+      PrivilegedWrites  files a LocalSystem, service-account or elevated process created,
+                        wrote, deleted or renamed in a directory a standard user can add files
+                        to: the precondition of a link redirection. redirect.privileged-write-
+                        user-dir, always a lead.
 
     Requires admin. Exercise the application during the capture window.
 
@@ -43,8 +65,10 @@ function Invoke-TcpkActivityTrace {
     logger is the common intent, and an exclusion that Include could override would not silence.
 
 .PARAMETER IncludeChildren
-    Also attribute events raised by child processes of the target. Off by default because it
-    widens the result set; on is usually what you want for an app that spawns helpers.
+    Also attribute events raised by child processes of the target, including children that
+    start and exit inside the window (from the process start events of the capture). Off by
+    default because it widens the result set; on is usually what you want for an app that
+    spawns helpers.
 
 .PARAMETER KeepEtl
     Keep the .etl instead of deleting it, and name its path in the summary finding. A capture
@@ -52,7 +76,7 @@ function Invoke-TcpkActivityTrace {
     re-recording it.
 
 .PARAMETER Check
-    Which analysers to run. Default all three.
+    Which analysers to run. Default all five.
 
 .EXAMPLE
     Invoke-TcpkActivityTrace -ProcessName MyApp -Seconds 45 -IncludeChildren -KeepEtl
@@ -74,8 +98,8 @@ function Invoke-TcpkActivityTrace {
         [string[]]$Exclude,
         [switch]$IncludeChildren,
         [switch]$KeepEtl,
-        [ValidateSet('DllSearch', 'FileWrites', 'RegistryWrites')]
-        [string[]]$Check = @('DllSearch', 'FileWrites', 'RegistryWrites')
+        [ValidateSet('DllSearch', 'FileWrites', 'RegistryWrites', 'ImageLoads', 'PrivilegedWrites')]
+        [string[]]$Check = @('DllSearch', 'FileWrites', 'RegistryWrites', 'ImageLoads', 'PrivilegedWrites')
     )
 
     if (-not (Assert-TcpkWindows 'Invoke-TcpkActivityTrace')) { return }
@@ -107,15 +131,25 @@ function Invoke-TcpkActivityTrace {
         } catch { }
     }
 
-    # Kernel file provider by name, kernel registry provider by GUID (documented, stable
-    # across Win10/11). Both in ONE session so every event shares a clock and a window.
+    # Kernel file and process providers by name, kernel registry provider by GUID (documented,
+    # stable across Win10/11). All in ONE session so every event shares a clock and a window.
+    # Kernel-Process with the process (0x10) and image (0x40) keywords only: its thread and
+    # other keywords would flood the capture.
+    $fileProv = 'Microsoft-Windows-Kernel-File'
+    $procProv = 'Microsoft-Windows-Kernel-Process'
     $providers = @()
-    if ($Check -contains 'DllSearch' -or $Check -contains 'FileWrites') { $providers += 'Microsoft-Windows-Kernel-File' }
+    if ($Check -contains 'DllSearch' -or $Check -contains 'FileWrites' -or $Check -contains 'PrivilegedWrites') { $providers += $fileProv }
     if ($Check -contains 'RegistryWrites') { $providers += '{70EB4F03-C1DE-4F73-A051-33D13D5413BD}' }
+    if ($Check -contains 'ImageLoads' -or $IncludeChildren) { $providers += $procProv }
     if (-not $providers.Count) { return }
 
     $pidsBefore = Get-TcpkProcessTreeId -ProcessId $proc.Id
-    $sess = Start-TcpkEtwCapture -Provider $providers -Label 'Activity'
+    $drives = Get-TcpkDosDeviceMap
+    $contexts = @{}
+    $ctxIds = @($proc.Id)
+    if ($IncludeChildren) { $ctxIds = @($pidsBefore) }
+    $contexts = Get-TcpkEtwProcessContexts -ProcessIds $ctxIds -Into $contexts -DriveMap $drives
+    $sess = Start-TcpkEtwCapture -Provider $providers -Label 'Activity' -Keywords @{ $procProv = '0x50' }
     if (-not $sess.Started) {
         New-TcpkSkippedFinding -RuleId 'activity-trace.etw-start-failed' `
             -Title 'Could not start the activity ETW session' -Reason $sess.Reason
@@ -128,9 +162,10 @@ function Invoke-TcpkActivityTrace {
     } finally {
         Stop-TcpkEtwCapture -Session $sess
     }
+    $windowEnd = Get-Date
 
     # Union of the trees seen before and after. A child that both started and exited inside the
-    # window is still missed; that limit is stated on Get-TcpkProcessTreeId rather than hidden.
+    # window is in neither; -FollowChildren adds it from its process start event.
     $pids = $pidsBefore
     if ($IncludeChildren) {
         foreach ($p in (Get-TcpkProcessTreeId -ProcessId $proc.Id)) { [void]$pids.Add($p) }
@@ -140,7 +175,8 @@ function Invoke-TcpkActivityTrace {
     }
 
     $events = $null
-    try { $events = Read-TcpkEtwEvents -Etl $sess.Etl -ProcessIds $pids }
+    $readStats = @{}
+    try { $events = Read-TcpkEtwEvents -Etl $sess.Etl -ProcessIds $pids -FollowChildren:$IncludeChildren -Stats $readStats }
     catch {
         # Keep the ETL on a parse failure regardless of -KeepEtl. This is precisely the case
         # where the operator wants the file, and the old code deleted it here.
@@ -150,8 +186,32 @@ function Invoke-TcpkActivityTrace {
         return
     }
 
+    # The account of every process that raised an event and was not read before the capture.
+    # One that exited inside the window is not read: its PID may belong to another process now.
+    $seenIds = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($e in @($events)) { if ($e -and @('file', 'image', 'process') -contains "$($e.Kind)") { [void]$seenIds.Add([int]$e.ProcessId) } }
+    $exited = Get-TcpkEtwExitedIds -Events @($events)
+    $contexts = Get-TcpkEtwProcessContexts -ProcessIds @($seenIds | Where-Object { -not $exited.Contains($_) }) -NotAfter $windowEnd -Into $contexts -DriveMap $drives
+    $children = @($seenIds | Where-Object { -not $pids.Contains($_) }).Count
+
+    if ($readStats['Truncated']) {
+        New-TcpkSkippedFinding -RuleId 'activity-trace.read-incomplete' `
+            -Title 'Activity trace: the time budget ran out before every captured event was read' `
+            -Reason "events=$($readStats['Events']); parsed=$($readStats['Parsed']); not-read=rest of the capture"
+    }
+
+    $failed = @($sess.FailedProviders | Where-Object { $_ })
+    $lost = @()
+    if ($failed -contains $fileProv) { $lost += @('DllSearch', 'FileWrites', 'PrivilegedWrites' | Where-Object { $Check -contains $_ }) }
+    if ($failed -contains $procProv -and $Check -contains 'ImageLoads') { $lost += 'ImageLoads' }
+    if ($lost.Count) {
+        New-TcpkSkippedFinding -RuleId 'activity-trace.provider-failed' `
+            -Title "Activity trace: $($lost -join ', ') saw nothing (provider not attached)" `
+            -Reason "failed-providers=$($failed -join ','); checks=$($lost -join ',')"
+    }
+
     if ($Check -contains 'DllSearch') {
-        ConvertTo-TcpkDllSearchFinding -Events $events -ProcName $proc.ProcessName -Include $Include -Exclude $Exclude
+        ConvertTo-TcpkDllSearchFinding -Events $events -ProcName $proc.ProcessName -Include $Include -Exclude $Exclude -Contexts $contexts -DriveMap $drives
     }
     if ($Check -contains 'FileWrites') {
         ConvertTo-TcpkFileActivityFinding -Events $events -ProcName $proc.ProcessName -InstallDir $installDir -Include $Include -Exclude $Exclude
@@ -159,13 +219,19 @@ function Invoke-TcpkActivityTrace {
     if ($Check -contains 'RegistryWrites') {
         ConvertTo-TcpkRegistryFinding -Events $events -ProcName $proc.ProcessName -Include $Include -Exclude $Exclude
     }
+    if ($Check -contains 'ImageLoads') {
+        ConvertTo-TcpkImageLoadFinding -Events $events -ProcName $proc.ProcessName -Include $Include -Exclude $Exclude -Contexts $contexts -DriveMap $drives
+    }
+    if ($Check -contains 'PrivilegedWrites') {
+        ConvertTo-TcpkPrivilegedWriteFinding -Events $events -ProcName $proc.ProcessName -Include $Include -Exclude $Exclude -Contexts $contexts -DriveMap $drives
+    }
 
     $kept = Remove-TcpkEtl -Etl $sess.Etl -Keep:$KeepEtl
 
     # State what the window actually saw. Zero findings from a capture that recorded 40,000
     # events means something different from zero findings from a capture that recorded none,
     # and without this line the report cannot tell them apart.
-    $ev = "events=$(@($events).Count) pids=$(($pids | Sort-Object) -join ',') seconds=$Seconds providers=$($sess.Providers -join ',')"
+    $ev = "events=$(@($events).Count) pids=$(($pids | Sort-Object) -join ',') children-seen=$children accounts-read=$($contexts.Count) read-complete=$(-not $readStats['Truncated']) seconds=$Seconds providers=$($sess.Providers -join ',')"
     if ($sess.FailedProviders -and $sess.FailedProviders.Count) { $ev += " FAILED-PROVIDERS=$($sess.FailedProviders -join ',')" }
     if ($kept) { $ev += " etl=$kept" }
     New-TcpkFinding -Module 'runtime' -RuleId 'activity-trace.window' `

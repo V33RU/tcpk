@@ -35,12 +35,18 @@ $script:TcpkCategoryMap = @(
     @{ rx='^browser\.';                                                                   area=@('Sensitive Data Storage'); da=@('DA3 Sensitive Data Exposure') }
     @{ rx='^electron\.ipc-handler-sink';                                                  area=@('Platform Interaction / IPC'); da=@('DA1 Injection') }
     @{ rx='^appdomain\.';                                                                  area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^dotnet\.(codebase-remote|probing-path-escape|devpath-probing|config-unread)$'; area=@('Platform Interaction'); da=@('DA6 Security Misconfiguration') }
     @{ rx='^electron\.(wdac-bypass)';                                                      area=@('Code Quality & Build Settings'); da=@('DA6 Security Misconfiguration') }
     @{ rx='^electron\.(squirrel-updater|updater-sig-bypass|update-http)';                  area=@('Network Communication'); da=@('DA7 Insecure Communication','DA9 Using Components with Known Vulnerabilities') }
     @{ rx='^clickonce\.';                                                                  area=@('Network Communication'); da=@('DA7 Insecure Communication','DA9 Using Components with Known Vulnerabilities') }
     @{ rx='^msix\.psf';                                                                    area=@('Platform Interaction'); da=@('DA6 Security Misconfiguration') }
     @{ rx='^dllsearch\.(phantom|delayload-phantom|sideload)';                               area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^dllredirect\.';                                                                 area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^dllload\.';                                                                    area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
     @{ rx='^comhijack\.';                                                                   area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^comhost\.';                                                                     area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^(scheduled-task\.dll-|app-paths\.|logon\.)';                                    area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^msi\.(custom-action|repair-)';                                                  area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
     @{ rx='^wer\.';                                                                         area=@('Sensitive Data Storage'); da=@('DA3 Sensitive Data Exposure') }
     @{ rx='^crashreporter\.';                                                               area=@('Sensitive Data Storage'); da=@('DA3 Sensitive Data Exposure') }
     @{ rx='^dotnethost\.';                                                                  area=@('Platform Interaction'); da=@('DA5 Improper Authorization','DA6 Security Misconfiguration') }
@@ -50,17 +56,27 @@ $script:TcpkCategoryMap = @(
     @{ rx='^(thread|token|virtualization)\.';                                               area=@('Platform Interaction'); da=@('DA5 Improper Authorization','DA6 Security Misconfiguration') }
     @{ rx='^handle\.';                                                                      area=@('Platform Interaction'); da=@('DA6 Security Misconfiguration') }
     @{ rx='^path\.writable';                                                                area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^path\.(network-entry|drive-missing|not-evaluated)$';                             area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^dllsearch\.(bundled-|packaged-)';                                                area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^dllsearch\.loadlibrary-';                                                       area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^dllsearch\.forwarder-';                                                         area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^pinvoke\.';                                                                     area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^dllsearch\.openssl-';                                                            area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^dllsearch\.(python-path|pyinstaller)-';                                         area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
     # servicedll.* is already reached by the '|service|' alternation on the platform line
     # above; appinit/appcert/loadpoint/jni are not, so they are named explicitly.
     @{ rx='^(appinit|appcert|loadpoint)\.';                                                 area=@('Platform Interaction'); da=@('DA5 Improper Authorization','DA6 Security Misconfiguration') }
+    @{ rx='^shim\.';                                                                       area=@('Platform Interaction'); da=@('DA5 Improper Authorization','DA6 Security Misconfiguration') }
     @{ rx='^installer\.';                                                                   area=@('Platform Interaction'); da=@('DA5 Improper Authorization','DA6 Security Misconfiguration') }
     @{ rx='^strings\.';                                                                     area=@('Code Quality & Build Settings'); da=@('DA6 Security Misconfiguration') }
     @{ rx='^loaded\.';                                                                      area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^(dll-search|redirect)\.';                                                     area=@('Platform Interaction'); da=@('DA6 Security Misconfiguration','DA5 Improper Authorization') }
     @{ rx='^gui\.';                                                                         area=@('Authentication & Session'); da=@('DA5 Improper Authorization') }
     @{ rx='^jni\.';                                                                         area=@('Platform Interaction'); da=@('DA5 Improper Authorization','DA8 Poor Code Quality') }
     @{ rx='^diag\.';                                                                        area=@('Code Quality & Build Settings'); da=@('DA3 Sensitive Data Exposure') }
     @{ rx='^grpc\.';                                                                        area=@('Network Communication'); da=@('DA6 Security Misconfiguration') }
     @{ rx='^wv2\.(sideload|fixed-version)';                                                 area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^wv2\.runtime-(redirect|env)';                                                   area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
 
     # --- active session / authorization probes (K19, K22, K23) ----------------------
     # Matched by EXACT rule id, not by prefix, and this is deliberate. Each of these three

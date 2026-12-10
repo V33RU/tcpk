@@ -451,7 +451,7 @@ Describe 'Get-TcpkPeManifestDeps' {
 Describe 'Resolve-TcpkDllPlantability' {
     It 'returns exactly the documented fields' {
         $r = Invoke-Resolve @{ Name = 'foo.dll'; ImporterPath = $script:AppExe }
-        @($r.PSObject.Properties.Name) | Should -Be @('Stem', 'Verdict', 'Class', 'Reason', 'ReasonText', 'LoadDir', 'Writable', 'Confidence', 'SetSource', 'Basis', 'DependentLoadSystem32')
+        @($r.PSObject.Properties.Name) | Should -Be @('Stem', 'Verdict', 'Class', 'Reason', 'ReasonText', 'LoadDir', 'Writable', 'Confidence', 'SetSource', 'Basis', 'DependentLoadSystem32', 'Bitness', 'LoadKind', 'DependentLoadFlags', 'DependentLoadNoCwdPath', 'Addon', 'Package')
     }
 
     It 'gives the same verdict for the same inputs on repeated calls' {
@@ -871,7 +871,13 @@ Describe 'Resolve-TcpkDllPlantability' {
     Context 'DependentLoadFlags' {
         It 'flags=<flags> kind=<kind> managed=<managed> -> DependentLoadSystem32=<want>' -ForEach @(
             @{ flags = 0x800;  kind = 'import'; managed = $false; want = $true }
-            @{ flags = 0x1800; kind = 'import'; managed = $false; want = $true }
+            # DEFAULT_DIRS (0x1000) includes the application directory, whatever else is set.
+            @{ flags = 0x1800; kind = 'import'; managed = $false; want = $false }
+            @{ flags = 0xA00;  kind = 'import'; managed = $false; want = $false }
+            @{ flags = 0x900;  kind = 'import'; managed = $false; want = $false }
+            @{ flags = 0xC00;  kind = 'import'; managed = $false; want = $true }
+            @{ flags = 0x2800; kind = 'import'; managed = $false; want = $true }
+            @{ flags = 0x400;  kind = 'import'; managed = $false; want = $false }
             @{ flags = 0x800;  kind = 'delay';  managed = $false; want = $false }
             @{ flags = 0x1000; kind = 'import'; managed = $false; want = $false }
             @{ flags = 0;      kind = 'import'; managed = $false; want = $false }
