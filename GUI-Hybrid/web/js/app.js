@@ -43,7 +43,11 @@
     paused: 'Paused', cancelling: 'Cancelling...', cancelled: 'Cancelled',
     done: 'Done', failed: 'Failed'
   };
+  // Category and CVSS are worked out by the host in the background after a run is loaded.
+  // cancelled is page-only: the host stopped that work because a new scan started.
+  var ENRICH_STATES = ['off', 'pending', 'ready', 'failed', 'cancelled'];
   var FEED_MAX = 500;
+  var LATE_MAX = 20;
   var LOG_MAX = 2000;
   var TABLE_MAX = 2000;
   var THEME_KEY = 'tcpk-hybrid-theme';
@@ -231,6 +235,39 @@
     return out || '-';
   }
 
+  // The compact lists of an 'enriched' event (see ConvertTo-HybridEnrichPatch on the host):
+  // names = category names, cats = per finding indexes into names joined by ',', findings
+  // joined by ';', scores = per finding a number or nothing, joined by ';'. Returns
+  // { cat: [[name...]...], cvss: [number|null...] } with count entries, or null when
+  // anything does not fit.
+  var SCORE_RE = /^-?\d{1,4}(\.\d{1,17})?([eE][+-]?\d{1,3})?$/;
+
+  function decodeEnrichPatch(d, count) {
+    if (!isObj(d) || !Array.isArray(d.names) || typeof d.cats !== 'string' || typeof d.scores !== 'string') { return null; }
+    var names = d.names;
+    var cats = d.cats.split(';');
+    var scores = d.scores.split(';');
+    if (cats.length !== count || scores.length !== count) { return null; }
+    var outCat = [];
+    var outScore = [];
+    for (var i = 0; i < count; i++) {
+      var list = [];
+      if (cats[i] !== '') {
+        var ids = cats[i].split(',');
+        for (var j = 0; j < ids.length; j++) {
+          if (!/^\d{1,6}$/.test(ids[j])) { return null; }
+          var k = parseInt(ids[j], 10);
+          if (k >= names.length || typeof names[k] !== 'string') { return null; }
+          list.push(names[k]);
+        }
+      }
+      outCat.push(list);
+      var n = SCORE_RE.test(scores[i]) ? Number(scores[i]) : null;
+      outScore.push((n !== null && isFinite(n)) ? n : null);
+    }
+    return { cat: outCat, cvss: outScore };
+  }
+
   function errText(err) {
     var t = (err && typeof err.message === 'string') ? err.message : str(err);
     return t.length > 1000 ? t.slice(0, 1000) + '...' : t;
@@ -282,12 +319,25 @@
       str(c.vector) ? h('div', null, h('code', { className: 'mono wrap-any' }, str(c.vector))) : null);
   }
 
+  // What the detail shows for category and CVSS: the values when they are known, else a
+  // note. opts.enrich (the page's state for the run) wins over a detail that still says
+  // pending, so a stopped or failed run does not show "pending" forever.
+  function enrichNote(d, pageState) {
+    var st = str(d.enrichment);
+    if (st === 'pending' && (pageState === 'failed' || pageState === 'cancelled')) { st = pageState; }
+    if (st === 'pending') { return 'Pending: still being worked out'; }
+    if (st === 'failed') { return 'Not available: it could not be worked out'; }
+    if (st === 'cancelled') { return 'Not worked out: stopped when a new scan started'; }
+    return null;
+  }
+
   function renderDetail(d, opts) {
     opts = opts || {};
     if (!isObj(d)) { return h('p', { className: 'muted' }, 'No detail.'); }
     var affected = asArray(d.affected);
     var cwe = asArray(d.cwe);
     var cats = asArray(d.category);
+    var note = enrichNote(d, opts.enrich);
     var proveBtn = null;
     if (typeof opts.onProve === 'function') {
       proveBtn = h('button', { type: 'button', className: 'btn' }, 'Manual verification steps');
@@ -300,8 +350,8 @@
         kv('Confidence', str(d.confidence) || '-'),
         kv('Rule', h('code', { className: 'mono' }, str(d.ruleId))),
         kv('CWE', cwe.length ? cwe.map(str).join(', ') : '-'),
-        kv('Category', cats.length ? cats.map(str).join(', ') : '-'),
-        kv('CVSS', renderCvss(d.cvss)),
+        kv('Category', note ? h('span', { className: 'muted' }, note) : (cats.length ? cats.map(str).join(', ') : '-')),
+        kv('CVSS', note ? h('span', { className: 'muted' }, note) : renderCvss(d.cvss)),
         kv('File', h('code', { className: 'mono wrap-any' }, str(d.file) || '-')),
         kv('Module', str(d.module) || '-'),
         kv('Origin', str(d.origin) || '-'),
@@ -430,8 +480,14 @@
       tri: {
         run: null, outDir: null, complete: false, findings: [], reports: null,
         sortKey: 'severity', sortDir: 'desc', sev: [], cat: [], conf: [], search: '',
-        selected: null, displayed: [], details: Object.create(null), pending: Object.create(null), detailError: ''
+        selected: null, displayed: [], details: Object.create(null), pending: Object.create(null), detailError: '',
+        enrich: 'off', enrichError: '', enrichVersion: ''
       },
+      // getFindings requests in flight. 'enriched' events that arrive while one is on its
+      // way wait in lateEnrich (oldest dropped past LATE_MAX) and are looked at once the
+      // reply (or its error) is in.
+      loads: 0,
+      lateEnrich: [],
       reportStatus: Object.create(null),
       ticker: null
     };
@@ -887,17 +943,37 @@
     function loadRun(run, switchToTriage, onError) {
       var args = {};
       if (typeof run === 'string' && run) { args.run = run; }
+      S.loads += 1;
       return bridge.request('getFindings', args).then(function (d) {
+        S.loads -= 1;
         applyFindings(d);
         if (switchToTriage) { showView('triage'); }
+        flushLateEnrich();
       }, function (err) {
+        S.loads -= 1;
         if (typeof onError === 'function') { onError(errText(err)); }
+        flushLateEnrich();
       });
+    }
+
+    function flushLateEnrich() {
+      while (S.loads === 0 && S.lateEnrich.length) { onEnriched(S.lateEnrich.shift()); }
+    }
+
+    function enrichStateOf(d) {
+      var e = isObj(d.enrichment) ? d.enrichment : null;
+      var st = e ? str(e.state) : '';
+      return (ENRICH_STATES.indexOf(st) >= 0 && st !== 'cancelled') ? st : 'off';
     }
 
     function applyFindings(d) {
       var t = S.tri;
       var run = (typeof d.run === 'string' && d.run) ? d.run : null;
+      var enrich = enrichStateOf(d);
+      // Same run, but category and CVSS changed state (pending -> ready or failed): the
+      // cached details carry the old values, so they are dropped and the selected one is
+      // asked for again below.
+      var refetch = run !== null && run === t.run && enrich !== t.enrich;
       if (run !== t.run) {
         t.details = Object.create(null);
         t.pending = Object.create(null);
@@ -907,7 +983,14 @@
         t.search = '';
         byId('search').value = '';
         S.reportStatus = Object.create(null);
+      } else if (refetch) {
+        t.details = Object.create(null);
+        t.pending = Object.create(null);
+        t.detailError = '';
       }
+      t.enrich = enrich;
+      t.enrichError = enrich === 'failed' ? str(d.enrichment.error) : '';
+      t.enrichVersion = enrich === 'pending' ? str(d.enrichment.version) : '';
       t.run = run;
       t.outDir = (typeof d.outDir === 'string') ? d.outDir : null;
       t.complete = d.complete === true;
@@ -925,9 +1008,125 @@
       renderRecent();
       renderChips();
       renderTable();
+      renderEnrichStatus();
       renderDetailPane();
       renderProveView();
       renderReportView();
+      if (refetch && t.selected !== null) { openDetail(t.selected); }
+    }
+
+    function enrichText() {
+      var t = S.tri;
+      if (!t.run || !t.findings.length) { return ''; }
+      if (t.enrich === 'pending') {
+        return 'Category and CVSS are still being worked out; they fill in when ready. The list can be used meanwhile.';
+      }
+      if (t.enrich === 'failed') {
+        return 'Category and CVSS could not be worked out: ' + (t.enrichError || 'no reason given');
+      }
+      if (t.enrich === 'cancelled') {
+        return 'Category and CVSS were not worked out: that stopped when a new scan started. Open the run again from Target to work them out.';
+      }
+      return '';
+    }
+
+    // A line under the run name; an error look for failed, a plain note otherwise.
+    function showEnrichStatus(msg, isError) {
+      var e = byId('enrich-status');
+      R.setText(e, msg || '');
+      e.className = isError ? 'error' : 'muted';
+      e.hidden = !msg;
+    }
+
+    function renderEnrichStatus() {
+      showEnrichStatus(enrichText(), S.tri.enrich === 'failed');
+    }
+
+    // Puts the category and score of an 'enriched' event into the findings list in place.
+    // false (nothing changed) when the event does not fit the list.
+    function patchFindings(d) {
+      var t = S.tri;
+      var count = num(d.count);
+      if (count === null || count < 1 || Math.floor(count) !== count) { return false; }
+      var p = decodeEnrichPatch(d, count);
+      if (!p) { return false; }
+      var i, idx;
+      for (i = 0; i < t.findings.length; i++) {
+        idx = toIndex(t.findings[i].index);
+        if (idx === null || idx >= count) { return false; }
+      }
+      for (i = 0; i < t.findings.length; i++) {
+        idx = toIndex(t.findings[i].index);
+        t.findings[i].category = p.cat[idx];
+        t.findings[i].cvss = p.cvss[idx];
+      }
+      return true;
+    }
+
+    // The host finished, failed or stopped working out category and CVSS for a run. Only
+    // the run on screen while it is still pending matters, and only the enrichment whose
+    // version the last getFindings reply named. ready: patch the list in place (or read the
+    // run again if the event does not fit); failed / cancelled: say so; reread: the host
+    // read findings.json again while the work ran, so read the run again for the new list
+    // and the version of the new work.
+    function onEnriched(d) {
+      var t = S.tri;
+      if (S.loads > 0) {
+        S.lateEnrich.push(d);
+        if (S.lateEnrich.length > LATE_MAX) { S.lateEnrich.shift(); }
+        return;
+      }
+      var run = (typeof d.run === 'string' && d.run) ? d.run : null;
+      if (!run || run !== t.run || t.enrich !== 'pending') { return; }
+      var st = str(d.state);
+      var same = !!t.enrichVersion && str(d.version) === t.enrichVersion;
+      if (st === 'reread') {
+        if (!same) { return; }
+        // Details loaded so far may be of the old file.
+        t.enrichVersion = '';
+        t.details = Object.create(null);
+        t.pending = Object.create(null);
+        t.detailError = '';
+        loadRun(run, false, function (msg) {
+          if (S.tri.run !== run) { return; }
+          showEnrichStatus('The findings changed and could not be read again: ' + msg, true);
+        }).then(function () {
+          if (S.tri.run === run && S.tri.selected !== null) { openDetail(S.tri.selected); }
+        });
+        return;
+      }
+      if (st === 'failed' || st === 'cancelled') {
+        if (!same) { return; }
+        t.enrich = st;
+        t.enrichError = st === 'failed' ? (str(d.error) || 'no reason given') : '';
+        renderChips();
+        renderEnrichStatus();
+        renderDetailPane();
+        return;
+      }
+      if (st !== 'ready') { return; }
+      if (!same || !patchFindings(d)) {
+        loadRun(run, false, function (msg) {
+          if (S.tri.run !== run) { return; }
+          showEnrichStatus('Category and CVSS are done, but the findings could not be read again: ' + msg, true);
+        });
+        return;
+      }
+      t.enrich = 'ready';
+      t.enrichError = '';
+      t.enrichVersion = '';
+      // Loaded details still say pending: drop them and ask again for the selected one.
+      t.details = Object.create(null);
+      t.pending = Object.create(null);
+      t.detailError = '';
+      var present = collectFacets(t.findings);
+      t.cat = t.cat.filter(function (c) { return present.cat.indexOf(c) >= 0; });
+      renderChips();
+      renderTable();
+      renderEnrichStatus();
+      renderDetailPane();
+      renderProveView();
+      if (t.selected !== null) { openDetail(t.selected); }
     }
 
     function findByIndex(idx) {
@@ -967,6 +1166,15 @@
       renderTable();
     }
 
+    // While category is pending (or did not come) the empty filter says so, not 'none'.
+    function catEmptyText() {
+      var st = S.tri.enrich;
+      if (!S.tri.findings.length) { return 'none'; }
+      if (st === 'pending') { return 'pending'; }
+      if (st === 'failed' || st === 'cancelled') { return 'not available'; }
+      return 'none';
+    }
+
     function renderChips() {
       var t = S.tri;
       var counts = countBySeverity(t.findings);
@@ -987,7 +1195,7 @@
         });
         catBox.appendChild(b);
       });
-      if (!facets.cat.length) { catBox.appendChild(h('span', { className: 'muted' }, 'none')); }
+      if (!facets.cat.length) { catBox.appendChild(h('span', { className: 'muted' }, catEmptyText())); }
       var confBox = byId('chips-conf');
       R.clear(confBox);
       facets.conf.forEach(function (c) {
@@ -1154,7 +1362,7 @@
         return;
       }
       empty.hidden = true;
-      R.replace(body, renderDetail(d, { onProve: function () { showView('prove'); } }));
+      R.replace(body, renderDetail(d, { enrich: t.enrich, onProve: function () { showView('prove'); } }));
       body.hidden = false;
     }
 
@@ -1317,6 +1525,7 @@
     bridge.on('log', function (d) { addLog(d.line); });
     bridge.on('slow', function (d) { R.setText(byId('scan-slow'), slowText(d)); });
     bridge.on('done', onDone);
+    bridge.on('enriched', onEnriched);
 
     renderScanAll();
     renderRecent();
@@ -1356,6 +1565,7 @@
     normSev: normSev,
     sevClass: sevClass,
     cvssScore: cvssScore,
+    decodeEnrichPatch: decodeEnrichPatch,
     SEVERITIES: SEVERITIES,
     VIEWS: VIEWS
   };

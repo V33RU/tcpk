@@ -9,6 +9,8 @@
 #
 # Page to host: { id, cmd, args } as a JSON object (read from WebMessageAsJson).
 # Host to page: { id, type: 'result'|'error', data } or an event { id: null, type, data }.
+# Event types: state, progress, finding, log, slow, done (scan) and enriched (category and
+# CVSS of a run are ready, failed or were stopped, or the run has to be read again).
 
 function Get-HybridConstant {
     param([Parameter(Mandatory)][string]$Name)
@@ -349,7 +351,7 @@ function New-HybridReply {
 }
 
 function New-HybridEvent {
-    param([Parameter(Mandatory)][ValidateSet('state', 'progress', 'finding', 'log', 'slow', 'done')][string]$Type, $Data)
+    param([Parameter(Mandatory)][ValidateSet('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched')][string]$Type, $Data)
     $e = [ordered]@{}
     $e['id'] = $null
     $e['type'] = $Type
