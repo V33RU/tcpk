@@ -18,30 +18,45 @@ function Test-TcpkCredentialLiterals {
 
     THE SIGNAL. The name that is missing from the argument is present on the PARAMETER.
     Get-TcpkCredentialLiteralVerdicts reads the IL, finds calls to APIs whose entire purpose
-    is to accept a credential, and reports the ones with string constants loaded just before
-    the call.
+    is to accept a credential, and reports the ones a string constant reaches.
     That does not depend on what the secret looks like, so a weak password is as detectable
     as a strong one.
 
-    SEVERITY. HIGH, not CRITICAL. The IL shows a literal loaded just before a credential API
-    call, not that it reaches the secret parameter, so the finding is a lead (Inferred).
+    SEVERITY. HIGH, not CRITICAL, for every shape below. The IL shows a literal reaching a
+    credential API call, not that it is the secret parameter, so the finding is a lead
+    (Inferred).
     Whether the credential is live is a separate question this check does not answer.
     Invoke-TcpkSecretRecovery and Test-TcpkCredentialLiveness are the cmdlets that establish
     that, and a confirmed live credential is what earns CRITICAL.
 
-    SCOPE / KNOWN LIMITATION. This matches the INLINE shape only: a string constant loaded
-    (ldstr) within the short instruction window immediately before the credential call, which
-    is how a C# inline literal or a nearby local compiles. It does NOT do dataflow, so two
-    real shapes are missed and are a false-negative, not a clean result: a literal held in a
-    field and loaded with ldsfld (a const assigned in the type constructor), and a literal
-    assigned to a local many instructions before the call. Closing those needs a backward
-    def-use chain (resolve ldsfld to the cctor literal, track the local across the method),
-    which is the planned extension. When this check is silent, that silence is bounded by the
-    inline window, not proof that no hardcoded credential exists.
+    SCOPE / KNOWN LIMITATION. Three shapes are followed, and the evidence names the one
+    that matched:
+      inline                  a string constant loaded (ldstr) within the short instruction
+                              window right before the call. This is how a C# inline literal,
+                              a nearby local and a C# const compile (the compiler copies a
+                              const to the use site as ldstr).
+      local N                 an argument loaded with ldloc from local N, where every store
+                              to N in the method is an ldstr of the same value and the
+                              local's address is never taken.
+      static readonly field   an argument loaded with ldsfld from a static readonly
+                              (initonly) field of a type in the same module, whose only store
+                              in the module is an ldstr in that type's .cctor (a C# 'static
+                              readonly string' with an initializer).
+    The def-use step is straight-line, not dataflow. The instruction that pushed an argument,
+    or the value a store wrote, is found by walking back and counting stack effects, and the
+    walk gives up at a branch target or a handler start, so a store at a join is not taken.
+    Every store to the local anywhere in the method must be that one literal, even a store
+    that cannot reach the call, so some real cases are still refused. Still missed, and so a
+    false negative rather than a clean result: flow across methods (a literal passed in as a
+    parameter or returned by a helper), fields set outside the type's .cctor, instance fields,
+    static fields of generic types, and strings built at run time (concatenation, formatting,
+    decoding). When this check is silent, that silence is bounded by these shapes, not proof
+    that no hardcoded credential exists.
 
-    THE VALUE IS NOT PRINTED. Evidence names the API, the declaring type, the method and the
-    metadata token, and reports how many literals were involved. It does not reproduce the
-    secret, because a findings file and an HTML report travel further than the binary did.
+    THE VALUE IS NOT PRINTED. Evidence names the API, the declaring type, the method, the
+    metadata token, the shape followed with the local index or field name, and reports how
+    many literals were involved. It does not reproduce the secret, because a findings file and
+    an HTML report travel further than the binary did.
 
 .PARAMETER Path
     File or directory.
@@ -72,18 +87,24 @@ function Test-TcpkCredentialLiterals {
             $first = $sites[0]
             $apis = @($sites | ForEach-Object { $_.Api } | Select-Object -Unique)
             $litTotal = 0
-            foreach ($s in $sites) { $litTotal = $litTotal + [int]$s.LiteralCount }
+            $shapes = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($s in $sites) {
+                $litTotal = $litTotal + [int]$s.LiteralCount
+                foreach ($sh in @($s.Shapes)) { if ($sh -and -not $shapes.Contains("$sh")) { $shapes.Add("$sh") } }
+            }
 
-            $ev = "$litTotal string literal(s) loaded just before a call to " + ($apis -join ', ') +
-                  " at $($first.Type)::$($first.Method) ($($first.Token))"
+            $ev = "$litTotal string literal(s) reach a call to " + ($apis -join ', ') +
+                  " at $($first.Type)::$($first.Method) ($($first.Token)); shape: " + ($shapes -join '; ')
             New-TcpkFinding -Module 'creds' -RuleId 'secrets.code-literal-credential' `
                 -Severity 'HIGH' -Confidence 'Inferred' `
                 -Title "Hardcoded literal loaded before a credential API call in $($pe.Name): $($first.Type)::$($first.Method)" `
                 -File $pe.FullName `
                 -Evidence $ev `
                 -Cwe @('CWE-798', 'CWE-259') `
-                -Description ("String constants are loaded just before a call to an API that takes a credential. " +
-                    "If they are its arguments, the secret is compiled into this assembly. Every copy of the application carries it, anyone who " +
+                -Description ("String constants reach a call to an API that takes a credential, by the shape named in the evidence " +
+                    "(inline: loaded just before the call; local: every store to the local is that literal; static readonly field: " +
+                    "set once from that literal in its type initializer). " +
+                    "If one is the credential argument, the secret is compiled into this assembly. Every copy of the application carries it, anyone who " +
                     "has the binary can read it with a decompiler, and it cannot be changed without shipping a new " +
                     "build. A credential in code is also missed by name-based and entropy-based secret scanning, " +
                     "because the argument carries no key name and a short password scores low on entropy, so this " +
