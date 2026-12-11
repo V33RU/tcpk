@@ -55,8 +55,9 @@ with the evidence grade for every one. Nothing in it is fabricated.
 
 Point it at an MSIX package, an installed folder, or a single `.exe`, click **Run Audit**, and
 TCPK runs 239 checks (340 cmdlets across 19 categories, 228 of them detection scanners), streams findings live, and writes HTML + Excel
-reports. Every finding carries a confidence label, a **computed CVSS v4.0** base score, CWE,
-MITRE ATT&CK, and a security-category mapping. The same engine drives the CLI, a native **MCP
+reports. Every finding carries a confidence label, CWE, MITRE ATT&CK, and a security-category
+mapping. A proven finding also carries a **computed CVSS v4.0** base score; an unverified lead is
+not scored and shows the score it would get if confirmed. The same engine drives the CLI, a native **MCP
 server**, and an **agentic AI workbench** (`TCPK-Agentic.bat` -- loopback, token-gated,
 discovery-only) with decompile, local AI review, and an autonomous agent.
 
@@ -70,8 +71,9 @@ MCP setup (Claude Code, Claude Desktop, Cursor): [`docs/MCP-USAGE.md`](docs/MCP-
   the high-value ones (e.g. an accept-all TLS callback decompiled and proven to `return true`)
   and promotes them to `Confirmed (IL)` via a bounded source-to-sink taint check -- deterministic,
   no model.
-- **Real CVSS v4.0.** A faithful port of the FIRST.org algorithm scores each finding from its own
-  vector, so a local issue is never mislabelled as network-reachable.
+- **Real CVSS v4.0.** A faithful port of the FIRST.org algorithm scores each proven finding from its
+  own vector, so a local issue is never mislabelled as network-reachable. A lead that nothing has
+  verified gets no score, only the score it would carry if confirmed.
 - **Supply-chain CVEs.** Shipped components matched against live OSV (NuGet/npm/Maven) + NVD-by-CPE
   (native libs), version-accurate, embedded in a CycloneDX SBOM. Online-only, fails closed.
 - **Local-first AI triage (optional).** `-EnableLlm` pipes findings through a local Ollama model;
@@ -123,6 +125,23 @@ Status: ✅ shipped &nbsp;|&nbsp; 🚧 in development &nbsp;|&nbsp; 📋 planned
 | Graph | Attack-path graph | 🚧 |
 | Dependencies | Dependency tree | 🚧 |
 | Live Edit | In-tool config / rule edit | 🚧 |
+
+## Hybrid GUI (preview)
+
+A second desktop GUI that draws its screens with WebView2 instead of WinForms. It sits beside
+the classic GUI, which is unchanged and is still what `TCPK.bat` opens.
+
+```powershell
+.\TCPK-Hybrid.bat        # Windows PowerShell 5.1
+.\TCPK-Hybrid.bat 7      # PowerShell 7
+```
+
+It needs a 64-bit PowerShell and the Microsoft Edge WebView2 Runtime (Windows 11 ships it; on
+Windows 10 it may need installing). Without the runtime it says so and offers the classic GUI.
+A scan runs the same engine call as the classic GUI and writes to the same `work\out\` folder,
+so both show the same results. The pages load from the tool folder through a fixed list of
+host commands: no web server, no open port. Setup, the pinned WebView2 SDK version and file
+hashes are in [GUI-Hybrid/README.md](GUI-Hybrid/README.md).
 
 ## Supported targets
 
