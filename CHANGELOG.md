@@ -4,6 +4,77 @@ Release history for TCPK. Newest first.
 
 ## Unreleased
 
+CVSS scores only proven findings. The score used to come from the severity badge alone, so an
+unverified pattern match badged HIGH printed "8.5 (High)" exactly like a proven bug, and so did
+a hit the IL prover had already marked a likely false positive. Now only a finding whose
+confidence is a Confirmed tier (Confirmed, Confirmed (IL), (dynamic), (exploit), (OSV), (NVD),
+(LLM)) gets a score. Any other finding shows "Not scored" with the reason (unverified lead,
+likely false positive, unresolved by triage, not evaluated) and the score it would get if
+confirmed. SARIF omits `security-severity` for an unscored result and adds `tcpk-assurance` and
+`cvss-if-confirmed`; the Markdown report prints the Not scored line; the GUI dashboard's max-CVSS
+tile and CVSS chart leave leads out. Proven findings score as before, except that eight rule
+groups now take their real attack position: on-path packet-capture rules, plaintext
+`.appinstaller` URIs, dependency confusion and the OAuth state rules score as network; BLE and
+Zigbee capture and disabled certificate validation as adjacent; the WebView2 profile credential
+store and DevTools as local (both were network). Guard: `CvssLeadUnscored.Tests.ps1`.
+
+Shared DLL-plantability resolver for every DLL-search check. `Test-TcpkPhantomDlls`,
+`Test-TcpkPeImports`, `Test-TcpkDllSideload`, `Test-TcpkInstallerPlanting`,
+`Test-TcpkPInvokeSurface` and `Test-TcpkPInvokeImportMap` now decide whether an imported name
+is plantable through one resolver (`Resolve-TcpkDllPlantability`) instead of each keeping its
+own allowlist, API-set regex, KnownDLLs read and System32 probe, so two checks given the same
+importer and name return the same verdict. A KnownDLL resolves from System32 ahead of the
+application folder, so it is not plantable; a non-KnownDLL system name is not pinned to
+System32, and the application folder is searched first.
+
+Fewer false positives:
+- Kernel-mode driver imports (`wdfldr.sys`, `usbd.sys`, `wmilib.sys`, `ntoskrnl.exe`) are no
+  longer reported as plantable user-mode DLLs. The user-mode search order never applies to a
+  kernel image.
+- `node.exe` delay imports from a `.node` addon are host-resolved, not phantom.
+- Side-by-side CRT / MFC names (`msvcr90.dll`, `msvcp90.dll`, `mfc90u.dll`) that the importer
+  declares through an assembly dependency are host-resolved.
+- KnownDLLs are not-plantable wherever they were flagged before: `shcore.dll` in
+  `Test-TcpkDllSideload`, `kernel32` / `user32` in `installer.searchorder-import`, and the
+  KnownDLL set in both P/Invoke checks. `[DllImport("kernel32")]` and `[DllImport("user32")]`
+  with no extension are now recognised as KnownDLLs.
+- API set contracts (`api-ms-win-*`, `ext-ms-*`, and the broader `api-` / `ext-` prefixes) are
+  host-resolved rather than reported as missing modules.
+- A P/Invoke carrying `DefaultDllImportSearchPaths(System32)` with no AssemblyDirectory bit is
+  not-plantable, because the runtime searches only System32 for it.
+
+New leads (names that were wrongly suppressed before):
+- Non-KnownDLL system names (`version.dll`, `dwmapi.dll`, `uxtheme.dll`, `dbghelp.dll`,
+  `winhttp.dll`, `userenv.dll` and the like) are not pinned to System32. The application
+  folder is searched first, so a copy present in System32 is an application-directory lead now,
+  not a suppression.
+- Debug-CRT and VC-redistributable names (`vcruntime140d.dll`, `ucrtbased.dll`,
+  `msvcp140d.dll`, `msvcp140.dll`) are no longer blanket-allowed. When they ship nowhere they
+  are reported.
+
+`interop.pinvoke-unqualified-module` is retired and no longer emitted; the plantable-module
+lead now flows through `pinvoke.bare-name`, keyed one per module. TC10 stays covered by
+`pinvoke.bare-name` and `interop.pinvoke-unsafe-native`. The rule id is kept in the mapping
+tables only. The retired rule was a proven finding (Confirmed IL); `pinvoke.bare-name` is an
+Inferred lead, so a bare-name non-system P/Invoke module now counts toward the leads total
+rather than the proven total.
+
+Consumers widened so a phantom DLL counts as a hijack primitive whichever check found it. The
+attack-graph `prim.hijackname` primitive, checklist TC24, the `New-TcpkProxyDll` exploit-map
+entry and the dumpbin verify hint now recognise `dllsearch.phantom-dll` and
+`dllsearch.delayload-phantom` alongside `pe-imports.phantom`. The exploit plan lists one
+proxy-DLL item per importer, so the same import is not listed twice when both rule ids are
+present. Guard: `DllPlantConsumers.Tests.ps1`.
+
+`Test-TcpkInstallerPlanting` severity now follows what the installer runs as. Both of its rules
+are HIGH only when the installer's process manifest requests `requireAdministrator` or
+`highestAvailable`, and MEDIUM otherwise. Before, a phantom name was always HIGH and Confirmed
+while the disclosed `dwmapi.dll`-from-Downloads case, a System32 name, was MEDIUM, although one
+file dropped beside the installer satisfies both. Both rules are Inferred now, since the
+installer is never run. The DependentLoadFlags 0x800 cap applies to static imports only; a
+delay import of the same installer is not capped. New reader: `Get-TcpkPeExecutionLevel`.
+Guard: `DllPlantInstaller.Tests.ps1`.
+
 Fix: five checks read PE imports in a shape the reader never returned, so they found nothing.
 `Get-TcpkPeFunctionImports` threw on its own ordinal-flag literal and returned nothing for any
 PE with an import table, which left `Test-TcpkHollowingApis` unable to tell an imported API

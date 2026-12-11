@@ -35,11 +35,16 @@ precision or recall drops below threshold.
 
 ## Scope
 
-The corpus currently covers the **text/JS-scanned** checks -- Electron renderer config +
-TLS certificate validation, and secret scanning -- where a plain-text fixture faithfully
-exercises the detector. Binary-scanned checks (crypto misuse, cleartext schemes, PE
-hardening, IL callsite taint) require compiled fixtures and are a tracked follow-on; they
-are deliberately **not** counted yet rather than scored against fixtures that don't
-exercise them.
+The corpus covers checks that a plain file fixture exercises faithfully: Electron renderer
+config + TLS certificate validation, secret scanning, the local LLM inference-server
+detector and the MCP host-config audit. Binary-scanned checks (crypto misuse, cleartext
+schemes, PE hardening, IL callsite taint) require compiled fixtures and are a tracked
+follow-on; live-process and OS-state checks need a running Windows target. They are
+deliberately **not** counted yet rather than scored against fixtures that don't exercise
+them.
+
+The scorecard prints its own reach: how many of the tool's detection checks have at least
+one case. A perfect precision and recall over a small share of the checks is a regression
+gate for that share, not a statement about the whole tool.
 
 See [`SCORECARD.md`](SCORECARD.md) for the latest run.
