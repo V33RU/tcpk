@@ -9,6 +9,7 @@
 #   Get-TcpkVendorRegKeys       HKLM\SOFTWARE keys whose name goes with one of those names
 #   Get-TcpkRegSubtreeValues    the string values of one key and its subkeys (bounded)
 #   Test-TcpkTextNamesTree      does a text name a path in the tree
+#   Select-TcpkTiedRegValues    the values of a key subtree that belong to the target
 #   Get-TcpkRegDllRefs          DLL files and plug-in folders the values of a key name
 #   Get-TcpkConfigTextRefs      DLL files that text configuration files of the tree name
 #   Read-TcpkNLogConfig         assemblyFile and include entries of one NLog configuration
@@ -19,8 +20,9 @@
 #     loader documents it (vendor code decides): a DLL path found there is a lead, whoever the
 #     target's programs run as.
 #   - NLog (documentation of the NLog configuration file): a program that does not set its
-#     configuration in code reads NLog.config (or <exe>.nlog, NLog.dll.nlog) from its base
-#     directory; '<extensions><add assemblyFile="..."/>' loads that assembly when the configuration
+#     configuration in code reads NLog.config (or <name>.exe.nlog for the program <name>.exe, or
+#     NLog.dll.nlog) from its base directory; another *.nlog file only when a configuration
+#     includes it. '<extensions><add assemblyFile="..."/>' loads that assembly when the configuration
 #     is read; '<include file="..."/>' reads another configuration file, which can hold its own
 #     extensions. A relative assemblyFile or include path is taken from the folder of the
 #     configuration file that names it (NLog source knowledge). Whether this program sets its
@@ -137,6 +139,33 @@ function Test-TcpkTextNamesTree {
         $at = $t.IndexOf($rk, $end, [System.StringComparison]::Ordinal)
     }
     return $false
+}
+
+# The values of the subtree of -Key (Get-TcpkRegSubtreeValues records) that belong to the target,
+# tied per product. The product of a value: -Key when -Key is a product key
+# (HKLM\SOFTWARE\<Vendor>\<Product>); below a vendor key (HKLM\SOFTWARE\<Vendor>), the subkey of the
+# vendor key it sits under, or the vendor key itself for its own values. A product is tied when a
+# value anywhere in its subtree names a path in the tree; the vendor key only by its own values. A
+# value counts when its product is tied, so the plug-in value of another product of the same vendor
+# is not taken for the target's. When the vendor key is the only one tied, its subkeys cannot be
+# told apart from the target's own (<Vendor>\Plugins) and all of them count. Writes the values that
+# count, a subset of -Values.
+function Select-TcpkTiedRegValues {
+    param([AllowEmptyCollection()][object[]]$Values = @(), [Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][string]$Root)
+    $pre = 'HKLM\SOFTWARE\'
+    $isVendor = ($Key.StartsWith($pre, [System.StringComparison]::OrdinalIgnoreCase) -and $Key.Length -gt $pre.Length -and $Key.IndexOf([char]'\', $pre.Length) -lt 0)
+    $prodOf = {
+        param([string]$K)
+        if (-not $isVendor -or $K.Length -le $Key.Length) { return $Key }
+        $at = $K.IndexOf([char]'\', $Key.Length + 1)
+        if ($at -lt 0) { return $K }
+        return $K.Substring(0, $at)
+    }
+    $tied = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($x in @($Values)) { if ($x -and (Test-TcpkTextNamesTree -Text "$($x.Text)" -Root $Root)) { [void]$tied.Add((& $prodOf "$($x.Key)")) } }
+    if (-not $tied.Count) { return }
+    if ($isVendor -and $tied.Count -eq 1 -and $tied.Contains($Key)) { foreach ($x in @($Values)) { if ($x) { $x } }; return }
+    foreach ($x in @($Values)) { if ($x -and $tied.Contains((& $prodOf "$($x.Key)"))) { $x } }
 }
 
 # One reference record, the same shape from every source.

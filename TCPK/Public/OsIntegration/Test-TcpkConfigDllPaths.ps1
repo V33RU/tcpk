@@ -16,15 +16,23 @@ function Test-TcpkConfigDllPaths {
     Examined:
       - HKLM\SOFTWARE keys (both registry views) whose name goes with the name of a target
         folder, and their subkeys. A key counts only when one of its values names a path in
-        -Path: a key that only matches by name is not the target's. Values that end in
-        '.dll', '.ocx', '.node' or '.pyd', and values named like a plug-in folder (PluginDir,
-        ModulePath, Extensions, ...).
+        -Path: a key that only matches by name is not the target's. This is judged per product:
+        a product key (HKLM\SOFTWARE\<Vendor>\<Product>) counts with all its subkeys when a value
+        anywhere in it names a path in -Path; the vendor key (HKLM\SOFTWARE\<Vendor>) counts only
+        for its own values. So the values of another product of the same vendor are left out.
+        When only the vendor key itself names -Path, its subkeys count as well: they cannot be
+        told apart from the target's own (<Vendor>\Plugins).
+        Values that end in '.dll', '.ocx', '.node' or '.pyd', and values named like a plug-in
+        folder (PluginDir, ModulePath, Extensions, ...).
       - Text configuration files in -Path (.ini, .json, .xml, .config, .cfg, .conf, .yaml, ...):
         absolute paths that end in .dll, .ocx, .node or .pyd. Configuration of .NET programs and
         of the .NET host, Java options and OpenSSL files have checks of their own. A line that is
         commented out is an example, not a setting.
-      - NLog.config and *.nlog files in -Path beside NLog.dll and a program: the file itself, the
-        files it includes, and the assemblyFile of each extension.
+      - The NLog configurations NLog reads on its own, in -Path beside NLog.dll: NLog.config and
+        NLog.dll.nlog for every program beside them, <name>.exe.nlog and <name>.dll.nlog (the
+        entry assembly of a .NET 5+ program) for <name>.exe only. Another
+        *.nlog file is read only when a configuration includes it, and is not looked at alone.
+        For each: the file itself, the files it includes, and the assemblyFile of each extension.
     Paths in -Path (judged by the install tree checks) and under %SystemRoot% are left out. A path
     on a share is not opened.
 
@@ -41,7 +49,8 @@ function Test-TcpkConfigDllPaths {
 
     SEVERITY. dllconfig.path-plantable is MEDIUM when a program of the target runs as a service, a
     privileged task, a privileged COM server or with an elevation manifest, or when that lookup was
-    not complete; LOW otherwise; INFO for the grant Windows sets in that place (the root of a drive,
+    not complete (a service wrapper whose program is not known counts, loader-host ,wrappers:partial);
+    LOW otherwise; INFO for the grant Windows sets in that place (the root of a drive,
     a ProgramData subfolder) without such a program. dllconfig.assemblyfile-writable follows the
     programs beside the configuration: HIGH with a privileged one or an incomplete lookup, MEDIUM
     otherwise, INFO for a Windows default grant without a privileged one. Writability is decided by
@@ -90,16 +99,16 @@ function Test-TcpkConfigDllPaths {
                 if (++$keys -gt 40) { $open.Add('HKLM keys named like the target: more than 40, the rest not read'); break }
                 $kOpen = New-Object 'System.Collections.Generic.List[string]'
                 $vals = @(Get-TcpkRegSubtreeValues -Key $k -View $v -Open $kOpen)
-                $tied = $false
-                foreach ($x in $vals) { if (Test-TcpkTextNamesTree -Text $x.Text -Root $root) { $tied = $true; break } }
-                if (-not $tied) {
+                # Only the values of a product tied to the target, not those of another product of the vendor.
+                $own = @(Select-TcpkTiedRegValues -Values $vals -Key $k -Root $root)
+                if (-not $own.Count) {
                     # Part of the key was not read: whether it belongs to the target is not known.
                     if ($kOpen.Count) { foreach ($x in $kOpen) { $open.Add("$x (a key named like the target; whether it names the target is not known)") } }
                     else { Write-Verbose "Test-TcpkConfigDllPaths: $k ($v-bit view) holds no path in the target; a name match ties nothing" }
                     continue
                 }
                 foreach ($x in $kOpen) { $open.Add($x) }
-                foreach ($r in @(Get-TcpkRegDllRefs -Values $vals -Open $open)) { $refs.Add($r) }
+                foreach ($r in @(Get-TcpkRegDllRefs -Values $own -Open $open)) { $refs.Add($r) }
             }
         }
     }
@@ -165,7 +174,14 @@ function Test-TcpkConfigDllPaths {
     }
 
     # ---- NLog configurations ---------------------------------------------------------------------
-    $nlog = @($files | Where-Object { $_ -and ($_.Name -ieq 'NLog.config' -or $_.Name -like '*.nlog') } | Select-Object -First 33)
+    # NLog reads NLog.config and NLog.dll.nlog for any program, <name>.exe.nlog for <name>.exe and,
+    # on .NET 5 and later, <name>.dll.nlog for the entry assembly <name>.dll, whose program here is
+    # <name>.exe. Any other *.nlog is read only through an include, which the walk below follows.
+    $nlog = @($files | Where-Object { $_ -and ($_.Name -ieq 'NLog.config' -or $_.Name -like '*.nlog') } | Where-Object {
+        if ($_.Name -ieq 'NLog.config' -or $_.Name -like '*.dll.nlog' -or $_.Name -like '*.exe.nlog') { return $true }
+        Write-Verbose "Test-TcpkConfigDllPaths: NLog does not read '$($_.FullName)' on its own; read only when a configuration includes it"
+        return $false
+    } | Select-Object -First 33)
     if ($nlog.Count -gt 32) { $open.Add('NLog configurations: more than 32, the first 32 read'); $nlog = @($nlog | Select-Object -First 32) }
     $nhits = [ordered]@{}
     foreach ($cfg in $nlog) {
@@ -174,6 +190,7 @@ function Test-TcpkConfigDllPaths {
         if (-not [System.IO.File]::Exists([System.IO.Path]::Combine($dir, 'NLog.dll'))) { Write-Verbose "Test-TcpkConfigDllPaths: no NLog.dll beside '$($cfg.FullName)'; not read"; continue }
         $exes = @()
         if ($cfg.Name -like '*.exe.nlog') { $exes = @([System.IO.Path]::Combine($dir, $cfg.Name.Substring(0, $cfg.Name.Length - 5)) | Where-Object { [System.IO.File]::Exists($_) }) }
+        elseif ($cfg.Name -like '*.dll.nlog' -and $cfg.Name -ine 'NLog.dll.nlog') { $exes = @([System.IO.Path]::Combine($dir, $cfg.Name.Substring(0, $cfg.Name.Length - 9) + '.exe') | Where-Object { [System.IO.File]::Exists($_) }) }
         else { $exes = @($files | Where-Object { $_ -and $_.Extension -ieq '.exe' -and ([System.IO.Path]::GetDirectoryName($_.FullName)) -eq $dir } | ForEach-Object { $_.FullName } | Select-Object -First 16) }
         if (-not $exes.Count) { Write-Verbose "Test-TcpkConfigDllPaths: no program beside '$($cfg.FullName)'"; continue }
         $ctx = New-Object 'System.Collections.Generic.List[object]'
