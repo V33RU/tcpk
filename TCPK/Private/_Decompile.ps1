@@ -1165,7 +1165,59 @@ function Get-TcpkClientGateVerdicts {
 #
 # Deliberately narrow: only APIs whose whole purpose is to take a credential. A generic
 # ldstr into any method would report every string in the assembly.
+#
+# Three shapes reach the argument: inline (ldstr in a short window before the call), a
+# local (ldloc of a slot only ever stored from one ldstr) and a static readonly field
+# (ldsfld of an initonly field whose only store is an ldstr in its type's .cctor). The last
+# two are straight-line def-use, not dataflow: no flow across methods, no field set
+# elsewhere, no string built at run time.
 $script:TcpkIlCredentialApiRx = '(?i)(System\.Net\.NetworkCredential::\.ctor|::set_Credentials|::set_Password|::set_UserName|::set_UserId|SmtpClient::set_Credentials|FtpWebRequest::set_Credentials|SqlConnection::\.ctor|::set_ConnectionString|SqlCredential::\.ctor|::set_ClientSecret|::set_ApiKey|::set_AccessKey|::set_SecretKey|X509Certificate2::\.ctor)'
+
+# The ldstr indexes behind local $Local, or $null. Every store to it in the method must be
+# fed, in straight-line code, by an ldstr of one value longer than one character, and its
+# address is never taken. A store after the call counts too, since branches are not followed.
+function Get-TcpkIlLocalLiteral {
+    param($Info, [int]$Local)
+    if ($Info.Addr.Contains($Local)) { return $null }
+    $st = $Info.Stores[$Local]
+    if (-not $st -or $st.Count -lt 1) { return $null }
+    $defs = New-Object 'System.Collections.Generic.List[int]'
+    $value = $null
+    foreach ($si in $st) {
+        $p = Get-TcpkIlProducer -Info $Info -Index $si -Depth 0
+        if ($p -lt 0) { return $null }
+        $src = $Info.Instrs[$p]
+        if ("$($src.OpCode.Name)" -ne 'ldstr') { return $null }
+        $s = "$($src.Operand)"
+        if ($s.Length -le 1) { return $null }
+        if ($null -ne $value -and $s -cne $value) { return $null }
+        $value = $s
+        $defs.Add($p)
+    }
+    return ,$defs
+}
+
+# The field name, its .cctor and the ldstr when $FieldRef is a static readonly field of this
+# module whose one store in the module is an ldstr in its own type's .cctor, or $null.
+# Get-TcpkIlFieldStores counts a taken address as a second store.
+function Get-TcpkIlStaticReadonlyLiteral {
+    param($Ctx, $FieldRef)
+    $fd = $FieldRef -as [Mono.Cecil.FieldDefinition]
+    if ($null -eq $fd -or -not $fd.IsStatic -or -not $fd.IsInitOnly) { return $null }
+    $st = (Get-TcpkIlFieldStores -Ctx $Ctx)["$($fd.FullName)"]
+    if (-not $st -or $st.Count -ne 1 -or $st[0].I -lt 0) { return $null }
+    $cm = $st[0].M
+    if ("$($cm.Name)" -ne '.cctor' -or -not [object]::ReferenceEquals($cm.DeclaringType, $fd.DeclaringType)) { return $null }
+    $ci = Get-TcpkIlMethodInfo -Ctx $Ctx -Method $cm
+    # The store map keys ignore case, so the store must be to this very field.
+    $sti = $ci.Instrs[$st[0].I]
+    if ("$($sti.OpCode.Name)" -ne 'stsfld' -or -not [object]::ReferenceEquals($sti.Operand, $fd)) { return $null }
+    $p = Get-TcpkIlProducer -Info $ci -Index $st[0].I -Depth 0
+    if ($p -lt 0) { return $null }
+    $src = $ci.Instrs[$p]
+    if ("$($src.OpCode.Name)" -ne 'ldstr' -or "$($src.Operand)".Length -le 1) { return $null }
+    return [pscustomobject]@{ Name = "$($fd.DeclaringType.FullName)::$($fd.Name)"; Method = $cm; Ldstr = $src }
+}
 
 function Get-TcpkCredentialLiteralVerdicts {
     [CmdletBinding()]
@@ -1177,10 +1229,18 @@ function Get-TcpkCredentialLiteralVerdicts {
     $fileName = Split-Path -Leaf $DllPath
     $out = New-Object 'System.Collections.Generic.List[object]'
     try {
-        foreach ($t in $asm.MainModule.GetTypes()) {
+        $types = @($asm.MainModule.GetTypes())
+        # Shared with the load-site walk: per-method stores and join points, module field stores.
+        $ctx = @{ Types = $types; Methods = @{}; Fields = $null; Budget = 0; Seen = (New-Object 'System.Collections.Generic.HashSet[string]') }
+        foreach ($t in $types) {
             foreach ($m in $t.Methods) {
                 if (-not $m.HasBody) { continue }
+                $info = $null
+                # Local index -> Get-TcpkIlLocalLiteral result and its offsets, once per method.
+                $llc = @{}
+                $ix = -1
                 foreach ($ins in $m.Body.Instructions) {
+                    $ix++
                     $opn = "$($ins.OpCode.Name)"
                     if ($opn -ne 'call' -and $opn -ne 'callvirt' -and $opn -ne 'newobj') { continue }
                     $mref = $ins.Operand -as [Mono.Cecil.MethodReference]
@@ -1195,17 +1255,80 @@ function Get-TcpkCredentialLiteralVerdicts {
                     try { $argc = [int]$mref.Parameters.Count } catch { $argc = 0 }
                     $window = $argc + 3
                     $lits = New-Object 'System.Collections.Generic.List[string]'
+                    # ldstr offsets already counted, so a local stored inside the window is
+                    # not counted twice below.
+                    $counted = New-Object 'System.Collections.Generic.HashSet[int]'
                     $pi = $ins.Previous; $c = 0
                     while ($pi -and $c -lt $window) {
                         if ("$($pi.OpCode.Name)" -eq 'ldstr') {
                             $v = "$($pi.Operand)"
                             # An empty literal is the documented way to say "no credential",
                             # and a single character cannot be one.
-                            if ($v.Length -gt 1) { $lits.Insert(0, $v) }
+                            if ($v.Length -gt 1) { $lits.Insert(0, $v); [void]$counted.Add($pi.Offset) }
                         }
                         $pi = $pi.Previous; $c++
                     }
-                    if ($lits.Count -eq 0) { continue }
+
+                    # Backward def-use for each argument slot: the instruction that pushed it,
+                    # found in straight-line code, and a local or a static readonly field that
+                    # only ever holds one literal. Never prints the value.
+                    $shapes = New-Object 'System.Collections.Generic.List[string]'
+                    $defNotes = New-Object 'System.Collections.Generic.List[string]'
+                    if ($lits.Count -gt 0) { $shapes.Add('inline') }
+                    $viaDefs = 0
+                    if ($argc -gt 0) {
+                        if ($null -eq $info) { $info = Get-TcpkIlMethodInfo -Ctx $ctx -Method $m }
+                        for ($ap = 0; $ap -lt $argc; $ap++) {
+                            $pix = Get-TcpkIlProducer -Info $info -Index $ix -Depth ($argc - 1 - $ap)
+                            if ($pix -lt 0) { continue }
+                            $al = $info.Instrs[$pix]
+                            $aln = "$($al.OpCode.Name)"
+                            if ($aln -match '^ldloc(\.[0-3]|\.s)?$') {
+                                $lx = Get-TcpkIlLocalIndex -Ins $al
+                                if ($lx -lt 0) { continue }
+                                # Once per local per method, so many calls on one local stay linear.
+                                if (-not $llc.ContainsKey($lx)) {
+                                    $llc[$lx] = $null
+                                    $st = Get-TcpkIlLocalLiteral -Info $info -Local $lx
+                                    if ($null -ne $st) {
+                                        $off = New-Object 'System.Collections.Generic.HashSet[int]'
+                                        $at = New-Object 'System.Collections.Generic.List[string]'
+                                        foreach ($sd in $st) {
+                                            [void]$off.Add($info.Instrs[$sd].Offset)
+                                            if ($at.Count -lt 4) { $at.Add(('IL_{0:x4}' -f $info.Instrs[$sd].Offset)) }
+                                        }
+                                        $more = ''
+                                        if ($st.Count -gt 4) { $more = " and $($st.Count - 4) more" }
+                                        $llc[$lx] = [pscustomobject]@{ Off = $off; At = (($at -join ', ') + $more) }
+                                    }
+                                }
+                                $ll = $llc[$lx]
+                                if ($null -eq $ll) { continue }
+                                if ($ll.Off.Overlaps($counted)) { continue }
+                                $counted.UnionWith($ll.Off)
+                                $viaDefs++
+                                $tag = "local $lx"
+                                if (-not $shapes.Contains($tag)) { $shapes.Add($tag) }
+                                $defNotes.Add("  -- $tag ($aln at IL_$('{0:x4}' -f $al.Offset)): every store is an ldstr of one value, at $($ll.At); value withheld")
+                            } elseif ($aln -eq 'ldsfld') {
+                                $sf = Get-TcpkIlStaticReadonlyLiteral -Ctx $ctx -FieldRef $al.Operand
+                                if ($null -eq $sf) { continue }
+                                $tag = "static readonly field $($sf.Name)"
+                                if ($shapes.Contains($tag)) { continue }
+                                # A .cctor that stores the field and then makes the call: its ldstr
+                                # may already be counted inline or through a local.
+                                if ([object]::ReferenceEquals($sf.Method, $m)) {
+                                    if ($counted.Contains($sf.Ldstr.Offset)) { continue }
+                                    [void]$counted.Add($sf.Ldstr.Offset)
+                                }
+                                $shapes.Add($tag)
+                                $viaDefs++
+                                $defNotes.Add("  -- $tag (ldsfld at IL_$('{0:x4}' -f $al.Offset)): only store is an ldstr in $($sf.Method.DeclaringType.FullName)::.cctor at IL_$('{0:x4}' -f $sf.Ldstr.Offset); value withheld")
+                            }
+                        }
+                    }
+                    $total = $lits.Count + $viaDefs
+                    if ($total -eq 0) { continue }
 
                     $ns = if ($t.Namespace) { $t.Namespace } else { '(global namespace)' }
                     $snip = New-Object 'System.Collections.Generic.List[string]'
@@ -1214,15 +1337,20 @@ function Get-TcpkCredentialLiteralVerdicts {
                     while ($bp -and $bc -lt ($window + 1)) { $back.Insert(0, $bp); $bp = $bp.Previous; $bc++ }
                     foreach ($bi in $back) {
                         $bo = ''
-                        if ($null -ne $bi.Operand) { $bo = " $($bi.Operand)" }
+                        # An ldstr operand is the literal itself: the snippet goes into the finding's
+                        # Description, so only its length is shown.
+                        if ("$($bi.OpCode.Code)" -eq 'Ldstr') { $bo = " <value withheld, $("$($bi.Operand)".Length) chars>" }
+                        elseif ($null -ne $bi.Operand) { $bo = " $($bi.Operand)" }
                         $snip.Add(("  {0,-12}{1}" -f $bi.OpCode.Name, $bo))
                     }
+                    foreach ($dn in $defNotes) { $snip.Add($dn) }
                     $out.Add([pscustomobject]@{
                         File = $fileName; Assembly = $asm.MainModule.Name; Namespace = $ns
                         Type = $t.FullName; Method = $m.Name
                         Token = ('0x{0:X8}' -f $m.MetadataToken.ToInt32())
-                        Api = $sig; LiteralCount = $lits.Count
-                        Reason = "$($lits.Count) string literal(s) are loaded as arguments to $sig, which takes a credential."
+                        Api = $sig; LiteralCount = $total
+                        Shapes = $shapes.ToArray()
+                        Reason = "$total string literal(s) reach arguments of $sig, which takes a credential (shape: $($shapes -join '; '))."
                         Il = ($snip -join "`n")
                     })
                 }
@@ -2772,7 +2900,9 @@ function Get-TcpkIlArgEffect {
 #   Stores  local index -> indexes of its stores;  Addr  locals whose address is taken
 function Get-TcpkIlMethodInfo {
     param($Ctx, $Method)
-    $key = "$($Method.FullName)"
+    # The token keeps apart names that differ only in case (a @{} key ignores case) and
+    # generic-arity overloads (FullName leaves the arity out).
+    $key = "$($Method.MetadataToken.ToInt32())|$($Method.FullName)"
     if ($Ctx.Methods.ContainsKey($key)) { return $Ctx.Methods[$key] }
     $instrs = @($Method.Body.Instructions)
     $pos = @{}
