@@ -63,6 +63,7 @@ $script:TcpkCategoryMap = @(
     @{ rx='^pinvoke\.';                                                                     area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
     @{ rx='^dllsearch\.openssl-';                                                            area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
     @{ rx='^dllsearch\.(python-path|pyinstaller)-';                                         area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
+    @{ rx='^(pwsh\.module-|dllconfig\.|interp\.)';                    area=@('Platform Interaction'); da=@('DA5 Improper Authorization') }
     # servicedll.* is already reached by the '|service|' alternation on the platform line
     # above; appinit/appcert/loadpoint/jni are not, so they are named explicitly.
     @{ rx='^(appinit|appcert|loadpoint)\.';                                                 area=@('Platform Interaction'); da=@('DA5 Improper Authorization','DA6 Security Misconfiguration') }

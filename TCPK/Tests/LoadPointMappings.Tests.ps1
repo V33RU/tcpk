@@ -93,6 +93,7 @@ BeforeDiscovery {
         'acl.updater-staging-writable', 'acl.updater-staging-not-evaluated'
         'avexclusion.path', 'avexclusion.process', 'avexclusion.extension', 'avexclusion.writable-path', 'avexclusion.writable-process-dir'
         'avexclusion.not-readable', 'avexclusion.not-evaluated'
+        'pwsh.module-path-plant', 'pwsh.module-file-replaceable', 'dllconfig.path-plantable', 'dllconfig.assemblyfile-writable', 'interp.native-path-plant'
     )
 
     # Sub-rules that describe a real weakness, as opposed to coverage/census/skip records.
@@ -137,6 +138,7 @@ BeforeDiscovery {
         'dllsearch.python-path-plantable', 'dllsearch.pyinstaller-extract-plantable'
         'dll-search.name-not-found', 'redirect.privileged-write-user-dir'
         'acl.updater-staging-writable', 'avexclusion.writable-path', 'avexclusion.writable-process-dir'
+        'pwsh.module-path-plant', 'pwsh.module-file-replaceable', 'dllconfig.path-plantable', 'dllconfig.assemblyfile-writable', 'interp.native-path-plant'
     )
 }
 
@@ -206,6 +208,12 @@ Describe 'Severity-bearing rules score as escalation, coverage records do not' {
     It 'does not score the ETW trace coverage records as escalation' {
         foreach ($id in 'dll-search.probe-dirs-closed', 'dll-search.not-evaluated', 'redirect.write-dirs-closed', 'redirect.not-evaluated') {
             Get-ArchetypeOf $id | Should -Be 'hardening' -Because "$id is a coverage record, not a weakness"
+        }
+    }
+
+    It 'does not score the PowerShell module, configuration DLL and Lua coverage records as escalation' {
+        foreach ($id in 'pwsh.module-not-evaluated', 'dllconfig.not-evaluated', 'interp.not-evaluated') {
+            Get-ArchetypeOf $id | Should -Not -Be 'local-privesc' -Because "$id is a coverage record, not a weakness"
         }
     }
 

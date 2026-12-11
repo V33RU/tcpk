@@ -52,6 +52,7 @@ $script:TcpkAttackMap = @(
     @{ rx = '^dllsearch\.(cwd-plant|task-cwd-writable|document-dir-plant)$';             tech = @('T1574.001 DLL') }
     @{ rx = '^dllsearch\.openssl-(conf|modules)-plantable$';                            tech = @('T1574.001 DLL') }
     @{ rx = '^dllsearch\.(python-path|pyinstaller-extract)-plantable$';                 tech = @('T1574.001 DLL') }
+    @{ rx = '^(pwsh\.module-(path-plant|file-replaceable)|dllconfig\.(path-plantable|assemblyfile-writable)|interp\.native-path-plant)$'; tech = @('T1574 Hijack Execution Flow','T1574.001 DLL') }
     @{ rx = '^dllload\.';                                                              tech = @('T1574 Hijack Execution Flow','T1574.001 DLL') }
     @{ rx = '^com\.appid\.';                                                            tech = @('T1559.001 Inter-Process Communication: Component Object Model') }
     @{ rx = '^comhijack\.';                                                              tech = @('T1546.015 Component Object Model Hijacking') }
@@ -223,6 +224,7 @@ $script:TcpkOwaspDaMap = @(
     @{ rx = '^msix\.psf';                                                                                            da = 'DA6 Security Misconfiguration' }
     @{ rx = '^dllsearch\.';                                                                                           da = 'DA5 Improper Authorization' }
     @{ rx = '^(dll-search|redirect)\.';                                                                               da = 'DA5 Improper Authorization' }
+    @{ rx = '^(pwsh\.module-|dllconfig\.|interp\.)';                                              da = 'DA5 Improper Authorization' }
     @{ rx = '^dllredirect\.';                                                                                         da = 'DA5 Improper Authorization' }
     @{ rx = '^dllload\.';                                                                                           da = 'DA5 Improper Authorization' }
     @{ rx = '^comhijack\.';                                                                                           da = 'DA5 Improper Authorization' }

@@ -568,6 +568,19 @@ BeforeAll {
             $r = @(Test-TcpkUpdaterStaging -Path $app)
             $ans["$($x[0])|updater staging"] = & $say (& $has $r '^acl\.updater-staging-writable$' '^item=dir;') (-not (& $has $r '^acl\.updater-staging-not-evaluated$' 'permissions of [^;]*app( \(|;|$)'))
         }
+        # The folder a Lua library has compiled into its module search, and a plug-in folder a
+        # configuration names (the shared place reader of Test-TcpkConfigDllPaths). Both are
+        # missing; the folder holds the file or is the one above it.
+        Mock Get-TcpkPeFiles { [pscustomobject]@{ Name = 'lua54.dll'; Extension = '.dll'; Length = 10; DirectoryName = $script:TT.App; FullName = "$($script:TT.App)$([IO.Path]::DirectorySeparatorChar)lua54.dll" } }
+        Mock Get-TcpkLuaBuild { [pscustomobject]@{ Found = $true; CPath = "$($script:TT.Folder)$([IO.Path]::DirectorySeparatorChar)?.dll"; LPath = ''; CEnv = @('LUA_CPATH'); LEnv = @('LUA_PATH'); Version = '5.4'; Jit = $false; Note = '' } }
+        Mock Get-TcpkImporterProcessImages { [pscustomobject]@{ Paths = [string[]]@("$($script:TT.App)$([IO.Path]::DirectorySeparatorChar)here.exe"); Known = $true } }
+        foreach ($x in @(@('create', $app), @('createdir', "$app${sep}nodir"))) {
+            $script:TT.Folder = $x[1]
+            $r = @(Test-TcpkInterpreterNativePaths -Path $app)
+            $ans["$($x[0])|Lua module search"] = & $say (& $has $r '^interp\.native-path-plant$' '') (-not (& $has $r '^interp\.not-evaluated$' 'permissions of'))
+            $p = Get-TcpkSearchDirPlace -Dir $x[1]
+            $ans["$($x[0])|Get-TcpkSearchDirPlace"] = & $say ($p.State -eq 'missing') (-not $p.Unread)
+        }
         $ans
     }
 }
@@ -579,7 +592,7 @@ AfterAll {
 Describe 'Every check gives the same answer' {
     It '<Case>' -ForEach $script:Cases {
         $ans = Invoke-Sua -F $F -D $D -Vol $Vol -Block $script:Ask
-        @($ans.Keys).Count | Should -Be 79
+        @($ans.Keys).Count | Should -Be 83
         $want = @{ replace = $Replace; write = $Write; create = $Create; createdir = $CreateDir }
         $wrong = @(foreach ($k in $ans.Keys) {
             $w = $want[$k.Split('|')[0]]
@@ -788,6 +801,9 @@ Describe 'Who asks' {
             '_AvExclusion'
             # Staging folders of privileged updaters: UpdaterStaging.Tests.ps1, and the same
             '_UpdaterStaging'
+            # PowerShell module folders, configuration DLL paths and Lua module searches:
+            # PwshModulePath.Tests.ps1, ConfigDllPaths.Tests.ps1, InterpreterNativePaths.Tests.ps1, and the same
+            '_SearchPlant'
         )
         $helpers = @('_AceMasks', '_ObjSecurity', '_RegLoadPoint')
         $found = @($script:Callers.Keys | Where-Object { $_ -ne 'Get-TcpkSddlLowPrivGrants' } | ForEach-Object { $script:Callers[$_] } |
