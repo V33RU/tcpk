@@ -52,6 +52,9 @@ function Test-TcpkRegistryLoadPoints {
         context for the analyst, never an individual finding.
 
     One DLL gives one finding per host process, however many file types it is registered for.
+    That finding, loadpoint.app-registered, is INFO in every family, loaded at present or not: it
+    names the host process the registry tells to load a file the application ships. It does not
+    say that anyone can change the file or the value.
 
     For each attributed load point the DACLs of the DLL file and of its directory are read,
     by SID and access mask. loadpoint.writable carries how= in the evidence:
@@ -616,21 +619,21 @@ function Test-TcpkRegistryLoadPoints {
     }
 
     # Group   families of one host process. A DLL gives one finding per group.
-    # Sev     of the registration; Off when the host does not load it at present
     # Class, Loader  evidence tokens of the loader; Exe is the host in words when it is not certain
     #         that it loads the DLL
-    $logon = @{ Group = 'credential provider'; Sev = 'MEDIUM'; Off = 'LOW'; Class = 'system'; Loader = 'process:LogonUI.exe:LocalSystem'
+    # The registration itself is INFO in every family (see loadpoint.app-registered below).
+    $logon = @{ Group = 'credential provider'; Class = 'system'; Loader = 'process:LogonUI.exe:LocalSystem'
         Exe = 'LogonUI.exe (SYSTEM)'; Host = 'LogonUI.exe / winlogon.exe as SYSTEM on the secure desktop' }
-    $print = @{ Group = 'print spooler'; Sev = 'MEDIUM'; Off = 'LOW'; Class = 'system'; Loader = 'service:Spooler:LocalSystem'
+    $print = @{ Group = 'print spooler'; Class = 'system'; Loader = 'service:Spooler:LocalSystem'
         Exe = 'spoolsv.exe (SYSTEM)'; Host = 'spoolsv.exe as SYSTEM' }
-    $shell = @{ Group = 'shell extension'; Sev = 'LOW'; Off = 'INFO'; Class = 'none-found'; Loader = 'process:explorer.exe:each logged-on user'
+    $shell = @{ Group = 'shell extension'; Class = 'none-found'; Loader = 'process:explorer.exe:each logged-on user'
         Exe = 'explorer.exe'; Host = 'explorer.exe or another process that shows shell items, menus or file dialogs (previews and thumbnails: a separate host process), as the logged-on user' }
     $hostMap = @{
         'credential-provider' = $logon; 'credential-provider-filter' = $logon; 'plap-provider' = $logon
         'print-monitor' = $print; 'print-processor' = $print; 'print-provider' = $print
-        'netsh-helper' = @{ Group = 'netsh-helper'; Sev = 'LOW'; Class = 'none-found'; Loader = 'process:netsh.exe:whoever runs it'
+        'netsh-helper' = @{ Group = 'netsh-helper'; Class = 'none-found'; Loader = 'process:netsh.exe:whoever runs it'
             Host = 'netsh.exe, under whatever identity runs it (often an administrator)' }
-        'wer-helper'   = @{ Group = 'wer-helper'; Sev = 'MEDIUM'; Class = 'none-found'; Loader = 'process:WerFault.exe:identity of the faulting process'
+        'wer-helper'   = @{ Group = 'wer-helper'; Class = 'none-found'; Loader = 'process:WerFault.exe:identity of the faulting process'
             Host = 'any faulting process, including elevated ones, via WER' }
     }
     function _Meta([string]$Source) {
@@ -702,8 +705,6 @@ function Test-TcpkRegistryLoadPoints {
             $ids = @{}
             foreach ($x in $regs) { $ids["$($x.Source)|$($x.Id)"] = $x.Count }
             $keys = ($ids.Values | Measure-Object -Sum).Sum
-            $sev = $meta.Sev
-            if ($r.State -eq 'off') { $sev = $meta.Off }
             $where = 'a DLL inside the audited application''s install tree'
             $via = 'attribution=path'
             if (-not $r.InTree) {
@@ -722,8 +723,20 @@ function Test-TcpkRegistryLoadPoints {
             # Test-Path also says "not there" for a file in a directory the scanner may not read.
             elseif (-not $exists -and (Get-TcpkServiceDllFileState -Path $r.Dll) -eq 'unreadable') { $present = 'unread' }
 
+            # INFO in every family, loaded or not: a registration is no weakness. Who can replace
+            # the DLL or change the value is graded below (loadpoint.writable, loadpoint.key-writable).
+            # Only the print and credential readers record the key that names the DLL (NameKey),
+            # so only they can give loadpoint.key-writable.
+            $graded = 'Whether a standard user can replace the DLL is reported as loadpoint.writable'
+            if (@($regs | Where-Object { $_.NameKey }).Count) {
+                $graded += ', and whether they can change the value that names it as loadpoint.key-writable.'
+            } elseif ($meta.Group -eq 'shell extension') {
+                $graded += '. The CLSID key that names it is not read here; that is left to Test-TcpkComHijack.'
+            } else {
+                $graded += '. The registry key that names it is not read.'
+            }
             New-TcpkFinding -Module 'os' -RuleId 'loadpoint.app-registered' `
-                -Severity $sev -Confidence 'Confirmed' `
+                -Severity 'INFO' -Confidence 'Confirmed' `
                 -Title "App-registered $kind load point: $(Get-TcpkWinPathLeaf $r.Dll)" `
                 -File $r.Dll `
                 -Evidence ("key=$keyText; entry=$(ConvertTo-TcpkEvidenceText $r.Entry); registered-value=$(ConvertTo-TcpkEvidenceText $r.Raw); " +
@@ -740,7 +753,7 @@ function Test-TcpkRegistryLoadPoints {
                     'on this finding: the check reads registration state from the registry only ' +
                     'and does not observe the host process loading the DLL, and the tie to the ' +
                     'application shows whose file it is, not which installer wrote the registry ' +
-                    'value.') `
+                    'value. The registration alone is INFO. ' + $graded) `
                 -Fix ('Confirm the load point is genuinely required. If it is, keep the DLL and its ' +
                     'directory writable only by SYSTEM and Administrators, sign the DLL, and remove ' +
                     'the registration on uninstall. If it is not required, do not register it.')

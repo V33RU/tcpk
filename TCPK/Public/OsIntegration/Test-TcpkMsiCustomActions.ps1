@@ -37,8 +37,10 @@ function Test-TcpkMsiCustomActions {
                                           standard user can pass into the input of their DLLs and
                                           scripts or that name a directory
       msi.custom-action.not-evaluated     INFO. Packages, streams or settings that were not read.
-      msi.always-install-elevated         CRITICAL. The policy of that name is set for the machine
-                                          and the user who scans. A state of this host.
+      msi.always-install-elevated         INFO. The policy of that name is 1 for the machine and in
+                                          the HKCU of the account that scans: a state of the scanning
+                                          host, not of the target. HKCU is that account's hive, so on
+                                          an elevated scan it says nothing about a standard user.
 
     What is not measured: whether a standard user can start an elevated run of the package on this
     host, and what an action does with its input. For installed products see
@@ -63,21 +65,28 @@ function Test-TcpkMsiCustomActions {
     if (-not (Assert-TcpkWindows 'Test-TcpkMsiCustomActions')) { return }
 
     # ------------------------------------------------------------------
-    # AlwaysInstallElevated: if set in both HKLM and HKCU every MSI
-    # installs as SYSTEM -- combine with any writable .msi for instant LPE.
+    # AlwaysInstallElevated. Both values are read here, so Confirmed. HKCU is the hive of the
+    # account that scans, and the policy is the host's, not the target's: INFO host state,
+    # attribution 'unproven' like the other host-state checks.
     # ------------------------------------------------------------------
     $aieHklm = try { (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' -Name AlwaysInstallElevated -EA Stop).AlwaysInstallElevated } catch { 0 }
     $aieHkcu = try { (Get-ItemProperty 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Installer' -Name AlwaysInstallElevated -EA Stop).AlwaysInstallElevated } catch { 0 }
     if ($aieHklm -eq 1 -and $aieHkcu -eq 1) {
+        $aieKey = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer\AlwaysInstallElevated'
+        $elevated = 'unknown'
+        try { $elevated = "$([bool](Test-TcpkIsAdmin))".ToLowerInvariant() } catch { Write-Verbose "elevation of the scan not read: $($_.Exception.Message)" }
         New-TcpkFinding -Module 'os' -RuleId 'msi.always-install-elevated' `
-            -Severity 'CRITICAL' -Confidence 'Confirmed' `
-            -Title 'AlwaysInstallElevated is enabled -- all MSI installs run as SYSTEM' `
-            -File 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer\AlwaysInstallElevated' `
-            -Evidence 'HKLM=1, HKCU=1' `
+            -Severity 'INFO' -Confidence 'Confirmed' `
+            -Title 'AlwaysInstallElevated is 1 in HKLM and in the HKCU of the scanning account (state of the scanning host)' `
+            -File $aieKey `
+            -Evidence "HKLM=1; HKCU=1; hkcu=scanning-account; scan-elevated=$elevated; read-on=scan-host" `
             -Cwe @('CWE-250','CWE-269') `
-            -Description ('Both HKLM and HKCU AlwaysInstallElevated are set to 1. Any user on the ' +
-                'machine can craft a minimal .msi that runs a custom action as SYSTEM, achieving ' +
-                'full local privilege escalation. This is T1218.007 (MITRE ATT&CK).') `
+            -AttributionBasis 'unproven' -Subject $aieKey -Dimension 'msi-always-install-elevated' -ObsValue 'hklm=1;hkcu=1' -Basis 'Measured' `
+            -Description ('AlwaysInstallElevated is 1 in HKLM and in HKCU, as read on this host. With both ' +
+                'set, Windows Installer runs the packages this account installs with elevated rights, ' +
+                'custom actions included. HKCU is the hive of the account that ran the scan: on an ' +
+                'elevated scan it says nothing about a standard user, whose own value was not read. ' +
+                'This is the state of the scanning host, not of the audited application.') `
             -Fix ('Disable AlwaysInstallElevated via GPO: Computer and User Configuration -> ' +
                 'Administrative Templates -> Windows Components -> Windows Installer -> ' +
                 '"Always install with elevated privileges" = Disabled.')

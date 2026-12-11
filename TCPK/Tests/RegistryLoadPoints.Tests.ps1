@@ -240,8 +240,8 @@ Describe 'Test-TcpkRegistryLoadPoints - attribution filter' -Skip:(-not $script:
         $f.Count | Should -Be 1
         $f[0].Evidence | Should -Match 'ContextMenuHandlers'
         $f[0].Evidence | Should -Match 'explorer\.exe'
-        # A shell extension loads into explorer as the logged-on user, not SYSTEM.
-        $f[0].Severity | Should -Be 'LOW'
+        # The registration is INFO in every family; only loadpoint.writable and key-writable are graded.
+        $f[0].Severity | Should -Be 'INFO'
     }
 }
 
@@ -491,7 +491,7 @@ Describe 'Test-TcpkRegistryLoadPoints - modelled host' {
             $a = Rule $r 'loadpoint.app-registered'
             $a.Count | Should -Be 1
             $a[0].File | Should -Be $dll
-            $a[0].Severity | Should -Be 'LOW'
+            $a[0].Severity | Should -Be 'INFO'
             $a[0].AttributionBasis | Should -Be 'established-footprint'
             $a[0].Title | Should -Match "registered $Family load point: ext\.dll"
             $a[0].Evidence | Should -Match "families=$Family; registrations=1$"
@@ -608,7 +608,7 @@ Describe 'Test-TcpkRegistryLoadPoints - modelled host' {
             $w.Count | Should -Be 1
             "$($w[0].Severity) $($w[0].Confidence)" | Should -Be "$Sev $Conf"
             Census $r | Should -Match "$Family entries=1 processed=1 resolved=1 in-tree=1"
-            if ($Family -eq 'shell-execute-hook' -and -not $Hook) { (Rule $r 'loadpoint.app-registered')[0].Severity | Should -Be 'INFO' }
+            (Rule $r 'loadpoint.app-registered')[0].Severity | Should -Be 'INFO'
         }
         It 'does not claim that execute hooks are off when the policy was not read' {
             $dll = "$script:Acme\ext.dll"
@@ -680,7 +680,7 @@ Describe 'Test-TcpkRegistryLoadPoints - modelled host' {
             $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -Reg @{ "$script:Auth\$Key\$($script:Id1)" = (Def 'Acme') }, (Com $script:Id1 $dll))
             $a = Rule $r 'loadpoint.app-registered'
             $a.Count | Should -Be 1
-            $a[0].Severity | Should -Be 'MEDIUM'
+            $a[0].Severity | Should -Be 'INFO'
             $w = Rule $r 'loadpoint.writable'
             $w.Count | Should -Be 1
             $w[0].Severity | Should -Be 'HIGH'
@@ -704,7 +704,7 @@ Describe 'Test-TcpkRegistryLoadPoints - modelled host' {
             $w[0].Severity | Should -Be 'LOW'
             $w[0].Evidence | Should -Not -Match 'boundary=true|as SYSTEM'
             $w[0].Evidence | Should -Match 'Disabled=1'
-            (Rule $r 'loadpoint.app-registered')[0].Severity | Should -Be 'LOW'
+            (Rule $r 'loadpoint.app-registered')[0].Severity | Should -Be 'INFO'
         }
         It 'does not resolve through <Case>, which LogonUI never reads' -ForEach @(
             @{ Case = 'the hive of the scanning user'; Hive = 'HKCU'; View = '' }
@@ -742,7 +742,7 @@ Describe 'Test-TcpkRegistryLoadPoints - modelled host' {
             $a = Rule $r 'loadpoint.app-registered'
             $a.Count | Should -Be 1
             $a[0].File | Should -Be $At
-            $a[0].Severity | Should -Be 'MEDIUM'
+            $a[0].Severity | Should -Be 'INFO'
             $a[0].Evidence | Should -Match 'attribution=sha256-twin; twin=C:\\Program Files\\Acme\\drv\\acme\.dll'
             $a[0].Evidence | Should -Match 'load-state=active'
             # System32 as Windows installs it.
@@ -907,6 +907,93 @@ Describe 'Test-TcpkRegistryLoadPoints - modelled host' {
             $r = @(Invoke-Rlp -KeyAcl @{ "$script:Print\Monitors\Acme Port" = 'denied' } -Reg (Monitor "$script:Acme\m.dll"), (Spool))
             (Rule $r 'loadpoint.key-writable').Count | Should -Be 0
             (Skip $r 'loadpoint.key-acl-unreadable')[0].Evidence | Should -Match 'Monitors\\Acme Port \(access-denied\)'
+        }
+    }
+
+    Context 'the registration itself' {
+        # loadpoint.app-registered is INFO in every family and load state. The grades of
+        # loadpoint.writable and loadpoint.key-writable stay as they were.
+        It '<Case>: app-registered INFO, writable <W>, key-writable <K>' -ForEach @(
+            @{ Case = 'credential provider, loaded'; W = 'HIGH Confirmed'; K = 'HIGH Confirmed'; Leaf = 'cp.dll'; Key = 'Auth'; Off = $false }
+            @{ Case = 'credential provider, Disabled=1'; W = 'LOW Confirmed'; K = 'LOW Confirmed'; Leaf = 'cp.dll'; Key = 'Auth'; Off = $true }
+            @{ Case = 'print monitor, loaded'; W = 'HIGH Confirmed'; K = 'HIGH Confirmed'; Leaf = 'm.dll'; Key = 'Print'; Off = $false }
+            @{ Case = 'print monitor, Spooler disabled'; W = 'LOW Confirmed'; K = 'LOW Confirmed'; Leaf = 'm.dll'; Key = 'Print'; Off = $true }
+            @{ Case = 'shell extension for all users'; W = 'HIGH Confirmed'; K = ''; Leaf = 'ext.dll'; Key = 'Shell'; Off = $false }
+            @{ Case = 'shell execute hook without the policy'; W = 'LOW Confirmed'; K = ''; Leaf = 'ext.dll'; Key = 'Hook'; Off = $true }
+        ) {
+            $dll = "$script:Acme\$Leaf"
+            # The key that names the DLL, writable by Users in every row. For a shell extension that
+            # is the CLSID key, which this check does not read.
+            $nameKey = "$script:Cls\CLSID\$($script:Id1)\InprocServer32"
+            switch ($Key) {
+                'Auth' {
+                    $v = Def 'Acme'; if ($Off) { $v = @{ Disabled = @('DWord', 1) } }
+                    $reg = @(@{ "$script:Auth\Credential Providers\$($script:Id1)" = $v }, (Com $script:Id1 $dll))
+                }
+                'Print' { $nameKey = "$script:Print\Monitors\Acme Port"; $st = 2; if ($Off) { $st = 4 }; $reg = @((Monitor $dll), (Spool $st)) }
+                'Shell' { $reg = @(@{ "$script:Cls\.acme\shellex\ContextMenuHandlers\Acme" = (Def $script:Id1) }, (Com $script:Id1 $dll)) }
+                'Hook' { $reg = @(@{ "$script:Cv\Explorer\ShellExecuteHooks" = @{ $script:Id1 = @('String', '') } }, (Com $script:Id1 $dll)) }
+            }
+            $r = @(Invoke-Rlp -Files $dll -Acl @{ $dll = $script:Write } -KeyAcl @{ $nameKey = $script:KeySet } -Reg $reg)
+            $a = Rule $r 'loadpoint.app-registered'
+            $a.Count | Should -Be 1
+            "$($a[0].Severity) $($a[0].Confidence)" | Should -Be 'INFO Confirmed'
+            $a[0].Description | Should -Match 'The registration alone is INFO\. Whether a standard user can replace the DLL is reported as loadpoint\.writable'
+            @((Rule $r 'loadpoint.writable') | ForEach-Object { "$($_.Severity) $($_.Confidence)" }) | Should -Be @($W)
+            $kw = @((Rule $r 'loadpoint.key-writable') | ForEach-Object { "$($_.Severity) $($_.Confidence)" })
+            # The description names loadpoint.key-writable only for a family whose key is read.
+            if ($K) {
+                $kw | Should -Be @($K)
+                $a[0].Description | Should -Match 'and whether they can change the value that names it as loadpoint\.key-writable\.$'
+            } else {
+                $kw.Count | Should -Be 0
+                $a[0].Description | Should -Not -Match 'key-writable'
+                $a[0].Description | Should -Match 'The CLSID key that names it is not read here; that is left to Test-TcpkComHijack\.$'
+            }
+        }
+        It 'keeps host processes apart when the audit aggregates the rows' {
+            # One grade for every family: aggregation must not put a shell extension or a print
+            # monitor that is not loaded under the credential provider's host process.
+            $cp = "$script:Acme\cp.dll"; $ext = "$script:Acme\ext.dll"; $ext2 = "$script:Acme\ext2.dll"; $mon = "$script:Acme\m.dll"
+            $id3 = '{11111111-2222-3333-4444-555555555503}'
+            $reg = @(@{ "$script:Auth\Credential Providers\$($script:Id1)" = (Def 'Acme') }, (Com $script:Id1 $cp),
+                @{ "$script:Cls\.acme\shellex\ContextMenuHandlers\Acme" = (Def $script:Id2) }, (Com $script:Id2 $ext),
+                @{ "$script:Cls\.acme2\shellex\ContextMenuHandlers\Acme2" = (Def $id3) }, (Com $id3 $ext2),
+                (Monitor $mon), (Spool 4))
+            $r = @(Invoke-Rlp -Files $cp, $ext, $ext2, $mon -Reg $reg)
+            @(Rule $r 'loadpoint.app-registered').Count | Should -Be 4
+            $agg = @(InModuleScope TCPK -Parameters @{ r = $r } { param($r) @($r | Resolve-TcpkFindings -AggregateOnly) })
+            $rows = @($agg | Where-Object { $_.RuleId -eq 'loadpoint.app-registered' } | Sort-Object Title)
+            @($rows | ForEach-Object { "$($_.Title)" }) | Should -Be @(
+                'App-registered credential-provider load point: cp.dll'
+                'App-registered print-monitor load point: m.dll'
+                'App-registered shell-context-menu load point (2 affected)')
+            $rows[0].Description | Should -Match 'Host process: LogonUI\.exe'
+            $rows[1].Description | Should -Match 'Host process: spoolsv\.exe \(SYSTEM\), but not at present'
+            $rows[2].Description | Should -Match 'Host process: explorer\.exe'
+            @($rows[2].Affected | Sort-Object) | Should -Be @('ext.dll', 'ext2.dll')
+        }
+        It 'leaves the Skipped records as they were' {
+            $r = @(Invoke-Rlp -Path 'C:\Windows')
+            $s = Skip $r 'loadpoint.app-registered'
+            $s.Count | Should -Be 1
+            "$($s[0].Severity) $($s[0].Confidence)" | Should -Be 'INFO Skipped'
+        }
+        It 'every emission of the rule is INFO, netsh and WER families included' {
+            # The netsh and WER readers take paths through [IO.Path], which this model cannot feed
+            # off Windows, so the source is read: one emission site, a literal INFO.
+            $src = Join-Path (Split-Path $PSScriptRoot -Parent) 'Public/OsIntegration/Test-TcpkRegistryLoadPoints.ps1'
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($src, [ref]$null, [ref]$null)
+            $emit = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'New-TcpkFinding' -and $n.Extent.Text -match "-RuleId 'loadpoint\.app-registered'" }, $true))
+            $emit.Count | Should -Be 1
+            $el = @($emit[0].CommandElements | ForEach-Object { "$_" })
+            $el[[array]::IndexOf($el, '-Severity') + 1] | Should -Be "'INFO'"
+        }
+        It 'the help says what the registration finding shows, and not that the host loads the DLL' {
+            $src = Join-Path (Split-Path $PSScriptRoot -Parent) 'Public/OsIntegration/Test-TcpkRegistryLoadPoints.ps1'
+            $h = (Get-Content -LiteralPath $src -Raw) -replace '\s+', ' '
+            $h | Should -Match 'loadpoint\.app-registered, is INFO in every family, loaded at present or not: it names the host process the registry tells to load a file the application ships\. It does not say that anyone can change the file or the value\.'
+            $h | Should -Not -Match 'says which host process loads a file'
         }
     }
 

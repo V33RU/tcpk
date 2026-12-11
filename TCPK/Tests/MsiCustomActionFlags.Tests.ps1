@@ -361,3 +361,56 @@ Describe 'The native reader' {
         }
     }
 }
+
+Describe 'AlwaysInstallElevated' {
+    BeforeAll {
+        # -Hklm / -Hkcu: the value read from that hive, $null when the read fails.
+        function Invoke-Aie($Hklm, $Hkcu, [bool]$Admin = $true) {
+            @(Invoke-LaunchHost -Arg @($Hklm, $Hkcu, $Admin) -Block {
+                param($hklm, $hkcu, $admin)
+                $script:TT.Aie = @{ HKLM = $hklm; HKCU = $hkcu }; $script:TT.Admin = $admin
+                Mock Get-TcpkChildItemSafe { }
+                Mock Test-TcpkIsAdmin { $script:TT.Admin }
+                Mock Get-ItemProperty {
+                    $v = $script:TT.Aie["$Path".Substring(0, 4)]
+                    if ($null -eq $v) { throw 'no policy' }
+                    [pscustomobject]@{ AlwaysInstallElevated = $v }
+                }
+                Test-TcpkMsiCustomActions -Path 'C:\Pkg'
+            } | Where-Object { $_.RuleId -eq 'msi.always-install-elevated' })
+        }
+    }
+    It 'both values 1: INFO, Confirmed, a state of the scanning host' {
+        $f = Invoke-Aie 1 1
+        $f.Count | Should -Be 1
+        "$($f[0].Severity) $($f[0].Confidence) $($f[0].AttributionBasis)" | Should -Be 'INFO Confirmed unproven'
+        $f[0].Title | Should -Match 'HKCU of the scanning account \(state of the scanning host\)$'
+        $f[0].Title | Should -Not -Match 'all MSI|run as SYSTEM'
+        $f[0].Evidence | Should -Be 'HKLM=1; HKCU=1; hkcu=scanning-account; scan-elevated=true; read-on=scan-host'
+        $f[0].Description | Should -Match 'HKCU is the hive of the account that ran the scan: on an elevated scan it says nothing about a standard user'
+        $f[0].Description | Should -Match 'state of the scanning host, not of the audited application'
+        $f[0].Fix | Should -Match '^Disable AlwaysInstallElevated via GPO: '
+    }
+    It 'says whether the scan ran elevated' {
+        (Invoke-Aie 1 1 $false)[0].Evidence | Should -Match '; scan-elevated=false;'
+    }
+    It 'is reported AMBIENT, INFO and Unverified, by the attribution filter of the audit' {
+        # Host-state convention (attribution unproven): the detector says Confirmed for what it
+        # read, the audit marks the row as ambient host state, not a finding of the target.
+        $f = (Invoke-Aie 1 1)[0]
+        $a = InModuleScope TCPK -Parameters @{ f = $f } { param($f) @($f | Invoke-TcpkAttributionFilter)[0] }
+        "$($a.Severity) $($a.Confidence)" | Should -Be 'INFO Unverified'
+        $a.Title | Should -Match '^AMBIENT: AlwaysInstallElevated'
+        @($a.AdjustmentLog) -join ' ' | Should -Match '^CAP8: INFO->INFO; AttributionBasis=unproven'
+    }
+    It 'needs both values: HKLM <Hklm>, HKCU <Hkcu> gives nothing' -ForEach @(
+        @{ Hklm = 1; Hkcu = $null }, @{ Hklm = $null; Hkcu = 1 }, @{ Hklm = 1; Hkcu = 0 }, @{ Hklm = 0; Hkcu = 1 }
+    ) {
+        Invoke-Aie $Hklm $Hkcu | Should -BeNullOrEmpty
+    }
+    It 'the help of the check gives the rule as INFO host state' {
+        $h = Get-Content -LiteralPath (Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'Public/OsIntegration/Test-TcpkMsiCustomActions.ps1') -Raw
+        $h | Should -Match 'msi\.always-install-elevated\s+INFO\. The policy of that name is 1 for the machine'
+        $h | Should -Not -Match 'msi\.always-install-elevated\s+CRITICAL'
+    }
+}
