@@ -384,6 +384,40 @@ function Get-TcpkVerifyHint {
                 -Note "only run this against data you are authorized to test, on a non-production machine." `
                 -Tool "PowerShell"
         }
+        '^deps\.nuget-deprecated' {
+            # Id and version come from the Evidence ('nuget.org: <id> <version> deprecated'), which
+            # comes from the target. Only values that pass the NuGet id and normalized version
+            # rules reach the command or the page link; anything else leaves a placeholder.
+            $nid = '<id>'; $nver = '<version>'
+            $em = [regex]::Match("$Evidence", '^nuget\.org: (\S+) (\S+) deprecated')
+            if ($em.Success) {
+                if ($em.Groups[1].Value -cmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z') { $nid = $em.Groups[1].Value }
+                if ($em.Groups[2].Value -cmatch '^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z') { $nver = $em.Groups[2].Value.ToLowerInvariant() }
+            }
+            $page = "https://www.nuget.org/packages/$nid/$nver"
+            $means = "'reasons' listed: nuget.org still marks this version deprecated (Legacy: no longer maintained; CriticalBugs: bugs that make it unsuitable; Other: see 'message'), and 'alternatePackage' names the package the owner recommends instead. 'not deprecated': the version is not deprecated (any more)."
+            if ($nver -match '^[^-]+-.*\.') {
+                # A dotted prerelease label is SemVer 2.0.0 only, and the plain (not gzip) hive
+                # below holds SemVer 1.0 versions only.
+                Format-TcpkVerifyHint `
+                    -What "Shows the deprecation nuget.org records for this package version." `
+                    -Manual @("Open $page in a web browser.", 'A deprecated version shows a banner with the reason and the alternative package.') `
+                    -Info "A banner on the page: nuget.org still marks this version deprecated, and the banner names the reason (Legacy, CriticalBugs or Other) and any alternative package. No banner: the version is not deprecated (any more)." `
+                    -Tool "a web browser"
+                break
+            }
+            # registration5-semver1 answers plain JSON (measured 2026-12-11; the registration5-gz-*
+            # hives always answer gzip), which Invoke-RestMethod reads on Windows PowerShell 5.1 and 7.
+            $regq = ConvertTo-TcpkHintLiteral -Value "https://api.nuget.org/v3/registration5-semver1/$($nid.ToLowerInvariant())/$nver.json"
+            Format-TcpkVerifyHint `
+                -What "Reads the deprecation nuget.org records for this package version: the registration entry, then the catalog entry it points to." `
+                -Run ('if ([int][Net.ServicePointManager]::SecurityProtocol -ne 0) { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 }; ' +
+                      '$leaf = Invoke-RestMethod -Uri ' + $regq + '; $dep = (Invoke-RestMethod -Uri $leaf.catalogEntry).deprecation; ' +
+                      'if ($dep) { $dep | ConvertTo-Json -Depth 4 } else { ''not deprecated'' }') `
+                -Info $means `
+                -Note "an HTTP 404 means this version is not in the SemVer 1.0 hive. Manual alternative: open $page in a web browser; a deprecated version shows a banner with the reason and the alternative package." `
+                -Tool "PowerShell (Windows PowerShell 5.1 or 7), or a web browser"
+        }
         '^cve\.' {
             if ($Evidence -match 'framework-dependent \.NET runtime') {
                 # runtimeconfig.json names the lowest runtime the app accepts; the machine's newest
