@@ -124,27 +124,94 @@ function Get-TcpkPwshLiteralValues {
     return $null
 }
 
+# The word 'using' in any letter case, also inside a longer word. Windows PowerShell 5.1 compares
+# keywords with .NET Framework rules, which may fold the long s and the dotless i as well.
+$script:TcpkPwshUsingWordRx = New-Object regex '[uU][sS\u017F][iI\u0131\u0130][nN][gG]'
+$script:TcpkPwshUsingKindRx = New-Object regex '^(?:[mM][oO][dD][uU][lL][eE]|[aA][sS\u017F][sS\u017F][eE][mM][bB][lL][yY])$'
+$script:TcpkPwshUsingNsRx = New-Object regex '^[nN][aA][mM][eE][sS\u017F][pP][aA][cC][eE]$'
+
 # Script text the parser may read without resolving anything. The PowerShell parser resolves
 # 'using module' while it parses (it looks the module up), and Windows PowerShell 5.1 can load the
 # assembly of 'using assembly' while it parses. The scanner must not load code of the target, so
-# both statements are turned into comments first and their names are taken from the text.
-# Returns [pscustomobject]@{ Text; Using = @({ Kind 'module'|'assembly'; Name; Computed }) }.
+# every such statement is blanked before the real parse.
+# A line pattern misses forms the parser still resolves: '<# c #>using ...', a lone CR line end, a
+# backtick line break, ';using ...', a using inside braces or "$(...)". So the statements are found
+# in the parse tree of a copy in which every 'using' is 'usin_' (no keyword there, nothing is
+# resolved): a command 'usin_' whose next word is module or assembly is one. Its text is replaced
+# with spaces, line ends kept. Text has the same length and line ends as -Text, so offsets and line
+# numbers in its parse tree are those of -Text; 'using' in a string or comment is left as it is.
+# Using lists the statements on lines that start with one (names as written); a statement in
+# another form is blanked but not listed.
+# Rejected: one line per blanked statement PowerShell refuses whatever it finds: not among the
+# using statements at the start of the script, or not one item after module/assembly. The real
+# script does not parse then, so a reader that judges what the script runs must not read it.
+# Returns [pscustomobject]@{ Text; Using = @({ Kind 'module'|'assembly'; Name; Computed });
+# Rejected = string[] }.
 function ConvertTo-TcpkPwshParseSafeText {
     param([AllowEmptyString()][AllowNull()][string]$Text)
+    $Text = "$Text"
     $found = New-Object 'System.Collections.Generic.List[object]'
     # '\r?' before '$': in multiline mode '$' matches before '\n' only, so a CRLF line (the Windows
-    # default) would not match at all and the parser would resolve the module.
+    # default) would not match at all.
     $rx = [regex]'(?im)^([ \t]*)using([ \t]+)(module|assembly)[ \t]+([^\r\n]*)\r?$'
-    $safe = $rx.Replace("$Text", {
-        param($m)
+    foreach ($m in $rx.Matches($Text)) {
         $arg = $m.Groups[4].Value.Trim()
         $cut = $arg.IndexOf(' #')
         if ($cut -ge 0) { $arg = $arg.Substring(0, $cut).Trim() }
         $computed = ($arg.StartsWith('@') -or $arg.StartsWith('$') -or $arg.StartsWith('('))
         $found.Add([pscustomobject]@{ Kind = $m.Groups[3].Value.ToLowerInvariant(); Name = $arg.Trim('"', "'"); Computed = $computed })
-        return $m.Groups[1].Value + '#' + $m.Value.TrimStart()
-    })
-    [pscustomobject]@{ Text = $safe; Using = $found.ToArray() }
+    }
+    $res = [pscustomobject]@{ Text = $Text; Using = $found.ToArray(); Rejected = @() }
+    $word = $script:TcpkPwshUsingWordRx
+    if (-not $word.IsMatch($Text)) { return $res }
+    $probe = $word.Replace($Text, { param($x) $x.Value.Substring(0, 4) + '_' })
+    $tk = $null; $errs = $null; $ast = $null
+    try { $ast = [System.Management.Automation.Language.Parser]::ParseInput($probe, [ref]$tk, [ref]$errs) }
+    catch { $res.Text = $probe; return $res }
+    $chars = $Text.ToCharArray()
+    # Using statements of every kind, so the ones at the start of the script can be told apart.
+    $stmts = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($c in @($ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] }, $true))) {
+        $els = @($c.CommandElements)
+        if ("$($c.InvocationOperator)" -ne 'Unknown' -or $els.Count -lt 2) { continue }
+        $w = $els[0].Extent
+        $k = $els[1].Extent
+        if ($w.EndOffset - $w.StartOffset -ne 5 -or -not $word.IsMatch($Text.Substring($w.StartOffset, 5))) { continue }
+        $kind = $Text.Substring($k.StartOffset, $k.EndOffset - $k.StartOffset)
+        $blank = $script:TcpkPwshUsingKindRx.IsMatch($kind)
+        if (-not $blank -and -not $script:TcpkPwshUsingNsRx.IsMatch($kind)) { continue }
+        $stmts.Add([pscustomobject]@{ Ast = $c; Blank = $blank; Items = $els.Count - 2 })
+        if (-not $blank) { continue }
+        for ($i = $c.Extent.StartOffset; $i -lt $c.Extent.EndOffset; $i++) {
+            if ($chars[$i] -ne "`r" -and $chars[$i] -ne "`n") { $chars[$i] = ' ' }
+        }
+    }
+    $res.Text = -join $chars
+    # PowerShell takes using statements only before any other token of the script but comments
+    # and line ends, with ';' only between them; it reports any other one and does not run the
+    # script. One item must follow the kind.
+    $rej = New-Object 'System.Collections.Generic.List[string]'
+    $toks = @($tk)
+    $ti = 0; $lead = $true; $seen = $false; $end = -1
+    foreach ($s in @($stmts | Sort-Object { $_.Ast.Extent.StartOffset })) {
+        $e = $s.Ast.Extent
+        while ($lead -and $ti -lt $toks.Count -and $toks[$ti].Extent.StartOffset -lt $e.StartOffset) {
+            $tn = "$($toks[$ti].Kind)"
+            if (@('Comment', 'NewLine', 'LineContinuation') -notcontains $tn -and -not ($tn -eq 'Semi' -and $seen)) { $lead = $false }
+            $ti++
+        }
+        $ok = ($lead -and $e.StartOffset -ge $end)
+        if ($ok) {
+            while ($ti -lt $toks.Count -and $toks[$ti].Extent.StartOffset -lt $e.EndOffset) { $ti++ }
+            $seen = $true
+            $end = $e.EndOffset
+        }
+        if (-not $s.Blank) { continue }
+        if (-not $ok) { $rej.Add("line $($e.StartLineNumber): a 'using' statement must appear before any other statements in a script") }
+        elseif ($s.Items -ne 1) { $rej.Add("line $($e.StartLineNumber): a 'using' statement takes one module or assembly") }
+    }
+    $res.Rejected = $rej.ToArray()
+    return $res
 }
 
 # The modules a script text imports, read from its parse tree.
@@ -169,6 +236,9 @@ function Get-TcpkPwshImports {
     try { $ast = [System.Management.Automation.Language.Parser]::ParseInput($safe.Text, [ref]$tk, [ref]$errs) }
     catch { $res.Error = "$($_.Exception.Message)"; return $res }
     if (@($errs).Count) { $res.Error = "parse error: $(@($errs)[0].Message)"; return $res }
+    # A using statement PowerShell refuses: the script does not parse, as with a parse error.
+    $rej = @($safe.Rejected | Where-Object { $_ })
+    if ($rej.Count) { $res.Error = "parse error: $($rej[0])"; return $res }
     $res.Ok = $true
     $imp = New-Object 'System.Collections.Generic.List[object]'
     if ($ast.ScriptRequirements) {
@@ -394,6 +464,8 @@ function Get-TcpkPwshModuleFiles {
         $ast = [System.Management.Automation.Language.Parser]::ParseInput($safe.Text, [ref]$tk, [ref]$errs)
     } catch { $res.Ok = $false; $res.Error = "$($_.Exception.Message)"; return $res }
     if (@($errs).Count) { $res.Ok = $false; $res.Error = "parse error: $(@($errs)[0].Message)"; return $res }
+    $rej = @($safe.Rejected | Where-Object { $_ })
+    if ($rej.Count) { $res.Ok = $false; $res.Error = "parse error: $($rej[0])"; return $res }
     $ht = $ast.Find({ param($a) $a -is [System.Management.Automation.Language.HashtableAst] }, $false)
     if (-not $ht) { $res.Ok = $false; $res.Error = 'no hashtable in the manifest'; return $res }
     $files = New-Object 'System.Collections.Generic.List[string]'

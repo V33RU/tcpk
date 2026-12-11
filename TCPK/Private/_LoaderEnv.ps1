@@ -664,7 +664,10 @@ function ConvertFrom-TcpkPsEnvText {
     $tokens = $null
     $errs = $null
     $ast = $null
-    try { $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$errs) } catch {
+    # 'using module' / 'using assembly' blanked first: the parser would resolve them. Lines and
+    # offsets stay those of $Text.
+    $safe = ConvertTo-TcpkPwshParseSafeText -Text $Text
+    try { $ast = [System.Management.Automation.Language.Parser]::ParseInput($safe.Text, [ref]$tokens, [ref]$errs) } catch {
         Write-Verbose "ConvertFrom-TcpkPsEnvText: $ScriptPath not parsed: $($_.Exception.Message)"
         return
     }
@@ -744,7 +747,8 @@ function ConvertFrom-TcpkPsEnvText {
         if (-not $name) { continue }
         $r = Resolve-TcpkPsLauncherExpr -Ast $valAst -ScriptDir $dir -Known $known
         $raw = ''
-        if ($valAst) { $raw = "$($valAst.Extent.Text)" }
+        # As written: the safe text has the same offsets, but a using statement in it is blanked.
+        if ($valAst) { $raw = $Text.Substring($valAst.Extent.StartOffset, $valAst.Extent.EndOffset - $valAst.Extent.StartOffset) }
         $resolved = ''
         if ($r.Ok) {
             $resolved = $r.Value

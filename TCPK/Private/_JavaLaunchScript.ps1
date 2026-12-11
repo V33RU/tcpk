@@ -852,8 +852,10 @@ function ConvertTo-TcpkJavaPsValue {
     $tok = $null
     $err = $null
     try {
-        $st = @([System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tok, [ref]$err).EndBlock.Statements)
-        if ($st.Count -eq 1 -and -not $err.Count) {
+        $safe = ConvertTo-TcpkPwshParseSafeText -Text $Text
+        $st = @([System.Management.Automation.Language.Parser]::ParseInput($safe.Text, [ref]$tok, [ref]$err).EndBlock.Statements)
+        # A using statement PowerShell refuses is a parse error of the text, as before blanking.
+        if ($st.Count -eq 1 -and -not $err.Count -and -not @($safe.Rejected | Where-Object { $_ }).Count) {
             $r = Resolve-TcpkPsLauncherExpr -Ast (Get-TcpkPsRhsExpression $st[0]) -ScriptDir $Dir -Known $null
             if ($r.Ok) { return "S$($r.Value)" }
         }
@@ -999,8 +1001,12 @@ function ConvertFrom-TcpkJavaPsText {
     if (-not (Test-TcpkJavaScriptText -Text $Text)) { return }
     $tok = $null
     $err = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tok, [ref]$err)
-    $chars = $Text.ToCharArray()
+    # 'using module' / 'using assembly' blanked first: the parser would resolve them. The safe text
+    # has the same length and line ends as $Text, so line numbers stay those of $Text. $src is
+    # built from the safe text: a comment inside a blanked statement has no token to blank.
+    $safe = ConvertTo-TcpkPwshParseSafeText -Text $Text
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($safe.Text, [ref]$tok, [ref]$err)
+    $chars = $safe.Text.ToCharArray()
     foreach ($c in @($tok | Where-Object { "$($_.Kind)" -eq 'Comment' })) {
         for ($i = $c.Extent.StartOffset; $i -lt $c.Extent.EndOffset; $i++) { if ("`r`n".IndexOf($chars[$i]) -lt 0) { $chars[$i] = [char]' ' } }
     }

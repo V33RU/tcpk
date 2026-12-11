@@ -2494,6 +2494,9 @@ $splitB.Add_SizeChanged({
 # here from the old Exploit toolbar) also live in this switch; they require the local
 # authorization tick (Test-IcptGate $chkRtGate) + Enable-TcpkExploit before they run.
 Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction SilentlyContinue
+# A value for inside a '...' literal of the code below. PowerShell also ends such a literal at
+# U+2018-U+201B, which a process or folder name can hold, so doubling only ' is not enough.
+function Get-RtQuotedText([string]$v) { [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($v) }
 function Invoke-RtCheck([string]$fn, [string]$kind) {
     # Run All clears ONCE at the start, then accumulates its own sequence. It re-enters this
     # function per check, so without the RtInRunAll guard each inner call would clear again
@@ -2510,13 +2513,13 @@ function Invoke-RtCheck([string]$fn, [string]$kind) {
         'proc' {
             $p = $txtRtProc.Text.Trim()
             if (-not $p) { Write-IcptLine $txtRt "`r`n[!] Enter a process name (Refresh to list running).`r`n" $icptWarn; return }
-            $pe = $p -replace "'", "''"
+            $pe = Get-RtQuotedText $p
             Invoke-IcptTool $txtRt "$fn -ProcessName $p" ([scriptblock]::Create("$fn -ProcessName '$pe'"))
         }
         'trace' {
             $p = $txtRtProc.Text.Trim()
             if (-not $p) { Write-IcptLine $txtRt "`r`n[!] Enter a process name first.`r`n" $icptWarn; return }
-            $pe = $p -replace "'", "''"; $sec = [int]$numRtSec.Value
+            $pe = Get-RtQuotedText $p; $sec = [int]$numRtSec.Value
             Write-IcptLine $txtRt "`r`n(capturing for ${sec}s -- exercise the app now; needs admin)`r`n" ([System.Drawing.Color]::FromArgb(214,137,16))
             Invoke-IcptTool $txtRt "$fn -ProcessName $p -Seconds $sec" ([scriptblock]::Create("try{Enable-TcpkExploit -Acknowledge|Out-Null}catch{}; $fn -ProcessName '$pe' -Seconds $sec"))
         }
@@ -2524,20 +2527,21 @@ function Invoke-RtCheck([string]$fn, [string]$kind) {
         'path' {
             $t = $txtTarget.Text.Trim()
             if (-not $t) { Write-IcptLine $txtRt "`r`n[!] Set the Target (install folder) box at the top first.`r`n" $icptWarn; return }
-            $te = $t -replace "'", "''"
+            $te = Get-RtQuotedText $t
             Invoke-IcptTool $txtRt "$fn -Path $t" ([scriptblock]::Create("$fn -Path '$te'"))
         }
         # Read-only live memory secret scan (capped at 48 MB, as the old toolbar did).
         'mem' {
             $p = $txtRtProc.Text.Trim()
             if (-not $p) { Write-IcptLine $txtRt "`r`n[!] Enter a process name first.`r`n" $icptWarn; return }
-            $pe = $p -replace "'", "''"
+            $pe = Get-RtQuotedText $p
             Invoke-IcptTool $txtRt "Mem Secrets: $p" ([scriptblock]::Create("Test-TcpkMemorySecrets -ProcessName '$pe' -MaxScanMB 48"))
         }
         'clipboard' {
             $sec = [int]$numRtSec.Value
             $p = $txtRtProc.Text.Trim()
-            $pe = if ($p) { " -ProcessName '$($p -replace "'", "''")'" } else { '' }
+            $pe = ''
+            if ($p) { $pe = " -ProcessName '" + (Get-RtQuotedText $p) + "'" }
             Write-IcptLine $txtRt "`r`n(monitoring clipboard for ${sec}s -- exercise the app now)`r`n" ([System.Drawing.Color]::FromArgb(0,188,212))
             Invoke-IcptTool $txtRt "Clipboard monitor ${sec}s$pe" ([scriptblock]::Create("Test-TcpkClipboardSecrets -DurationSec $sec$pe"))
         }
@@ -2546,14 +2550,14 @@ function Invoke-RtCheck([string]$fn, [string]$kind) {
             if (-not (Test-IcptGate $chkRtGate $txtRt)) { return }
             $p = $txtRtProc.Text.Trim()
             if (-not $p) { Write-IcptLine $txtRt "`r`n[!] Enter a process name first.`r`n" $icptWarn; return }
-            $pe = $p -replace "'", "''"
+            $pe = Get-RtQuotedText $p
             Invoke-IcptTool $txtRt "GUI unlock (dry-run): $p" ([scriptblock]::Create("Invoke-TcpkGuiUnlock -ProcessName '$pe'"))
         }
         'pipe-probe' {
             if (-not (Test-IcptGate $chkRtGate $txtRt)) { return }
             $pn = [Microsoft.VisualBasic.Interaction]::InputBox('Pipe name (no \\.\pipe\ prefix):', 'TCPK Pipe Probe', '')
             if (-not $pn) { return }
-            $pne = $pn -replace "'", "''"
+            $pne = Get-RtQuotedText $pn
             Invoke-IcptTool $txtRt "Pipe probe: $pn" ([scriptblock]::Create("Invoke-TcpkPipeProbe -PipeName '$pne'"))
         }
         'flag-flip' {
@@ -2562,7 +2566,7 @@ function Invoke-RtCheck([string]$fn, [string]$kind) {
             if (-not $p) { Write-IcptLine $txtRt "`r`n[!] Enter a process name first.`r`n" $icptWarn; return }
             $pat = [Microsoft.VisualBasic.Interaction]::InputBox('ASCII/byte pattern to locate (DRY-RUN, no write):', 'TCPK Memory Flag-Flip', '')
             if (-not $pat) { return }
-            $pe = $p -replace "'", "''"; $pate = $pat -replace "'", "''"
+            $pe = Get-RtQuotedText $p; $pate = Get-RtQuotedText $pat
             Invoke-IcptTool $txtRt "Flag-flip dry-run: $pat" ([scriptblock]::Create("Invoke-TcpkMemoryFlagFlip -ProcessName '$pe' -Pattern '$pate' -NewBytesHex '01'"))
         }
         'input-fuzz' {
