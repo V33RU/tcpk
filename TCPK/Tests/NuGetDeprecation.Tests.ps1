@@ -16,7 +16,8 @@
 #   newtonsoft.json 13.0.3                       not deprecated
 # The URLs are the live ones. Every other record is marked synthetic where it is defined. Each
 # test gets its own work root (Set-TcpkWorkRoot) under the temp folder, so the catalog cache
-# never lands in the tool folder.
+# never lands in the tool folder. The HTTP call itself (Invoke-TcpkNuGetHttpGet) is tested
+# against a TcpListener on 127.0.0.1 in this process (Start-TcpkTestHttp), never the network.
 
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
@@ -39,6 +40,84 @@ BeforeAll {
         $gz.Write($b, 0, $b.Length)
         $gz.Dispose()
         , $ms.ToArray()
+    }
+
+    # A local HTTP server for Invoke-TcpkNuGetHttpGet: a TcpListener on 127.0.0.1 served from a
+    # background runspace, one connection at a time, each closed after its answer. $Routes:
+    # path -> @{ Head = status line and headers; Body = bytes; Wait = seconds before the head;
+    # Drip = bytes sent one per 200 ms after Body; Hold = seconds the connection is kept open }.
+    # Log: each path asked for, and 'closed <path>' when the client closed a held connection.
+    function Start-TcpkTestHttp([hashtable]$Routes) {
+        $l = New-Object System.Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0)
+        $l.Start()
+        $log = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+        $ps = [powershell]::Create()
+        $null = $ps.AddScript({
+            param($l, $routes, $log)
+            while ($true) {
+                $c = $null
+                try { $c = $l.AcceptTcpClient() } catch { break }
+                $path = ''
+                try {
+                    $s = $c.GetStream()
+                    $s.ReadTimeout = 5000
+                    $buf = New-Object byte[] 4096
+                    $head = ''
+                    while ($head.IndexOf("`r`n`r`n") -lt 0) {
+                        $n = $s.Read($buf, 0, $buf.Length)
+                        if ($n -le 0) { break }
+                        $head += [Text.Encoding]::ASCII.GetString($buf, 0, $n)
+                    }
+                    $path = ($head -split ' ')[1]
+                    [void]$log.Add($path)
+                    $r = $routes[$path]
+                    if ($null -eq $r) { $r = @{ Head = "HTTP/1.1 404 Not Found`r`nContent-Length: 0" } }
+                    if ($r.Wait) { Start-Sleep -Seconds $r.Wait }
+                    $h = [Text.Encoding]::ASCII.GetBytes("$($r.Head)`r`nConnection: close`r`n`r`n")
+                    $s.Write($h, 0, $h.Length)
+                    if ($r.Body) { $s.Write($r.Body, 0, $r.Body.Length) }
+                    $s.Flush()
+                    for ($i = 0; $i -lt [int]$r.Drip; $i++) { Start-Sleep -Milliseconds 200; $s.WriteByte(32); $s.Flush() }
+                    if ($r.Hold) {
+                        $until = [DateTime]::UtcNow.AddSeconds($r.Hold)
+                        while ([DateTime]::UtcNow -lt $until) {
+                            if ($c.Client.Poll(100000, [System.Net.Sockets.SelectMode]::SelectRead) -and $c.Client.Available -eq 0) { [void]$log.Add("closed $path"); break }
+                        }
+                    }
+                } catch {
+                    [void]$log.Add("ended $path")
+                } finally {
+                    $c.Close()
+                }
+            }
+        }).AddArgument($l).AddArgument($Routes).AddArgument($log)
+        $null = $ps.BeginInvoke()
+        @{ Port = $l.LocalEndpoint.Port; Base = "http://127.0.0.1:$($l.LocalEndpoint.Port)"; Log = $log; Listener = $l; Ps = $ps }
+    }
+    function Stop-TcpkTestHttp($Server) {
+        if ($null -eq $Server) { return }
+        try { $Server.Listener.Stop() } catch { Write-Verbose "listener: $($_.Exception.Message)" }
+        try { $Server.Ps.Stop() } catch { Write-Verbose "runspace: $($_.Exception.Message)" }
+        try { $Server.Ps.Dispose() } catch { Write-Verbose "runspace: $($_.Exception.Message)" }
+    }
+    # 200 with a JSON content type, Content-Length and any extra header lines.
+    function New-TcpkTestRoute([byte[]]$Body, [string]$Extra = '') {
+        $h = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: $($Body.Length)"
+        if ($Extra) { $h += "`r`n$Extra" }
+        @{ Head = $h; Body = $Body }
+    }
+    # The failure a script block throws, with how TCPK classifies it and how long it took.
+    function Get-TcpkTestFailure([scriptblock]$Call) {
+        InModuleScope TCPK -Parameters @{ call = $Call } {
+            param($call)
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $f = $null
+            try { $null = & $call } catch { $f = $_ }
+            $sec = $sw.Elapsed.TotalSeconds
+            if ($null -eq $f) { return [pscustomobject]@{ Threw = $false; Sec = $sec } }
+            [pscustomobject]@{ Threw = $true; Sec = $sec; Type = $f.Exception.GetType().FullName; Message = "$($f.Exception.Message)"
+                               Kind = (Get-TcpkConnectionFailureKind $f); Code = (Get-TcpkHttpStatusCode $f) }
+        }
     }
 
     # The fake api.nuget.org, defined in module scope so the mocks inside InModuleScope reach it.
@@ -129,6 +208,19 @@ BeforeAll {
         }
     }
 
+    # A dummy native e_sqlite3.dll (MZ and zeros: no managed assembly, no version resource) at
+    # $Rel under $Root.
+    function New-TcpkTestNativeDll([string]$Root, [string]$Rel) {
+        $p = Join-Path $Root $Rel
+        New-Item -ItemType Directory -Path (Split-Path $p -Parent) -Force | Out-Null
+        $b = New-Object byte[] 1024; $b[0] = 0x4D; $b[1] = 0x5A
+        [IO.File]::WriteAllBytes($p, $b)
+    }
+    function Get-TcpkTestNuspec([string]$Id, [string]$Version) {
+        '<?xml version="1.0" encoding="utf-8"?><package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">' +
+            "<metadata><id>$Id</id><version>$Version</version></metadata></package>"
+    }
+
     # A fresh work root, fake service, host state and result for each test.
     function Initialize-TcpkTestCase {
         InModuleScope TCPK -Parameters @{ r = (New-TcpkTestDir 'root') } {
@@ -181,7 +273,7 @@ Describe 'ConvertTo-TcpkNuGetVersion' {
     }
 }
 
-Describe 'response bodies (ConvertFrom-TcpkNuGetBody, Invoke-TcpkNuGetJson)' {
+Describe 'response bodies (ConvertFrom-TcpkNuGetBody)' {
     BeforeEach { Initialize-TcpkTestCase }
 
     It 'unpacks real gzip bytes and parses the JSON' {
@@ -221,47 +313,198 @@ Describe 'response bodies (ConvertFrom-TcpkNuGetBody, Invoke-TcpkNuGetJson)' {
         $r['number'] | Should -Be 'threw'
         $r['cap'] | Should -Match 'more than 1000 bytes'
     }
-    It 'Invoke-TcpkNuGetJson asks without following redirects and reads RawContentStream (gzip or not)' {
+}
+
+Describe 'the HTTP call (Invoke-TcpkNuGetHttpGet, Invoke-TcpkNuGetJson) against a local server' {
+    BeforeEach { Initialize-TcpkTestCase; $script:srv = $null }
+    AfterEach { Stop-TcpkTestHttp $script:srv }
+
+    It 'returns a gzip body as sent, not unpacked, and Invoke-TcpkNuGetJson unpacks and parses it' {
         $gz = ConvertTo-TcpkTestGzip '{"catalogEntry":"https://api.nuget.org/v3/catalog0/data/a/b.json"}'
-        $r = InModuleScope TCPK -Parameters @{ gz = $gz } {
-            param($gz)
-            $script:TcpkTestBody = $gz
-            $script:TcpkTestIwr = $null
-            Mock Invoke-WebRequest {
-                # Unset on 5.1, where the parameter does not exist.
-                $op = 0
-                if ($null -ne (Get-Variable -Name 'OperationTimeoutSeconds' -ValueOnly -ErrorAction SilentlyContinue)) { $op = $OperationTimeoutSeconds }
-                $script:TcpkTestIwr = @{ Max = $MaximumRedirection; Basic = [bool]$UseBasicParsing; Uri = "$Uri"; Timeout = $TimeoutSec; Op = $op }
-                [pscustomobject]@{ StatusCode = 200; RawContentStream = [IO.MemoryStream]::new($script:TcpkTestBody) }
-            }
-            $o = Invoke-TcpkNuGetJson -Uri 'https://api.nuget.org/v3/registration5-gz-semver2/a/1.0.0.json'
-            $hasOp = (Get-Command -Name 'Invoke-WebRequest' -CommandType Cmdlet).Parameters.ContainsKey('OperationTimeoutSeconds')
-            [pscustomobject]@{ Entry = $o.catalogEntry; Call = $script:TcpkTestIwr; HasOp = $hasOp }
+        $script:srv = Start-TcpkTestHttp @{ '/gz' = (New-TcpkTestRoute $gz 'Content-Encoding: gzip') }
+        $r = InModuleScope TCPK -Parameters @{ u = "$($script:srv.Base)/gz" } {
+            param($u)
+            @{ Raw = (Invoke-TcpkNuGetHttpGet -Uri $u); Obj = (Invoke-TcpkNuGetJson -Uri $u) }
         }
-        $r.Entry | Should -Be 'https://api.nuget.org/v3/catalog0/data/a/b.json'
-        $r.Call.Max | Should -Be 0
-        $r.Call.Basic | Should -BeTrue
-        $r.Call.Timeout | Should -Be 8
-        # pwsh 7.4+: a body that stalls after the headers is bounded too. 5.1 has no such parameter.
-        if ($r.HasOp) { $r.Call.Op | Should -Be 8 } else { $r.Call.Op | Should -Be 0 }
+        $r.Raw.Length | Should -Be $gz.Length
+        $r.Raw[0] | Should -Be 0x1F
+        $r.Raw[1] | Should -Be 0x8B
+        $r.Obj.catalogEntry | Should -Be 'https://api.nuget.org/v3/catalog0/data/a/b.json'
     }
-    It 'Invoke-TcpkNuGetJson throws on an answer that is not HTTP 200' {
-        $r = InModuleScope TCPK {
-            Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 302; RawContentStream = [IO.MemoryStream]::new([byte[]]@()) } }
-            try { $null = Invoke-TcpkNuGetJson -Uri 'https://api.nuget.org/v3/registration5-gz-semver2/a/1.0.0.json'; 'no error' } catch { "$($_.Exception.Message)" }
+    It 'applies the cap to the body as received: Content-Length over it unread, a body with no length while reading, gzip while unpacking' {
+        $gz = ConvertTo-TcpkTestGzip ('{"m":"' + ('A' * 8000) + '"}')
+        $sp = [byte[]](,32 * 4096)
+        $script:srv = Start-TcpkTestHttp @{
+            '/len'   = (New-TcpkTestRoute $sp)
+            '/close' = @{ Head = "HTTP/1.1 200 OK`r`nContent-Type: application/json"; Body = $sp }
+            '/gz'    = (New-TcpkTestRoute $gz 'Content-Encoding: gzip')
         }
-        $r | Should -Match 'HTTP 302 instead of 200'
+        $gz.Length | Should -BeLessThan 1024
+        $b = $script:srv.Base
+        InModuleScope TCPK { $script:TcpkTestKeepMax = $script:TcpkNuGetBodyMax; $script:TcpkNuGetBodyMax = 1024 }
+        try {
+            $len = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetHttpGet -Uri '$b/len'"))
+            $close = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetHttpGet -Uri '$b/close'"))
+            $unz = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetJson -Uri '$b/gz'"))
+        } finally {
+            InModuleScope TCPK { $script:TcpkNuGetBodyMax = $script:TcpkTestKeepMax }
+        }
+        $len.Message | Should -Be 'api.nuget.org body is larger than 1024 bytes; not read'
+        $close.Message | Should -Be 'api.nuget.org body is larger than 1024 bytes; not read'
+        $unz.Message | Should -Be 'api.nuget.org body unpacks to more than 1024 bytes; not read'
+        @($len, $close, $unz | ForEach-Object { $_.Kind }) | Should -Be @('', '', '')
+    }
+    It 'stops a request whose headers do not come within -TimeoutSec: a timeout' {
+        $script:srv = Start-TcpkTestHttp @{ '/slow' = @{ Head = "HTTP/1.1 200 OK`r`nContent-Length: 7"; Body = [Text.Encoding]::ASCII.GetBytes('{"a":1}'); Wait = 4 } }
+        $f = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetHttpGet -Uri '$($script:srv.Base)/slow' -TimeoutSec 1"))
+        $f.Type | Should -Be 'System.TimeoutException'
+        $f.Kind | Should -Be 'timeout'
+        $f.Sec | Should -BeLessThan 3
+    }
+    It 'stops a body that stalls after the headers at -TimeoutSec, and closes the connection' {
+        $script:srv = Start-TcpkTestHttp @{ '/stall' = @{ Head = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: 100"
+                                                        Body = [Text.Encoding]::ASCII.GetBytes('{"a":"0123'); Hold = 8 } }
+        $f = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetHttpGet -Uri '$($script:srv.Base)/stall' -TimeoutSec 1"))
+        $f.Type | Should -Be 'System.TimeoutException'
+        $f.Message | Should -Match 'did not send the whole answer within 1 s'
+        $f.Kind | Should -Be 'timeout'
+        $f.Sec | Should -BeLessThan 3
+        # The request was stopped, not left waiting: the server sees the connection close.
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ($sw.Elapsed.TotalSeconds -lt 5 -and -not ($script:srv.Log -contains 'closed /stall')) { Start-Sleep -Milliseconds 100 }
+        @($script:srv.Log) | Should -Contain 'closed /stall'
+    }
+    It 'stops a body that keeps coming one byte at a time at -TimeoutSec: one deadline for the whole request' {
+        $script:srv = Start-TcpkTestHttp @{ '/drip' = @{ Head = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: 1000"; Drip = 40 } }
+        $f = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetHttpGet -Uri '$($script:srv.Base)/drip' -TimeoutSec 1"))
+        $f.Type | Should -Be 'System.TimeoutException'
+        $f.Kind | Should -Be 'timeout'
+        $f.Sec | Should -BeLessThan 3
+    }
+    It 'HTTP 404 reads as an HTTP answer with status 404, and as not found for both checks' {
+        $nf = @{ Head = "HTTP/1.1 404 Not Found`r`nContent-Type: application/xml`r`nContent-Length: 40"; Body = [Text.Encoding]::ASCII.GetBytes('<Error><Code>BlobNotFound</Code></Error>') }
+        $script:srv = Start-TcpkTestHttp @{
+            '/x.json' = $nf
+            '/v3-flatcontainer/demo.missing/index.json' = $nf
+            '/reg/demo.missing/1.0.0.json' = $nf
+        }
+        $b = $script:srv.Base
+        $f = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetHttpGet -Uri '$b/x.json'"))
+        $r = InModuleScope TCPK -Parameters @{ b = $b } {
+            param($b)
+            $keepFlat = $script:TcpkNuGetFlatBase; $keepReg = $script:TcpkNuGetRegBase
+            try {
+                $script:TcpkNuGetFlatBase = "$b/v3-flatcontainer/"
+                $script:TcpkNuGetRegBase = "$b/reg/"
+                @{ Latest = (Get-TcpkNuGetLatestVersion -Id 'Demo.Missing')
+                   Dep = (Get-TcpkNuGetDeprecation -Id 'Demo.Missing' -Version '1.0.0') }
+            } finally { $script:TcpkNuGetFlatBase = $keepFlat; $script:TcpkNuGetRegBase = $keepReg }
+        }
+        $f.Type | Should -Be 'System.Net.WebException'
+        $f.Kind | Should -Be 'http'
+        $f.Code | Should -Be 404
+        $r.Latest | Should -BeNullOrEmpty
+        $r.Dep.State | Should -Be 'not-found'
+        @($script:srv.Log) | Should -Be @('/x.json', '/v3-flatcontainer/demo.missing/index.json', '/reg/demo.missing/1.0.0.json')
+    }
+    It 'answers in a row after several 404s (an error answer does not hold its connection)' {
+        $script:srv = Start-TcpkTestHttp @{ '/ok' = (New-TcpkTestRoute ([Text.Encoding]::ASCII.GetBytes('{"a":1}'))) }
+        $b = $script:srv.Base
+        $r = InModuleScope TCPK -Parameters @{ b = $b } {
+            param($b)
+            $codes = foreach ($i in 1..6) { try { $null = Invoke-TcpkNuGetHttpGet -Uri "$b/missing$i" -TimeoutSec 3; 0 } catch { Get-TcpkHttpStatusCode $_ } }
+            @{ Codes = @($codes); Ok = (Invoke-TcpkNuGetJson -Uri "$b/ok" -TimeoutSec 3).a }
+        }
+        $r.Codes | Should -Be @(404, 404, 404, 404, 404, 404)
+        $r.Ok | Should -Be 1
+    }
+    It 'a refused connection reads as a connection failure' {
+        $l = New-Object System.Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0)
+        $l.Start(); $port = $l.LocalEndpoint.Port; $l.Stop()
+        $f = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetHttpGet -Uri 'http://127.0.0.1:$port/x.json' -TimeoutSec 3"))
+        $f.Kind | Should -Be 'connect'
+        $f.Sec | Should -BeLessThan 3
+    }
+    It 'does not follow a redirect, and a 3xx reads as an HTTP answer with its status' {
+        $moved = @{ Head = "HTTP/1.1 302 Found`r`nLocation: /ok`r`nContent-Length: 5"; Body = [Text.Encoding]::ASCII.GetBytes('moved') }
+        $script:srv = Start-TcpkTestHttp @{
+            '/r'  = $moved
+            '/reg/demo.moved/1.0.0.json' = $moved
+            '/ok' = (New-TcpkTestRoute ([Text.Encoding]::ASCII.GetBytes('{"a":1}')))
+        }
+        $f = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetJson -Uri '$($script:srv.Base)/r'"))
+        $r = InModuleScope TCPK -Parameters @{ b = $script:srv.Base } {
+            param($b)
+            $keepReg = $script:TcpkNuGetRegBase
+            try {
+                $script:TcpkNuGetRegBase = "$b/reg/"
+                $d = Get-TcpkNuGetDeprecation -Id 'Demo.Moved' -Version '1.0.0'
+                @{ State = $d.State; Error = $d.Error; Answered = $script:TcpkCveHostAnswered.ContainsKey('nuget') }
+            } finally { $script:TcpkNuGetRegBase = $keepReg }
+        }
+        $f.Message | Should -Match 'HTTP 302 instead of 200'
+        $f.Type | Should -Be 'System.Net.WebException'
+        $f.Kind | Should -Be 'http'
+        $f.Code | Should -Be 302
+        $r.State | Should -Be 'failed'
+        $r.Error | Should -Be 'api.nuget.org returned an error (HTTP 302)'
+        $r.Answered | Should -BeTrue
+        @($script:srv.Log) | Should -Be @('/r', '/reg/demo.moved/1.0.0.json')
+    }
+    It 'a pipeline stop (Ctrl+C) ends a waiting request within 2 s and closes its connection' {
+        $script:srv = Start-TcpkTestHttp @{
+            '/body' = @{ Head = "HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: 100"
+                         Body = [Text.Encoding]::ASCII.GetBytes('{"a":"0123'); Hold = 20 }
+            '/head' = @{ Head = "HTTP/1.1 200 OK`r`nContent-Length: 7"; Body = [Text.Encoding]::ASCII.GetBytes('{"a":1}'); Wait = 20 }
+        }
+        # A second runspace with TCPK loaded; each request runs there and is stopped from here.
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.Open()
+        try {
+            $ps = [powershell]::Create(); $ps.Runspace = $rs
+            $null = $ps.AddScript('param($m) Import-Module $m -Force').AddArgument((Join-Path (Get-Module TCPK).ModuleBase 'TCPK.psd1')).Invoke()
+            $ps.Dispose()
+            # /body: headers, then the body stalls. /head: no headers. The server takes one
+            # connection at a time, so /head is only read once /body's connection is closed.
+            $took = foreach ($p in '/body', '/head') {
+                $ps = [powershell]::Create(); $ps.Runspace = $rs
+                $null = $ps.AddScript('param($u) & (Get-Module TCPK) { param($u) Invoke-TcpkNuGetHttpGet -Uri $u -TimeoutSec 30 } $u').AddArgument("$($script:srv.Base)$p")
+                $null = $ps.BeginInvoke()
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                while ($sw.Elapsed.TotalSeconds -lt 10 -and -not ($script:srv.Log -contains $p)) { Start-Sleep -Milliseconds 50 }
+                Start-Sleep -Milliseconds 500
+                $sw.Restart()
+                $ps.Stop()
+                [pscustomobject]@{ Path = $p; Sec = $sw.Elapsed.TotalSeconds; State = "$($ps.InvocationStateInfo.State)" }
+                $ps.Dispose()
+            }
+        } finally {
+            $rs.Dispose()
+        }
+        foreach ($t in $took) {
+            $t.State | Should -Be 'Stopped' -Because $t.Path
+            $t.Sec | Should -BeLessThan 2 -Because $t.Path
+        }
+        @($script:srv.Log)[0..2] | Should -Be @('/body', 'closed /body', '/head')
+    }
+    It 'refuses a URL that is not http or https, with no request' {
+        foreach ($u in 'file:///etc/hosts', 'ftp://127.0.0.1/x.json', 'not a url') {
+            $f = Get-TcpkTestFailure ([scriptblock]::Create("Invoke-TcpkNuGetHttpGet -Uri '$u'"))
+            $f.Message | Should -Match '^not an http or https URL, not requested' -Because $u
+        }
     }
     It 'adds TLS 1.2 to the allowed protocols without removing any, and leaves SystemDefault alone' {
-        $r = InModuleScope TCPK {
-            Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 200; RawContentStream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('{"a":1}')) } }
+        $ok = New-TcpkTestRoute ([Text.Encoding]::ASCII.GetBytes('{"a":1}'))
+        $script:srv = Start-TcpkTestHttp @{ '/ok' = $ok }
+        $r = InModuleScope TCPK -Parameters @{ u = "$($script:srv.Base)/ok" } {
+            param($u)
             $keep = [Net.ServicePointManager]::SecurityProtocol
             try {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls11
-                $null = Invoke-TcpkNuGetJson -Uri 'https://api.nuget.org/v3/registration5-gz-semver2/a/1.0.0.json'
+                $null = Invoke-TcpkNuGetJson -Uri $u
                 $or = [int][Net.ServicePointManager]::SecurityProtocol
                 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]0
-                $null = Invoke-TcpkNuGetJson -Uri 'https://api.nuget.org/v3/registration5-gz-semver2/a/1.0.0.json'
+                $null = Invoke-TcpkNuGetJson -Uri $u
                 $sys = [int][Net.ServicePointManager]::SecurityProtocol
             } finally { [Net.ServicePointManager]::SecurityProtocol = $keep }
             @{ Or = $or; Sys = $sys }
@@ -840,6 +1083,78 @@ Describe 'Get-TcpkCveMatches' {
         @($r.Calls | Where-Object { $_ -match 'contoso' }).Count | Should -Be 0
         $r.Dep.Candidates | Should -Be 1
         @($r.Calls | Where-Object { $_ -like '*registration5-gz-semver2*' }) | Should -Be @('https://api.nuget.org/v3/registration5-gz-semver2/newtonsoft.json/13.0.3.json')
+    }
+    It 'maps e_sqlite3.dll to SQLitePCLRaw.lib.e_sqlite3 only where its NuGet package folder names the version, as a lead, OSV included' {
+        $d = New-TcpkTestDir 'esqlite'
+        # Global packages folder with its .nuspec, and a packages.config folder with its .nupkg.
+        New-TcpkTestNativeDll $d 'packages/sqlitepclraw.lib.e_sqlite3/2.1.10/runtimes/win-x64/native/e_sqlite3.dll'
+        Set-TcpkTestFile (Join-Path $d 'packages/sqlitepclraw.lib.e_sqlite3/2.1.10') 'sqlitepclraw.lib.e_sqlite3.nuspec' (Get-TcpkTestNuspec 'SQLitePCLRaw.lib.e_sqlite3' '2.1.10')
+        New-TcpkTestNativeDll $d 'pkgs/SQLitePCLRaw.lib.e_sqlite3.2.1.11/runtimes/win-x86/native/e_sqlite3.dll'
+        Set-TcpkTestFile (Join-Path $d 'pkgs/SQLitePCLRaw.lib.e_sqlite3.2.1.11') 'SQLitePCLRaw.lib.e_sqlite3.2.1.11.nupkg' 'PK'
+        # A published app: no version folder, nothing to map.
+        New-TcpkTestNativeDll $d 'e_sqlite3.dll'
+        New-TcpkTestNativeDll $d 'runtimes/win-x64/native/e_sqlite3.dll'
+        # TEST-OSV-7002 is a synthetic advisory id.
+        $r = Invoke-TcpkTestCveDep $d @{ 'sqlitepclraw.lib.e_sqlite3|2.1.10' = @('TEST-OSV-7002') }
+        $r.Dep.Candidates | Should -Be 2
+        $dep = @($r.Dep.Deprecated | Sort-Object Version)
+        @($dep | ForEach-Object { "$($_.Id) $($_.Version) $($_.Reasons -join ',')" }) |
+            Should -Be @('SQLitePCLRaw.lib.e_sqlite3 2.1.10 Legacy', 'SQLitePCLRaw.lib.e_sqlite3 2.1.11 CriticalBugs')
+        @($dep | Where-Object { -not $_.Inferred }).Count | Should -Be 0
+        $dep[0].File | Should -Match '^packages[\\/]sqlitepclraw\.lib\.e_sqlite3[\\/]2\.1\.10[\\/]runtimes[\\/]win-x64[\\/]native[\\/]e_sqlite3\.dll$'
+        $dep[0].InferredReason | Should -Match 'inferred from the NuGet package folder .*sqlitepclraw\.lib\.e_sqlite3\.nuspec.*carries SQLite''s version'
+        $dep[1].InferredReason | Should -Match 'folder SQLitePCLRaw\.lib\.e_sqlite3\.2\.1\.11, SQLitePCLRaw\.lib\.e_sqlite3\.2\.1\.11\.nupkg'
+        $rows = @($r.Rows)
+        $rows.Count | Should -Be 1
+        $rows[0].Cve | Should -Be 'TEST-OSV-7002'
+        $rows[0].Confidence | Should -Be 'Inferred'
+        $rows[0].Summary | Should -Match 'Version-based lead: the package SQLitePCLRaw\.lib\.e_sqlite3 2\.1\.10 was inferred'
+    }
+    It 'a manifest that names the package keeps it a manifest component, with no second entry' {
+        $d = New-TcpkTestDir 'esqlite-deps'
+        Set-TcpkTestFile $d 'App.deps.json' $script:deps
+        New-TcpkTestNativeDll $d 'packages/sqlitepclraw.lib.e_sqlite3/2.1.10/runtimes/win-x64/native/e_sqlite3.dll'
+        $r = Invoke-TcpkTestCveDep $d @{}
+        $r.Dep.Candidates | Should -Be 3
+        $e = @($r.Dep.Deprecated | Where-Object { $_.Id -eq 'SQLitePCLRaw.lib.e_sqlite3' })
+        $e.Count | Should -Be 1
+        $e[0].File | Should -Be 'App.deps.json'
+        $e[0].Inferred | Should -BeFalse
+    }
+    It 'maps nothing when the package folder does not name the version or its files disagree: <Case>' -ForEach @(
+        @{ Case = 'nuspec names another version'; Dll = 'p/sqlitepclraw.lib.e_sqlite3/2.1.10/runtimes/win-x64/native/e_sqlite3.dll'; Spec = 'p/sqlitepclraw.lib.e_sqlite3/2.1.10|SQLitePCLRaw.lib.e_sqlite3|2.1.11' }
+        @{ Case = 'nuspec names another package'; Dll = 'p/demo.sqlite/1.0.0/runtimes/win-x64/native/e_sqlite3.dll'; Spec = 'p/demo.sqlite/1.0.0|Demo.Sqlite|1.0.0' }
+        @{ Case = 'nuspec not readable'; Dll = 'p/sqlitepclraw.lib.e_sqlite3/2.1.10/runtimes/win-x64/native/e_sqlite3.dll'; Spec = 'p/sqlitepclraw.lib.e_sqlite3/2.1.10|<<|' }
+        @{ Case = 'nupkg of another version'; Dll = 'p/SQLitePCLRaw.lib.e_sqlite3.2.1.10/runtimes/win-x64/native/e_sqlite3.dll'; Pkg = 'p/SQLitePCLRaw.lib.e_sqlite3.2.1.10|SQLitePCLRaw.lib.e_sqlite3.2.1.11.nupkg' }
+        @{ Case = 'folder of another package'; Dll = 'p/demo.sqlite/1.0.0/runtimes/win-x64/native/e_sqlite3.dll' }
+        @{ Case = 'a variant id'; Dll = 'p/SQLitePCLRaw.lib.e_sqlite3.v110_xp.1.1.14/runtimes/win-x64/native/e_sqlite3.dll' }
+        @{ Case = 'version folder not under runtimes'; Dll = 'p/sqlitepclraw.lib.e_sqlite3/2.1.10/native/e_sqlite3.dll' }
+        @{ Case = 'no version folder'; Dll = 'app/runtimes/win-x64/native/e_sqlite3.dll' }
+    ) {
+        $d = New-TcpkTestDir 'esqlite-no'
+        New-TcpkTestNativeDll $d $Dll
+        if ($Spec) {
+            $sp = $Spec -split '\|'
+            $text = if ($sp[1] -eq '<<') { '<package><metadata><id>' } else { Get-TcpkTestNuspec $sp[1] $sp[2] }
+            Set-TcpkTestFile (Join-Path $d $sp[0]) 'x.nuspec' $text
+        }
+        if ($Pkg) { $pp = $Pkg -split '\|'; Set-TcpkTestFile (Join-Path $d $pp[0]) $pp[1] 'PK' }
+        $r = InModuleScope TCPK -Parameters @{ d = $d } { param($d) @(Get-TcpkNativeNugetComponents -Dir $d) }
+        @($r).Count | Should -Be 0
+    }
+    It 'Get-TcpkNativeNugetComponents reads the version from the folder layout or a .nuspec, and gives the canonical id' {
+        $d = New-TcpkTestDir 'esqlite-read'
+        New-TcpkTestNativeDll $d 'a/sqlitepclraw.lib.e_sqlite3/2.1.10/runtimes/win-arm64/native/e_sqlite3.dll'
+        New-TcpkTestNativeDll $d 'b/vendored/runtimes/win-x64/native/e_sqlite3.dll'
+        Set-TcpkTestFile (Join-Path $d 'b/vendored') 'SQLitePCLRaw.lib.e_sqlite3.nuspec' (Get-TcpkTestNuspec 'SQLitePCLRaw.lib.e_sqlite3' '2.1.11')
+        $r = InModuleScope TCPK -Parameters @{ d = $d } { param($d) @(Get-TcpkNativeNugetComponents -Dir $d | Sort-Object Version) }
+        @($r).Count | Should -Be 2
+        # The global packages folder spells the id in lower case: the canonical spelling is used.
+        "$($r[0].Name) $($r[0].Version)" | Should -BeExactly 'SQLitePCLRaw.lib.e_sqlite3 2.1.10'
+        $r[0].Evidence | Should -Match '^folder sqlitepclraw\.lib\.e_sqlite3\\2\.1\.10$'
+        "$($r[1].Name) $($r[1].Version)" | Should -BeExactly 'SQLitePCLRaw.lib.e_sqlite3 2.1.11'
+        $r[1].Evidence | Should -Be 'SQLitePCLRaw.lib.e_sqlite3.nuspec'
+        $r[1].File | Should -Match '^b[\\/]vendored[\\/]runtimes[\\/]win-x64[\\/]native[\\/]e_sqlite3\.dll$'
     }
     It 'never throws when the deprecation step fails' {
         $d = New-TcpkTestDir 'boom'

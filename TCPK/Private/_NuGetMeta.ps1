@@ -196,7 +196,7 @@ function New-TcpkNuGetOutdatedResultObject {
     [CmdletBinding()] param([string]$Reason = '')
     [pscustomobject]@{
         Ran = $false; Candidates = 0; Checked = 0; Outdated = [object[]]@(); NotFound = 0; Failed = 0; NotSent = 0
-        Capped = 0; Unusable = 0; Prerelease = 0; MaxChecks = 0; Reason = "$Reason"
+        Capped = 0; TimeLimited = 0; Unusable = 0; Prerelease = 0; MaxChecks = 0; TimeBudgetSec = 0; Reason = "$Reason"
     }
 }
 
@@ -218,9 +218,11 @@ function Reset-TcpkNuGetOutdatedResult {
 #   NotSent     ids not requested because api.nuget.org failed at connection level earlier in
 #               this run (in this check or in the deprecation check before it)
 #   Capped      ids not requested because MaxChecks was reached
+#   TimeLimited ids not requested because the run reached TimeBudgetSec
 #   Unusable    components with no NuGet id or version
 #   Prerelease  shipped prerelease versions, never compared
 #   MaxChecks   the cap used
+#   TimeBudgetSec the wall-clock limit used, in seconds
 #   Reason      why requests failed or were not sent, or why no check ran
 function Get-TcpkNuGetOutdatedResult {
     [CmdletBinding()] param()
@@ -228,29 +230,21 @@ function Get-TcpkNuGetOutdatedResult {
     return $script:TcpkNuGetOutdatedResult
 }
 
-# Looks up each NuGet package id once on nuget.org and stores the reported package versions
-# (Get-TcpkNuGetOutdatedResult). Outputs nothing and never throws for one package.
-#   -Components  objects with Name, Version, File (the same bag as the deprecation check)
-#   -Inferred    bag key ('<name lower>|<version>') -> reason, for a component read from a DLL
-#                whose package id is not known. It replaces the default lead reason.
-#   -MaxChecks   most version index requests sent; the other ids are counted as Capped
-#   -TimeoutSec  per-request timeout (Invoke-TcpkNuGetJson)
-# One request per id: every shipped version of that id is judged from the same index. A
-# package version that no manifest names (read from a DLL or EXE only) is a lead, as in the
-# deprecation check. Order: security ids a manifest names, security ids read only from a DLL,
-# other ids a manifest names, other DLL-only ids; by id within each. Once api.nuget.org fails
-# at connection level ('nuget' host state) the rest are NotSent, with no request.
-function Invoke-TcpkNuGetOutdatedCheck {
+# What Invoke-TcpkNuGetOutdatedCheck does with -Components, before any request:
+#   Order           the ids to look up, in request order: Id, Manifest, Word, Release (the
+#                   release versions shipped: Name, Version, File, Inferred, InferredReason)
+#   Unusable        components with no NuGet id or version
+#   Prerelease      shipped prerelease versions, never compared
+#   PrereleaseOnly  ids shipped only as prerelease versions: no request for them
+# -Components and -Inferred are those of Invoke-TcpkNuGetOutdatedCheck. Sends nothing.
+function Get-TcpkNuGetOutdatedPlan {
     [CmdletBinding()]
     param(
         [AllowNull()][AllowEmptyCollection()][object[]]$Components,
-        [AllowNull()][hashtable]$Inferred,
-        [int]$MaxChecks = 30,
-        [int]$TimeoutSec = 8
+        [AllowNull()][hashtable]$Inferred
     )
-    if ($MaxChecks -lt 0) { $MaxChecks = 0 }
     $byId = [ordered]@{}
-    $unusable = 0; $pre = 0
+    $unusable = 0; $pre = 0; $preOnly = 0
     # Sorted first: Get-TcpkCveMatches builds the list from a hashtable, whose order changes from
     # run to run, and the first component seen for a version gives its File and spelling.
     $sorted = @(@($Components) | Where-Object { $null -ne $_ } |
@@ -284,7 +278,7 @@ function Invoke-TcpkNuGetOutdatedCheck {
         $rel = @($e.Versions.Values | Where-Object { -not $_.Prerelease })
         $pre += @($e.Versions.Values).Count - $rel.Count
         # An id shipped only as prerelease versions can give no finding: no request for it.
-        if ($rel.Count -eq 0) { continue }
+        if ($rel.Count -eq 0) { $preOnly++; continue }
         foreach ($v in $rel) {
             $why = ''
             if (-not $v.Manifest) {
@@ -304,10 +298,44 @@ function Invoke-TcpkNuGetOutdatedCheck {
     $order = @($todo.ToArray() | Sort-Object -Property @{ Expression = { if ($_.Word) { 0 } else { 2 } } },
                                                         @{ Expression = { if ($_.Manifest) { 0 } else { 1 } } },
                                                         @{ Expression = { $_.Id.ToLowerInvariant() } })
+    return [pscustomobject]@{ Order = $order; Unusable = $unusable; Prerelease = $pre; PrereleaseOnly = $preOnly }
+}
+
+# Looks up each NuGet package id once on nuget.org and stores the reported package versions
+# (Get-TcpkNuGetOutdatedResult). Outputs nothing and never throws for one package.
+#   -Components    objects with Name, Version, File (the same bag as the deprecation check)
+#   -Inferred      bag key ('<name lower>|<version>') -> reason, for a component read from a DLL
+#                  whose package id is not known. It replaces the default lead reason.
+#   -MaxChecks     most version index requests sent; the other ids are counted as Capped
+#   -TimeBudgetSec wall-clock limit for the whole run; the ids not reached by then are counted
+#                  as TimeLimited. 0 (default): 2 s per request allowed by -MaxChecks, at least
+#                  60 s. Each request also gets at most the time that is left.
+#   -TimeoutSec    per-request deadline (Invoke-TcpkNuGetJson)
+# One request per id: every shipped version of that id is judged from the same index. A
+# package version that no manifest names (read from a DLL or EXE only) is a lead, as in the
+# deprecation check. Order (Get-TcpkNuGetOutdatedPlan): security ids a manifest names, security
+# ids read only from a DLL, other ids a manifest names, other DLL-only ids; by id within each.
+# Once api.nuget.org fails at connection level ('nuget' host state) the rest are NotSent, with
+# no request.
+function Invoke-TcpkNuGetOutdatedCheck {
+    [CmdletBinding()]
+    param(
+        [AllowNull()][AllowEmptyCollection()][object[]]$Components,
+        [AllowNull()][hashtable]$Inferred,
+        [int]$MaxChecks = 30,
+        [int]$TimeBudgetSec = 0,
+        [int]$TimeoutSec = 8
+    )
+    if ($MaxChecks -lt 0) { $MaxChecks = 0 }
+    if ($TimeBudgetSec -le 0) { $TimeBudgetSec = [Math]::Max(60, 2 * $MaxChecks) }
+    $plan = Get-TcpkNuGetOutdatedPlan -Components $Components -Inferred $Inferred
+    $order = @($plan.Order)
+    $unusable = $plan.Unusable; $pre = $plan.Prerelease
 
     $outdated = New-Object 'System.Collections.Generic.List[object]'
-    $checked = 0; $notFound = 0; $failed = 0; $notSent = 0; $capped = 0
+    $checked = 0; $notFound = 0; $failed = 0; $notSent = 0; $capped = 0; $timeLimited = 0
     $reason = ''
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         foreach ($t in $order) {
             $down = Get-TcpkCveHostDown -Name 'nuget'
@@ -317,10 +345,14 @@ function Invoke-TcpkNuGetOutdatedCheck {
                 continue
             }
             if ($checked -ge $MaxChecks) { $capped++; continue }
+            $left = [int][Math]::Ceiling($TimeBudgetSec - $clock.Elapsed.TotalSeconds)
+            if ($left -le 0) { $timeLimited++; continue }
+            $to = $TimeoutSec
+            if ($to -le 0 -or $to -gt $left) { $to = $left }
             $checked++
             $info = $null
             try {
-                $info = Get-TcpkNuGetLatestVersion -Id $t.Id -TimeoutSec $TimeoutSec
+                $info = Get-TcpkNuGetLatestVersion -Id $t.Id -TimeoutSec $to
                 # An index or a 404: either way the host answered.
                 Set-TcpkCveHostAnswered -Name 'nuget'
             } catch {
@@ -351,9 +383,11 @@ function Invoke-TcpkNuGetOutdatedCheck {
         $res.Failed = $failed
         $res.NotSent = $notSent
         $res.Capped = $capped
+        $res.TimeLimited = $timeLimited
         $res.Unusable = $unusable
         $res.Prerelease = $pre
         $res.MaxChecks = $MaxChecks
+        $res.TimeBudgetSec = $TimeBudgetSec
         $script:TcpkNuGetOutdatedResult = $res
     }
 }
@@ -432,10 +466,11 @@ function Format-TcpkNuGetOutdatedSummary {
         $t += ", $($Result.Capped) not checked (cap $($Result.MaxChecks)"
         if ($Result.Capped -gt 0) { $t += "; raise -MaxOutdatedChecks to $($Result.Candidates) to check them" }
         $t += ')'
+        if ($Result.TimeLimited -gt 0) { $t += ", $($Result.TimeLimited) not checked (time limit $($Result.TimeBudgetSec) s)" }
         if ($Result.Prerelease -gt 0) { $t += ", $($Result.Prerelease) prerelease version(s) not compared" }
         if ($Result.Unusable -gt 0) { $t += ", $($Result.Unusable) skipped (no NuGet id or version)" }
         $lvl = 'INFO'
-        if ($Result.Failed -gt 0 -or $Result.NotSent -gt 0 -or $Result.Capped -gt 0) { $lvl = 'WARN' }
+        if ($Result.Failed -gt 0 -or $Result.NotSent -gt 0 -or $Result.Capped -gt 0 -or $Result.TimeLimited -gt 0) { $lvl = 'WARN' }
         return [pscustomobject]@{ Text = $t; Level = $lvl }
     }
     if ("$($Result.Reason)") {
