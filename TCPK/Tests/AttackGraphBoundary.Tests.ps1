@@ -386,6 +386,27 @@ Describe 'Registrations are not writable binaries' {
     }
 }
 
+Describe 'Rules whose grade changed are not read by the graph' {
+    # msi.always-install-elevated went from CRITICAL to INFO host state, loadpoint.app-registered
+    # to INFO in every family. Saved audits still hold the old grades. At either grade the graph
+    # draws the same nodes and goals as without them.
+    It '<Rule> at <Sev> (<Basis>) changes nothing in the graph' -ForEach @(
+        @{ Rule = 'msi.always-install-elevated'; Sev = 'CRITICAL'; Basis = ''; File = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer\AlwaysInstallElevated'; Ev = 'HKLM=1, HKCU=1' }
+        @{ Rule = 'msi.always-install-elevated'; Sev = 'INFO'; Basis = 'unproven'; File = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer\AlwaysInstallElevated'; Ev = 'HKLM=1; HKCU=1; hkcu=scanning-account; scan-elevated=true; read-on=scan-host' }
+        @{ Rule = 'loadpoint.app-registered'; Sev = 'MEDIUM'; Basis = 'established-footprint'; File = 'C:\Acme\cp.dll'; Ev = 'key=x; resolved=C:\Acme\cp.dll; dll-present=True; loaded-by=LogonUI.exe / winlogon.exe as SYSTEM on the secure desktop; loader=process:LogonUI.exe:LocalSystem; loader-class=system; load-state=active; attribution=path' }
+        @{ Rule = 'loadpoint.app-registered'; Sev = 'LOW'; Basis = 'established-footprint'; File = 'C:\Acme\ext.dll'; Ev = 'key=x; resolved=C:\Acme\ext.dll; dll-present=True; loader=process:explorer.exe:each logged-on user; loader-class=none-found; load-state=active; attribution=path' }
+        @{ Rule = 'loadpoint.app-registered'; Sev = 'INFO'; Basis = 'established-footprint'; File = 'C:\Acme\cp.dll'; Ev = 'key=x; resolved=C:\Acme\cp.dll; dll-present=True; loaded-by=LogonUI.exe / winlogon.exe as SYSTEM on the secure desktop; loader=process:LogonUI.exe:LocalSystem; loader-class=system; load-state=active; attribution=path' }
+    ) {
+        $f = New-Pb -Rule $Rule -Sev $Sev -Basis $Basis -File $File -Ev $Ev
+        @(Get-GoalList @($f)).Count | Should -Be 0
+        $base = @((New-LoadPoint 'print monitor' 'mon.dll' 'spoolsv.exe as SYSTEM'))
+        $without = @($base | Get-TcpkAttackGraph)
+        $with = @(($base + @($f)) | Get-TcpkAttackGraph)
+        $show = { param($g) @($g | ForEach-Object { "$($_.RuleId) $($_.Severity) $($_.Title) | $($_.Evidence) | $($_.Description)" }) }
+        ((& $show $with) -join "`n") | Should -BeExactly ((& $show $without) -join "`n")
+    }
+}
+
 Describe 'Service and task rules without a boundary token' {
 
     # The graph's side only. What the check reports for a descriptor: ServicePermissions.Tests.ps1.

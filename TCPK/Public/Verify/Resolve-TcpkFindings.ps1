@@ -70,7 +70,10 @@ function Resolve-TcpkFindings {
             # A demoted third-party lead ('3P:' log entry) stays apart from a plain lead of the same
             # rule: the clone carries one member's log and description, and losing the 3P entry
             # would also let the promoters re-read the IL that was discounted.
-            $groups = $list | Group-Object { "$($_.RuleId)|$($_.Severity)|$($_.Confidence)|$($_.Origin)" + $(if ("$($_.RuleId)" -like 'deser.idunno-anticsrf-*') { "|$($_.File)" } else { '' }) + $(if (Test-TcpkThirdPartyLead $_) { '|3P' } else { '' }) }
+            # loadpoint.app-registered is INFO in every family, so the grade no longer keeps host
+            # processes apart: rows merge only when the family in the title and the description
+            # (host process, load state) are the same, since the clone keeps the first member's.
+            $groups = $list | Group-Object { "$($_.RuleId)|$($_.Severity)|$($_.Confidence)|$($_.Origin)" + $(if ("$($_.RuleId)" -like 'deser.idunno-anticsrf-*') { "|$($_.File)" } else { '' }) + $(if ("$($_.RuleId)" -eq 'loadpoint.app-registered') { '|' + ("$($_.Title)" -split ': ', 2)[0] + '|' + "$($_.Description)" } else { '' }) + $(if (Test-TcpkThirdPartyLead $_) { '|3P' } else { '' }) }
             foreach ($g in $groups) {
                 $members = @($g.Group)
                 if ($members.Count -eq 1) { $members[0]; continue }
