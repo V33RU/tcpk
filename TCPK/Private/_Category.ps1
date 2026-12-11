@@ -114,6 +114,10 @@ $script:TcpkCategoryMap = @(
     @{ rx='^mcp\.cleartext-endpoint';                                                       area=@('Network Communication'); da=@() }
     @{ rx='^mcp\.unpinned-package';                                                         area=@('Dependencies'); da=@() }
     @{ rx='^mcp\.(server-inventory|inline-download-exec|shell-inline-command|user-writable-launch|broad-filesystem-scope|config-unparsed)'; area=@('Platform Interaction'); da=@() }
+    # NuGet deprecation (_NuGetDeprecation.ps1): an owner's Legacy / CriticalBugs / Other mark,
+    # and the record of packages the check did not reach. Area only: a deprecation is not a
+    # known vulnerability, so the 'known vulnerabilities' class of the CVE line does not apply.
+    @{ rx='^deps\.nuget-deprecat(?:ed|ion-incomplete)$';                                    area=@('Dependencies'); da=@() }
 )
 
 function Get-TcpkCategoryList {

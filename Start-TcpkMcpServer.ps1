@@ -182,8 +182,10 @@ $script:ToolHandlers = @{
         $target = Get-Arg $a 'target'; Assert-SafeInputPath $target 'target'
         if (-not $target) { throw "Missing required argument: target" }
         $incl = Get-BoolArg $a 'includePatched' $false
-        $m = if ($incl) { Get-TcpkCveMatches -Path $target -IncludePatched 2>$null 3>$null 4>$null 5>$null 6>$null }
-             else       { Get-TcpkCveMatches -Path $target               2>$null 3>$null 4>$null 5>$null 6>$null }
+        # -SkipDeprecation: this tool returns CVE rows only, so the NuGet deprecation check
+        # (api.nuget.org) would be traffic with no result. tcpk_audit runs it.
+        $m = if ($incl) { Get-TcpkCveMatches -Path $target -IncludePatched -SkipDeprecation 2>$null 3>$null 4>$null 5>$null 6>$null }
+             else       { Get-TcpkCveMatches -Path $target -SkipDeprecation                 2>$null 3>$null 4>$null 5>$null 6>$null }
         return (@($m) | ConvertTo-Json -Depth 6)
     }
 
@@ -482,7 +484,7 @@ $script:ToolDefs = @(
             method = @{ type = 'string'; description = 'Optional "Namespace.Type::Method". Omit to list sink-bearing methods first.' }
         }; required = @('dll') } },
 
-    [ordered]@{ name = 'tcpk_audit'; description = 'Run the full TCPK audit (static + manifest + OS + creds + network + webview2 + logging + memory + anti-debug + recon + CVE). Writes reports and returns a summary with the outDir. Takes ~1-3 minutes. The CVE step is online by default: it sends public package and CPE identifiers (name + version) to OSV, NVD and CISA KEV; pass offline=true to keep the run on this machine. NOTE: an .msi target is unpacked by RUNNING the installer (msiexec /a), so it additionally requires runInstaller=true.';
+    [ordered]@{ name = 'tcpk_audit'; description = 'Run the full TCPK audit (static + manifest + OS + creds + network + webview2 + logging + memory + anti-debug + recon + CVE). Writes reports and returns a summary with the outDir. Takes ~1-3 minutes. The CVE step is online by default: it sends package and CPE identifiers (name + version) to OSV, NVD and CISA KEV, and NuGet package ids and versions to api.nuget.org for a deprecation check (an id read from a DLL is its assembly name, which can be a name the vendor chose); pass offline=true to keep the run on this machine. NOTE: an .msi target is unpacked by RUNNING the installer (msiexec /a), so it additionally requires runInstaller=true.';
         inputSchema = [ordered]@{ type = 'object'; properties = [ordered]@{
             target = @{ type = 'string'; description = 'MSIX file or install directory' }
             packageName = @{ type = 'string'; description = 'e.g. YourApp -- enables OS/registry/service checks' }
@@ -548,7 +550,8 @@ $script:ToolDefs = @(
 # TCPK has a clean split: everything here is READ-ONLY analysis of files on disk,
 # EXCEPT tcpk_audit (writes report files) and tcpk_generate_poc (gated, writes PoC
 # artifacts). Two tools reach the network: tcpk_cve_match (OSV / NVD / CISA KEV), and
-# tcpk_audit, whose CVE step queries OSV, NVD and CISA KEV unless offline=true.
+# tcpk_audit, whose CVE step queries OSV, NVD, CISA KEV and api.nuget.org (NuGet
+# deprecation) unless offline=true.
 # ---------------------------------------------------------------------------
 $script:ToolWrites      = @('tcpk_audit')
 # tcpk_audit is destructive too, not just a writer: on a .msi target it dispatches to
@@ -558,7 +561,8 @@ $script:ToolWrites      = @('tcpk_audit')
 # for non-destructive tools still shows one for tcpk_audit.
 $script:ToolDestructive = @('tcpk_audit','tcpk_generate_poc')
 # tcpk_audit is open-world by default: its CVE lookup sends package and CPE identifiers to
-# api.osv.dev, services.nvd.nist.gov and cisa.gov unless the caller passes offline=true.
+# api.osv.dev, services.nvd.nist.gov, cisa.gov and api.nuget.org unless the caller passes
+# offline=true.
 $script:ToolNetwork     = @('tcpk_cve_match', 'tcpk_audit')
 foreach ($d in $script:ToolDefs) {
     $n = "$($d.name)"

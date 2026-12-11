@@ -50,9 +50,11 @@ function Invoke-TcpkAudit {
 .PARAMETER Offline
     Skip the online CVE lookup. By default the audit matches the shipped components against
     OSV (package ecosystems), NVD (native libraries and runtimes, by CPE) and the CISA KEV
-    list, sending only public package and CPE identifiers (name + version), never findings,
-    secrets, file contents or the target name. Use -Offline on a host without internet
-    access. TCPK ships no offline CVE data, so an -Offline run performs no CVE matching at
+    list, and checks NuGet packages for an owner deprecation on api.nuget.org, sending only
+    package and CPE identifiers (name + version), never findings, secrets, file contents or
+    the target name. A NuGet id read from a DLL with no manifest is its assembly name, which
+    can be the vendor's own. Use -Offline on a host without internet access. TCPK ships no
+    offline CVE data, so an -Offline run performs no CVE matching and no deprecation check at
     all, and the console, the HTML report and the SBOM say it was skipped because -Offline
     was set.
 
@@ -67,6 +69,12 @@ function Invoke-TcpkAudit {
     Fetch every OSV advisory record again instead of reusing a cached record whose
     'modified' date the live advisory list confirmed. Passed to Get-TcpkCveMatches
     -RefreshCve. No effect with -Offline.
+
+.PARAMETER MaxDeprecationChecks
+    Most NuGet package versions checked for a deprecation on api.nuget.org (default 60).
+    Passed to Get-TcpkCveMatches -MaxDeprecationChecks. The console line 'NuGet deprecation:'
+    and an INFO deps.nuget-deprecation-incomplete finding say how many were not checked;
+    raise this for an app with more NuGet packages. No effect with -Offline.
 
 .EXAMPLE
     Invoke-TcpkAudit -Target 'C:\Path\To\App.msix' -OutDir .\out\App -Acknowledge
@@ -115,6 +123,8 @@ function Invoke-TcpkAudit {
         [switch]$OnlineCve,
         # Re-fetch every OSV advisory record instead of reusing a cached one (Get-TcpkCveMatches).
         [switch]$RefreshCve,
+        # Most NuGet package versions checked for a deprecation on api.nuget.org (Get-TcpkCveMatches).
+        [ValidateRange(0, 100000)][int]$MaxDeprecationChecks = 60,
         # Auto-attach: when -ProcessName is NOT supplied, TCPK tries to find the target's own
         # running process (install-dir exe intersected with the running process list, kept only
         # when the process image is under the target) so the
@@ -1176,7 +1186,7 @@ function Invoke-TcpkAudit {
         $leadCount = 0
         $cveDropped = 0
         try {
-            $cveArgs = @{ Path = $expanded }
+            $cveArgs = @{ Path = $expanded; MaxDeprecationChecks = $MaxDeprecationChecks }
             if ($RefreshCve) { $cveArgs['RefreshCve'] = $true }
             # The bundles carved above hold components the install folder does not show (a
             # single-file app's deps.json and runtime pack, a frozen app's python3NN.dll). Hand
@@ -1323,6 +1333,31 @@ function Invoke-TcpkAudit {
         } catch {
             Write-Warning "Could not read the CVE lookup state: $($_.Exception.Message)"
             Write-Information -MessageData "  Online CVE: $cveCounts (lookup state unknown)" -InformationAction Continue
+        }
+
+        # NuGet deprecation: Get-TcpkCveMatches checked the NuGet packages on api.nuget.org. One
+        # INFO finding per deprecated package version. Not a CVE: no CVE count, CVE state line or
+        # CVE lookup state reads it, and a gap here is not a CVE lookup gap.
+        try {
+            $nugetDep = Get-TcpkNuGetDeprecationResult
+            if ($nugetDep.Ran) {
+                foreach ($nd in @($nugetDep.Deprecated)) {
+                    try { $all.Add((New-TcpkNuGetDeprecationFinding -Entry $nd)) }
+                    catch { Write-TcpkLog -Level WARN -Component 'nuget.deprecation' -Message "dropped $($nd.Id) $($nd.Version): $($_.Exception.Message)" | Out-Null }
+                }
+            }
+            $depLine = Format-TcpkNuGetDeprecationSummary -Result $nugetDep
+            if ($depLine) {
+                Write-Information -MessageData "  $($depLine.Text)" -InformationAction Continue
+                Write-TcpkLog -Level $depLine.Level -Component 'nuget.deprecation' -Message $depLine.Text | Out-Null
+            }
+            # Packages the check did not reach (no answer, cap, time limit, error): one INFO
+            # finding, so the reports do not read as 'no deprecated package' for them.
+            $depGap = New-TcpkNuGetDeprecationGapFinding -Result $nugetDep
+            if ($null -ne $depGap) { $all.Add($depGap) }
+        } catch {
+            Write-Warning "Could not report the NuGet deprecation check: $($_.Exception.Message)"
+            Write-TcpkLog -Level WARN -Component 'nuget.deprecation' -Message "not reported: $($_.Exception.Message)" | Out-Null
         }
 
         # Test-TcpkScanCoverage ran before this step, so a CVE gap registered here (OSV batch,

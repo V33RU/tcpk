@@ -1,0 +1,1104 @@
+#requires -Version 5.1
+# Pester 5: NuGet deprecation check (_NuGetDeprecation.ps1), its run inside Get-TcpkCveMatches
+# and its INFO findings in Invoke-TcpkAudit.
+#   version normalization, gzip bodies, the four live records below, 404, connection failure,
+#   the cap and its order, refused catalog URLs and ids, hostile registry text, the catalog
+#   cache, leads for a DLL queried under several ids, CVE output unchanged, the audit finding
+#   and its verify hint, and the gap finding for packages the check did not reach.
+#
+# Offline. Invoke-TcpkNuGetJson is mocked by a fake that serves trimmed copies of what
+# api.nuget.org returned on 2026-12-11 (registration leaf, then the catalog leaf it names):
+#   microsoft.identitymodel.jsonwebtokens 7.1.2  deprecated: reasons Legacy, message
+#                                                'Move to latest https://aka.ms/IdentityModel/LTS'
+#   sqlitepclraw.lib.e_sqlite3 2.1.10            deprecated: reasons Legacy, alternative
+#                                                SourceGear.sqlite3 range '*', message
+#   sqlitepclraw.lib.e_sqlite3 2.1.11            deprecated: reasons CriticalBugs only
+#   newtonsoft.json 13.0.3                       not deprecated
+# The URLs are the live ones. Every other record is marked synthetic where it is defined. Each
+# test gets its own work root (Set-TcpkWorkRoot) under the temp folder, so the catalog cache
+# never lands in the tool folder.
+
+BeforeAll {
+    $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
+    Import-Module $psd1 -Force
+
+    $script:work = Join-Path ([IO.Path]::GetTempPath()) ('tcpk-nugetdep-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $script:work -Force | Out-Null
+    function New-TcpkTestDir([string]$Name) {
+        $d = Join-Path $script:work ($Name + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $d -Force | Out-Null
+        $d
+    }
+    function Set-TcpkTestFile([string]$Dir, [string]$Name, [string]$Text) {
+        [IO.File]::WriteAllText((Join-Path $Dir $Name), $Text, [Text.Encoding]::ASCII)
+    }
+    function ConvertTo-TcpkTestGzip([string]$Text) {
+        $ms = [IO.MemoryStream]::new()
+        $gz = [IO.Compression.GZipStream]::new($ms, [IO.Compression.CompressionMode]::Compress, $true)
+        $b = [Text.Encoding]::UTF8.GetBytes($Text)
+        $gz.Write($b, 0, $b.Length)
+        $gz.Dispose()
+        , $ms.ToArray()
+    }
+
+    # The fake api.nuget.org, defined in module scope so the mocks inside InModuleScope reach it.
+    & (Get-Module TCPK) {
+        $script:TcpkTestRegBase = 'https://api.nuget.org/v3/registration5-gz-semver2/'
+        $script:TcpkTestCatBase = 'https://api.nuget.org/v3/catalog0/data/'
+        function script:Reset-TcpkTestNuGet {
+            $script:TcpkTestNuGet = @{
+                Docs    = @{}       # URL -> JSON text
+                Fail    = @{}       # URL -> exception thrown for it
+                FailAll = $null     # exception thrown for every URL
+                Calls   = New-Object 'System.Collections.Generic.List[string]'
+            }
+        }
+        # A registration leaf and the catalog leaf it names. $Deprecation: hashtable or $null.
+        # Returns the registration leaf URL.
+        function script:Add-TcpkTestNuGetPackage([string]$Id, [string]$Version, [string]$Catalog, $Deprecation) {
+            $leafUrl = "$script:TcpkTestRegBase$($Id.ToLowerInvariant())/$Version.json"
+            $leaf = [ordered]@{ '@id' = $leafUrl; catalogEntry = $Catalog; listed = $true }
+            $script:TcpkTestNuGet.Docs[$leafUrl] = ConvertTo-Json -InputObject $leaf -Compress
+            $cat = [ordered]@{ '@id' = $Catalog; id = $Id; version = $Version }
+            if ($null -ne $Deprecation) { $cat['deprecation'] = $Deprecation }
+            $script:TcpkTestNuGet.Docs[$Catalog] = ConvertTo-Json -InputObject $cat -Compress -Depth 6
+            $leafUrl
+        }
+        # The four live records (trimmed).
+        function script:Add-TcpkTestNuGetLive {
+            $null = Add-TcpkTestNuGetPackage 'Microsoft.IdentityModel.JsonWebTokens' '7.1.2' `
+                "$($script:TcpkTestCatBase)2025.05.09.21.37.26/microsoft.identitymodel.jsonwebtokens.7.1.2.json" `
+                @{ message = 'Move to latest https://aka.ms/IdentityModel/LTS'; reasons = , 'Legacy' }
+            $null = Add-TcpkTestNuGetPackage 'SQLitePCLRaw.lib.e_sqlite3' '2.1.10' `
+                "$($script:TcpkTestCatBase)2026.06.18.13.02.15/sqlitepclraw.lib.e_sqlite3.2.1.10.json" `
+                @{ alternatePackage = @{ id = 'SourceGear.sqlite3'; range = '*' }; message = 'The ID of this package has changed to SourceGear.sqlite3.'; reasons = , 'Legacy' }
+            $null = Add-TcpkTestNuGetPackage 'SQLitePCLRaw.lib.e_sqlite3' '2.1.11' `
+                "$($script:TcpkTestCatBase)2026.07.07.15.56.11/sqlitepclraw.lib.e_sqlite3.2.1.11.json" `
+                @{ reasons = , 'CriticalBugs' }
+            $null = Add-TcpkTestNuGetPackage 'Newtonsoft.Json' '13.0.3' `
+                "$($script:TcpkTestCatBase)2023.03.08.07.46.17/newtonsoft.json.13.0.3.json" $null
+        }
+        function script:Invoke-TcpkTestNuGetFake([string]$Uri) {
+            $script:TcpkTestNuGet.Calls.Add($Uri)
+            if ($null -ne $script:TcpkTestNuGet.FailAll) { throw $script:TcpkTestNuGet.FailAll }
+            if ($script:TcpkTestNuGet.Fail.ContainsKey($Uri)) { throw $script:TcpkTestNuGet.Fail[$Uri] }
+            if ($script:TcpkTestNuGet.Docs.ContainsKey($Uri)) { return ($script:TcpkTestNuGet.Docs[$Uri] | ConvertFrom-Json) }
+            throw "no test document for $Uri"
+        }
+        function script:Get-TcpkTestRegCalls {
+            @($script:TcpkTestNuGet.Calls.ToArray() | Where-Object { $_ -like "$script:TcpkTestRegBase*" })
+        }
+    }
+
+    # Get-TcpkCveMatches on $Dir with OSV answering $Hits ('<name lower>|<version>' -> advisory
+    # ids) and api.nuget.org answered by the fake. $Managed replaces the DLL identity reader.
+    function Invoke-TcpkTestCveDep([string]$Dir, [hashtable]$Hits, [switch]$Skip, [object[]]$Managed) {
+        InModuleScope TCPK -Parameters @{ dir = $Dir; hits = $Hits; skip = [bool]$Skip; managed = $Managed } {
+            param($dir, $hits, $skip, $managed)
+            $script:TcpkTestHits = $hits
+            Mock Get-TcpkOsvMatches {
+                param($Components, $Ecosystem)
+                foreach ($c in $Components) {
+                    $k = "$("$($c.Name)".ToLowerInvariant())|$($c.Version)"
+                    if (-not $script:TcpkTestHits.ContainsKey($k)) { continue }
+                    foreach ($id in $script:TcpkTestHits[$k]) {
+                        [pscustomobject]@{
+                            Cve = $id; CveAlias = ''; Aliases = , $id
+                            Package = $c.Name; ShippedVersion = $c.Version; FixedVersion = '99.0.0'
+                            Status = 'Vulnerable'; Confidence = 'Confirmed (OSV)'; Severity = 'HIGH'
+                            Area = 'Dependency (OSV)'; Cwe = @(); Title = 'synthetic advisory (test)'; Summary = 'synthetic advisory (test)'
+                            Kev = $false; References = , "https://osv.dev/vulnerability/$id"; Exploit = $null
+                            File = $c.File; Source = 'osv.dev'
+                        }
+                    }
+                }
+            }
+            Mock Get-TcpkNvdMatches { @() }
+            Mock Get-TcpkKevSet { , (New-Object 'System.Collections.Generic.HashSet[string]') }
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            if ($null -ne $managed) {
+                $script:TcpkTestManaged = $managed
+                Mock Get-TcpkManagedNugetComponents { $script:TcpkTestManaged }
+            }
+            $a = @{ Path = $dir }
+            if ($skip) { $a['SkipDeprecation'] = $true }
+            $rows = @(Get-TcpkCveMatches @a)
+            @{ Rows = $rows; Dep = Get-TcpkNuGetDeprecationResult; Calls = $script:TcpkTestNuGet.Calls.ToArray() }
+        }
+    }
+
+    # A fresh work root, fake service, host state and result for each test.
+    function Initialize-TcpkTestCase {
+        InModuleScope TCPK -Parameters @{ r = (New-TcpkTestDir 'root') } {
+            param($r)
+            Set-TcpkWorkRoot -Path $r
+            Reset-TcpkTestNuGet
+            Add-TcpkTestNuGetLive
+            Reset-TcpkCveHostState
+            Reset-TcpkNuGetDeprecationResult
+        }
+    }
+
+    # deps.json listing the four live packages' versions (one of each id).
+    $script:deps = '{"runtimeTarget":{"name":".NETCoreApp,Version=v8.0/win-x64"},"libraries":{' +
+        '"App/1.0.0":{"type":"project"},' +
+        '"Microsoft.IdentityModel.JsonWebTokens/7.1.2":{"type":"package"},' +
+        '"SQLitePCLRaw.lib.e_sqlite3/2.1.10":{"type":"package"},' +
+        '"Newtonsoft.Json/13.0.3":{"type":"package"}}}'
+}
+
+AfterAll {
+    InModuleScope TCPK { Set-TcpkWorkRoot -Path ''; Reset-TcpkCveHostState; Reset-TcpkNuGetDeprecationResult }
+    if ($script:work -and (Test-Path -LiteralPath $script:work)) { Remove-Item -LiteralPath $script:work -Recurse -Force }
+}
+
+Describe 'ConvertTo-TcpkNuGetVersion' {
+    BeforeEach { Initialize-TcpkTestCase }
+
+    It '<In> -> <Out>' -ForEach @(
+        @{ In = '7.1.2';           Out = '7.1.2' }
+        @{ In = '13.0.4+abc123';   Out = '13.0.4' }
+        @{ In = '1.0';             Out = '1.0.0' }
+        @{ In = '1';               Out = '1.0.0' }
+        @{ In = '1.2.3.0';         Out = '1.2.3' }
+        @{ In = '1.2.3.4';         Out = '1.2.3.4' }
+        @{ In = '01.002.0003';     Out = '1.2.3' }
+        @{ In = '1.0.0-Beta.1';    Out = '1.0.0-beta.1' }
+        @{ In = '1.2.3.0-RC1+sha'; Out = '1.2.3-rc1' }
+        @{ In = ' 2.1.10 ';        Out = '2.1.10' }
+        @{ In = '';                Out = '' }
+        @{ In = 'abc';             Out = '' }
+        @{ In = 'v1.2.3';          Out = '' }
+        @{ In = '1.2.3.4.5';       Out = '' }
+        @{ In = '1.0.0-';          Out = '' }
+        @{ In = '1.0.0-be ta';     Out = '' }
+        @{ In = '[1.0,2.0)';       Out = '' }
+        @{ In = '99999999999.0.0'; Out = '' }
+    ) {
+        InModuleScope TCPK -Parameters @{ v = $In } { param($v) ConvertTo-TcpkNuGetVersion -Version $v } | Should -BeExactly $Out
+    }
+}
+
+Describe 'response bodies (ConvertFrom-TcpkNuGetBody, Invoke-TcpkNuGetJson)' {
+    BeforeEach { Initialize-TcpkTestCase }
+
+    It 'unpacks real gzip bytes and parses the JSON' {
+        $gz = ConvertTo-TcpkTestGzip '{"catalogEntry":"https://api.nuget.org/v3/catalog0/data/x/y.json","listed":true}'
+        $gz[0] | Should -Be 0x1F
+        $gz[1] | Should -Be 0x8B
+        $o = InModuleScope TCPK -Parameters @{ b = $gz } { param($b) ConvertFrom-TcpkNuGetBody -Bytes $b }
+        $o.catalogEntry | Should -Be 'https://api.nuget.org/v3/catalog0/data/x/y.json'
+        $o.listed | Should -BeTrue
+    }
+    It 'reads a plain body, with or without a BOM' {
+        $plain = [Text.Encoding]::UTF8.GetBytes('{"id":"A"}')
+        $bom = [byte[]](@(0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes('{"id":"B"}'))
+        $r = InModuleScope TCPK -Parameters @{ p = $plain; b = $bom } {
+            param($p, $b)
+            @((ConvertFrom-TcpkNuGetBody -Bytes $p).id, (ConvertFrom-TcpkNuGetBody -Bytes $b).id)
+        }
+        $r | Should -Be @('A', 'B')
+    }
+    It 'throws on an empty body, a body that is not a JSON object, and a body over the cap' {
+        $gzBig = ConvertTo-TcpkTestGzip ('{"m":"' + ('A' * 5000) + '"}')
+        $r = InModuleScope TCPK -Parameters @{ big = $gzBig } {
+            param($big)
+            $out = @{}
+            foreach ($case in @(@{ N = 'empty'; B = [byte[]]@() }, @{ N = 'html'; B = [Text.Encoding]::UTF8.GetBytes('<html>captive</html>') },
+                                @{ N = 'number'; B = [Text.Encoding]::UTF8.GetBytes('42') })) {
+                try { $null = ConvertFrom-TcpkNuGetBody -Bytes $case.B; $out[$case.N] = 'no error' } catch { $out[$case.N] = 'threw' }
+            }
+            $keep = $script:TcpkNuGetBodyMax
+            $script:TcpkNuGetBodyMax = 1000
+            try { $null = ConvertFrom-TcpkNuGetBody -Bytes $big; $out['cap'] = 'no error' } catch { $out['cap'] = "$($_.Exception.Message)" }
+            finally { $script:TcpkNuGetBodyMax = $keep }
+            $out
+        }
+        $r['empty'] | Should -Be 'threw'
+        $r['html'] | Should -Be 'threw'
+        $r['number'] | Should -Be 'threw'
+        $r['cap'] | Should -Match 'more than 1000 bytes'
+    }
+    It 'Invoke-TcpkNuGetJson asks without following redirects and reads RawContentStream (gzip or not)' {
+        $gz = ConvertTo-TcpkTestGzip '{"catalogEntry":"https://api.nuget.org/v3/catalog0/data/a/b.json"}'
+        $r = InModuleScope TCPK -Parameters @{ gz = $gz } {
+            param($gz)
+            $script:TcpkTestBody = $gz
+            $script:TcpkTestIwr = $null
+            Mock Invoke-WebRequest {
+                # Unset on 5.1, where the parameter does not exist.
+                $op = 0
+                if ($null -ne (Get-Variable -Name 'OperationTimeoutSeconds' -ValueOnly -ErrorAction SilentlyContinue)) { $op = $OperationTimeoutSeconds }
+                $script:TcpkTestIwr = @{ Max = $MaximumRedirection; Basic = [bool]$UseBasicParsing; Uri = "$Uri"; Timeout = $TimeoutSec; Op = $op }
+                [pscustomobject]@{ StatusCode = 200; RawContentStream = [IO.MemoryStream]::new($script:TcpkTestBody) }
+            }
+            $o = Invoke-TcpkNuGetJson -Uri 'https://api.nuget.org/v3/registration5-gz-semver2/a/1.0.0.json'
+            $hasOp = (Get-Command -Name 'Invoke-WebRequest' -CommandType Cmdlet).Parameters.ContainsKey('OperationTimeoutSeconds')
+            [pscustomobject]@{ Entry = $o.catalogEntry; Call = $script:TcpkTestIwr; HasOp = $hasOp }
+        }
+        $r.Entry | Should -Be 'https://api.nuget.org/v3/catalog0/data/a/b.json'
+        $r.Call.Max | Should -Be 0
+        $r.Call.Basic | Should -BeTrue
+        $r.Call.Timeout | Should -Be 8
+        # pwsh 7.4+: a body that stalls after the headers is bounded too. 5.1 has no such parameter.
+        if ($r.HasOp) { $r.Call.Op | Should -Be 8 } else { $r.Call.Op | Should -Be 0 }
+    }
+    It 'Invoke-TcpkNuGetJson throws on an answer that is not HTTP 200' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 302; RawContentStream = [IO.MemoryStream]::new([byte[]]@()) } }
+            try { $null = Invoke-TcpkNuGetJson -Uri 'https://api.nuget.org/v3/registration5-gz-semver2/a/1.0.0.json'; 'no error' } catch { "$($_.Exception.Message)" }
+        }
+        $r | Should -Match 'HTTP 302 instead of 200'
+    }
+    It 'adds TLS 1.2 to the allowed protocols without removing any, and leaves SystemDefault alone' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 200; RawContentStream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('{"a":1}')) } }
+            $keep = [Net.ServicePointManager]::SecurityProtocol
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls11
+                $null = Invoke-TcpkNuGetJson -Uri 'https://api.nuget.org/v3/registration5-gz-semver2/a/1.0.0.json'
+                $or = [int][Net.ServicePointManager]::SecurityProtocol
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]0
+                $null = Invoke-TcpkNuGetJson -Uri 'https://api.nuget.org/v3/registration5-gz-semver2/a/1.0.0.json'
+                $sys = [int][Net.ServicePointManager]::SecurityProtocol
+            } finally { [Net.ServicePointManager]::SecurityProtocol = $keep }
+            @{ Or = $or; Sys = $sys }
+        }
+        $r.Or | Should -Be ([int][Net.SecurityProtocolType]::Tls11 -bor [int][Net.SecurityProtocolType]::Tls12)
+        $r.Sys | Should -Be 0
+    }
+}
+
+Describe 'one package version (Get-TcpkNuGetDeprecation)' {
+    BeforeEach { Initialize-TcpkTestCase }
+
+    It 'Microsoft.IdentityModel.JsonWebTokens 7.1.2 is deprecated as Legacy with its message' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            Get-TcpkNuGetDeprecation -Id 'Microsoft.IdentityModel.JsonWebTokens' -Version '7.1.2'
+        }
+        $r.State | Should -Be 'deprecated'
+        @($r.Reasons) | Should -Be @('Legacy')
+        $r.Message | Should -Be 'Move to latest https://aka.ms/IdentityModel/LTS'
+        $r.AlternateId | Should -Be ''
+        $r.Version | Should -Be '7.1.2'
+    }
+    It 'SQLitePCLRaw.lib.e_sqlite3 2.1.10 names SourceGear.sqlite3 for any version' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            Get-TcpkNuGetDeprecation -Id 'SQLitePCLRaw.lib.e_sqlite3' -Version '2.1.10'
+        }
+        $r.State | Should -Be 'deprecated'
+        @($r.Reasons) | Should -Be @('Legacy')
+        $r.AlternateId | Should -Be 'SourceGear.sqlite3'
+        $r.AlternateRange | Should -Be '*'
+        $r.Message | Should -Be 'The ID of this package has changed to SourceGear.sqlite3.'
+    }
+    It 'SQLitePCLRaw.lib.e_sqlite3 2.1.11 is deprecated for CriticalBugs, with no message or alternative' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            Get-TcpkNuGetDeprecation -Id 'SQLitePCLRaw.lib.e_sqlite3' -Version '2.1.11'
+        }
+        $r.State | Should -Be 'deprecated'
+        @($r.Reasons) | Should -Be @('CriticalBugs')
+        $r.Message | Should -Be ''
+        $r.AlternateId | Should -Be ''
+    }
+    It 'Newtonsoft.Json 13.0.3 is ok, and a 4-part version with a 0 is looked up normalized' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $a = Get-TcpkNuGetDeprecation -Id 'Newtonsoft.Json' -Version '13.0.3'
+            $b = Get-TcpkNuGetDeprecation -Id 'Newtonsoft.Json' -Version '13.0.3.0'
+            @{ A = $a; B = $b; Calls = Get-TcpkTestRegCalls }
+        }
+        $r.A.State | Should -Be 'ok'
+        $r.B.State | Should -Be 'ok'
+        $r.Calls | Should -Be @('https://api.nuget.org/v3/registration5-gz-semver2/newtonsoft.json/13.0.3.json',
+                                'https://api.nuget.org/v3/registration5-gz-semver2/newtonsoft.json/13.0.3.json')
+    }
+    It 'HTTP 404 is not-found, and counts as an answer from the host' -Skip:($PSVersionTable.PSEdition -ne 'Core') {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $u = 'https://api.nuget.org/v3/registration5-gz-semver2/newtonsoft.json/99.0.0.json'
+            $script:TcpkTestNuGet.Fail[$u] = [Microsoft.PowerShell.Commands.HttpResponseException]::new(
+                'Response status code does not indicate success: 404 (Not Found). (test)',
+                [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::NotFound))
+            $x = Get-TcpkNuGetDeprecation -Id 'Newtonsoft.Json' -Version '99.0.0'
+            @{ R = $x; Down = (Get-TcpkCveHostDown -Name 'nuget'); Answered = $script:TcpkCveHostAnswered.ContainsKey('nuget') }
+        }
+        $r.R.State | Should -Be 'not-found'
+        $r.R.Error | Should -Be ''
+        $r.Down | Should -Be ''
+        $r.Answered | Should -BeTrue
+    }
+    It 'refuses a catalogEntry that is not an api.nuget.org catalog URL: <Url>' -ForEach @(
+        @{ Url = 'https://evil.example/v3/catalog0/data/x.json' }
+        @{ Url = 'http://api.nuget.org/v3/catalog0/data/x.json' }
+        @{ Url = 'https://api.nuget.org.evil.example/v3/catalog0/data/x.json' }
+        @{ Url = 'https://api.nuget.org/v3/catalog0/../registration5-gz-semver2/x.json' }
+        @{ Url = 'https://api.nuget.org:8443/v3/catalog0/data/x.json' }
+        @{ Url = 'https://user@api.nuget.org/v3/catalog0/data/x.json' }
+        @{ Url = 'https://api.nuget.org/v3/catalog0/data/x.json?u=https://evil.example' }
+        @{ Url = 'https://api.nuget.org/v3/catalog0/data/%2e%2e/x.json' }
+        @{ Url = 'https://api.nuget.org/v3/flatcontainer/x.json' }
+        @{ Url = '' }
+    ) {
+        $r = InModuleScope TCPK -Parameters @{ u = $Url } {
+            param($u)
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            # Synthetic registration leaf naming $u.
+            $leaf = 'https://api.nuget.org/v3/registration5-gz-semver2/demo.pkg/1.0.0.json'
+            $script:TcpkTestNuGet.Docs[$leaf] = ConvertTo-Json -InputObject ([ordered]@{ catalogEntry = $u }) -Compress
+            $x = Get-TcpkNuGetDeprecation -Id 'Demo.Pkg' -Version '1.0.0'
+            @{ R = $x; Calls = $script:TcpkTestNuGet.Calls.ToArray(); Test = (Test-TcpkNuGetCatalogUrl -Url $u) }
+        }
+        $r.Test | Should -BeFalse
+        $r.R.State | Should -Be 'failed'
+        $r.R.Error | Should -Match 'not an api\.nuget\.org catalog URL'
+        $r.Calls | Should -Be @('https://api.nuget.org/v3/registration5-gz-semver2/demo.pkg/1.0.0.json')
+    }
+    It 'refuses an id or a version it cannot put in a URL, without a request: <Id> <Version>' -ForEach @(
+        @{ Id = '../registration5-gz-semver2/x'; Version = '1.0.0' }
+        @{ Id = 'Newtonsoft.Json/../x';          Version = '1.0.0' }
+        @{ Id = "Newtonsoft.Json`n";             Version = '13.0.3' }
+        @{ Id = 'Newtonsoft Json';               Version = '13.0.3' }
+        @{ Id = '.hidden';                        Version = '1.0.0' }
+        @{ Id = ('a' * 129);                      Version = '1.0.0' }
+        @{ Id = 'Newtonsoft.Json';               Version = '13.0.3/../../x' }
+        @{ Id = 'Newtonsoft.Json';               Version = '$(Version)' }
+    ) {
+        $r = InModuleScope TCPK -Parameters @{ i = $Id; v = $Version } {
+            param($i, $v)
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $x = Get-TcpkNuGetDeprecation -Id $i -Version $v
+            @{ R = $x; Calls = $script:TcpkTestNuGet.Calls.Count }
+        }
+        $r.R.State | Should -Be 'failed'
+        $r.R.Error | Should -Match 'not looked up'
+        $r.Calls | Should -Be 0
+    }
+    It 'cleans hostile registry text: control and bidi characters, a 10 KB message, too many reasons, a bad alternate id' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            # Synthetic record.
+            $msg = "line one`r`nline two`t" + [char]0x1B + '[31m' + [char]0x202E + 'txt.exe' + [char]0 + ('A' * 10240)
+            $reasons = 'Legacy', ("Crit`nicalBugs" + [char]0x200B), ('R' * 100), 'Other', 'Four', 'Five', 'Six', 'Seven'
+            $dep = @{ message = $msg; reasons = $reasons; alternatePackage = @{ id = "evil id`r`nInjected"; range = '*' } }
+            $null = Add-TcpkTestNuGetPackage 'Demo.Hostile' '1.0.0' 'https://api.nuget.org/v3/catalog0/data/2026.12.11.00.00.00/demo.hostile.1.0.0.json' $dep
+            Get-TcpkNuGetDeprecation -Id 'Demo.Hostile' -Version '1.0.0'
+        }
+        $r.State | Should -Be 'deprecated'
+        $r.Message.Length | Should -BeLessOrEqual 300
+        $r.Message | Should -Match '\.\.\.$'
+        $r.Message | Should -Not -Match '[\p{Cc}\p{Cf}]'
+        $r.Message | Should -Match '^line one line two \[31m txt\.exe AAAA'
+        @($r.Reasons).Count | Should -Be 5
+        @($r.Reasons | Where-Object { $_.Length -gt 40 -or $_ -match '[\p{Cc}\p{Cf}]' }).Count | Should -Be 0
+        @($r.Reasons)[0] | Should -Be 'Legacy'
+        @($r.Reasons)[1] | Should -Be 'Crit icalBugs'
+        $r.AlternateId | Should -Be ''
+        $r.AlternateRange | Should -Be ''
+    }
+    It 'refuses a catalog entry that is about another package' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            # Synthetic: the registration leaf of Demo.Pkg names the catalog leaf of Newtonsoft.Json 13.0.3.
+            $leaf = 'https://api.nuget.org/v3/registration5-gz-semver2/demo.pkg/1.0.0.json'
+            $script:TcpkTestNuGet.Docs[$leaf] = ConvertTo-Json -InputObject ([ordered]@{ catalogEntry = 'https://api.nuget.org/v3/catalog0/data/2023.03.08.07.46.17/newtonsoft.json.13.0.3.json' }) -Compress
+            Get-TcpkNuGetDeprecation -Id 'Demo.Pkg' -Version '1.0.0'
+        }
+        $r.State | Should -Be 'failed'
+        $r.Error | Should -Match 'catalog entry is for Newtonsoft\.Json 13\.0\.3'
+    }
+}
+
+Describe 'the run over all packages (Invoke-TcpkNuGetDeprecationCheck)' {
+    BeforeEach { Initialize-TcpkTestCase }
+
+    It 'a connection failure marks the host down and the later packages are not requested' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $script:TcpkTestNuGet.FailAll = New-Object System.Net.WebException('The remote name could not be resolved (test)', [System.Net.WebExceptionStatus]::NameResolutionFailure)
+            $comps = @(
+                @{ Name = 'Microsoft.IdentityModel.JsonWebTokens'; Version = '7.1.2'; File = 'App.deps.json' }
+                @{ Name = 'Newtonsoft.Json'; Version = '13.0.3'; File = 'App.deps.json' }
+                @{ Name = 'SQLitePCLRaw.lib.e_sqlite3'; Version = '2.1.10'; File = 'App.deps.json' }
+            )
+            Invoke-TcpkNuGetDeprecationCheck -Components $comps -WarningAction SilentlyContinue
+            @{ Res = Get-TcpkNuGetDeprecationResult; Calls = $script:TcpkTestNuGet.Calls.Count; Down = (Get-TcpkCveHostDown -Name 'nuget')
+               Line = Format-TcpkNuGetDeprecationSummary -Result (Get-TcpkNuGetDeprecationResult) }
+        }
+        $r.Calls | Should -Be 1
+        $r.Down | Should -Match 'could not be resolved'
+        $r.Res.Ran | Should -BeTrue
+        $r.Res.Candidates | Should -Be 3
+        $r.Res.Checked | Should -Be 1
+        $r.Res.Failed | Should -Be 3
+        $r.Res.Capped | Should -Be 0
+        @($r.Res.Deprecated).Count | Should -Be 0
+        $r.Res.Reason | Should -Match '^api\.nuget\.org unreachable \(.*could not be resolved'
+        $r.Line.Level | Should -Be 'WARN'
+        $r.Line.Text | Should -Match '^NuGet deprecation: checked 1 of 3 package\(s\): 0 deprecated, 0 not on nuget\.org, 3 not answered \(api\.nuget\.org unreachable'
+    }
+    It 'stops at the cap, checking -First, then manifests, then DLLs, each by id' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            # Synthetic, not deprecated.
+            foreach ($p in 'Alpha.Dll', 'Beta.Manifest', 'Gamma.First', 'Delta.Manifest', 'Epsilon.Dll') {
+                $null = Add-TcpkTestNuGetPackage $p '1.0.0' "https://api.nuget.org/v3/catalog0/data/2026.12.11.00.00.00/$($p.ToLowerInvariant()).1.0.0.json" $null
+            }
+            $comps = @(
+                @{ Name = 'Alpha.Dll';      Version = '1.0.0'; File = 'Alpha.Dll.dll' }
+                @{ Name = 'Epsilon.Dll';    Version = '1.0.0'; File = 'Epsilon.Dll.dll [single-file bundle of App.exe]' }
+                @{ Name = 'Delta.Manifest'; Version = '1.0.0'; File = 'App.deps.json' }
+                @{ Name = 'Gamma.First';    Version = '1.0.0'; File = 'Gamma.First.dll' }
+                @{ Name = 'Beta.Manifest';  Version = '1.0.0'; File = 'packages.config' }
+            )
+            Invoke-TcpkNuGetDeprecationCheck -Components $comps -First @('gamma.first|1.0.0') -MaxChecks 3
+            @{ Res = Get-TcpkNuGetDeprecationResult; Calls = Get-TcpkTestRegCalls
+               Line = Format-TcpkNuGetDeprecationSummary -Result (Get-TcpkNuGetDeprecationResult) }
+        }
+        $r.Calls | Should -Be @(
+            'https://api.nuget.org/v3/registration5-gz-semver2/gamma.first/1.0.0.json'
+            'https://api.nuget.org/v3/registration5-gz-semver2/beta.manifest/1.0.0.json'
+            'https://api.nuget.org/v3/registration5-gz-semver2/delta.manifest/1.0.0.json')
+        $r.Res.Candidates | Should -Be 5
+        $r.Res.Checked | Should -Be 3
+        $r.Res.Capped | Should -Be 2
+        $r.Res.Failed | Should -Be 0
+        $r.Res.MaxChecks | Should -Be 3
+        $r.Line.Level | Should -Be 'WARN'
+        $r.Line.Text | Should -Be 'NuGet deprecation: checked 3 of 5 package(s): 0 deprecated, 0 not on nuget.org, 0 not answered, 2 not checked (cap 3)'
+    }
+    It 'dedupes on id and normalized version, prefers the manifest File, and skips what it cannot send' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $comps = @(
+                @{ Name = 'Microsoft.IdentityModel.JsonWebTokens'; Version = '7.1.2.0'; File = 'Microsoft.IdentityModel.JsonWebTokens.dll' }
+                @{ Name = 'microsoft.identitymodel.jsonwebtokens'; Version = '7.1.2'; File = 'App.deps.json' }
+                @{ Name = 'Bad Id'; Version = '1.0.0'; File = 'App.deps.json' }
+                @{ Name = 'Some.Pkg'; Version = '[1.0,2.0)'; File = 'App.csproj' }
+            )
+            Invoke-TcpkNuGetDeprecationCheck -Components $comps
+            @{ Res = Get-TcpkNuGetDeprecationResult; Calls = Get-TcpkTestRegCalls
+               Line = Format-TcpkNuGetDeprecationSummary -Result (Get-TcpkNuGetDeprecationResult) }
+        }
+        $r.Calls.Count | Should -Be 1
+        $r.Res.Candidates | Should -Be 1
+        $r.Res.Unusable | Should -Be 2
+        @($r.Res.Deprecated).Count | Should -Be 1
+        $d = @($r.Res.Deprecated)[0]
+        $d.Version | Should -Be '7.1.2'
+        $d.File | Should -Be 'App.deps.json'
+        $d.Inferred | Should -BeFalse
+        $r.Line.Level | Should -Be 'INFO'
+        $r.Line.Text | Should -Be 'NuGet deprecation: checked 1 of 1 package(s): 1 deprecated, 0 not on nuget.org, 0 not answered, 0 not checked (cap 60), 2 skipped (no NuGet id or version to send)'
+    }
+    It 'a cached catalog entry skips the catalog fetch, never the registration fetch' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $comps = @(@{ Name = 'Microsoft.IdentityModel.JsonWebTokens'; Version = '7.1.2'; File = 'App.deps.json' })
+            Invoke-TcpkNuGetDeprecationCheck -Components $comps
+            $first = $script:TcpkTestNuGet.Calls.ToArray()
+            $script:TcpkTestNuGet.Calls.Clear()
+            Invoke-TcpkNuGetDeprecationCheck -Components $comps
+            $second = $script:TcpkTestNuGet.Calls.ToArray()
+            $path = Join-Path (Get-TcpkWorkDir -Kind 'vulndb') 'nuget-catalog-cache.json'
+            @{ First = $first; Second = $second; Res = Get-TcpkNuGetDeprecationResult; Path = $path
+               Under = $path.StartsWith((Get-TcpkWorkDir -Kind 'vulndb'), [StringComparison]::Ordinal)
+               Cache = ([IO.File]::ReadAllText($path) | ConvertFrom-Json) }
+        }
+        $cat = 'https://api.nuget.org/v3/catalog0/data/2025.05.09.21.37.26/microsoft.identitymodel.jsonwebtokens.7.1.2.json'
+        $r.First | Should -Be @('https://api.nuget.org/v3/registration5-gz-semver2/microsoft.identitymodel.jsonwebtokens/7.1.2.json', $cat)
+        $r.Second | Should -Be @('https://api.nuget.org/v3/registration5-gz-semver2/microsoft.identitymodel.jsonwebtokens/7.1.2.json')
+        @($r.Res.Deprecated).Count | Should -Be 1
+        @(@($r.Res.Deprecated)[0].Reasons) | Should -Be @('Legacy')
+        @($r.Res.Deprecated)[0].Message | Should -Be 'Move to latest https://aka.ms/IdentityModel/LTS'
+        $r.Under | Should -BeTrue
+        $r.Cache.schema | Should -Be 2
+        $r.Cache.entries.$cat.deprecated | Should -BeTrue
+        $r.Cache.entries.$cat.id | Should -Be 'Microsoft.IdentityModel.JsonWebTokens'
+        $r.Cache.entries.$cat.version | Should -Be '7.1.2'
+        @($r.Cache.entries.$cat.reasons) | Should -Be @('Legacy')
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $r.Path) -Filter '*.tmp' -Force).Count | Should -Be 0
+    }
+    It 'a corrupt cache file gives one warning, a fresh lookup and a rebuilt file' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $path = Join-Path (Get-TcpkWorkDir -Kind 'vulndb') 'nuget-catalog-cache.json'
+            [IO.File]::WriteAllText($path, '{"schema":1,"entries":{ not json')
+            $comps = @(@{ Name = 'SQLitePCLRaw.lib.e_sqlite3'; Version = '2.1.11'; File = 'App.deps.json' })
+            $w = @(Invoke-TcpkNuGetDeprecationCheck -Components $comps 3>&1)
+            @{ Warn = @($w | ForEach-Object { "$_" }); Calls = $script:TcpkTestNuGet.Calls.ToArray(); Res = Get-TcpkNuGetDeprecationResult
+               Cache = ([IO.File]::ReadAllText($path) | ConvertFrom-Json) }
+        }
+        $r.Warn.Count | Should -Be 1
+        $r.Warn[0] | Should -Match 'could not be read .*ignored and rebuilt'
+        $r.Calls | Should -Contain 'https://api.nuget.org/v3/catalog0/data/2026.07.07.15.56.11/sqlitepclraw.lib.e_sqlite3.2.1.11.json'
+        @(@($r.Res.Deprecated)[0].Reasons) | Should -Be @('CriticalBugs')
+        $r.Cache.entries.'https://api.nuget.org/v3/catalog0/data/2026.07.07.15.56.11/sqlitepclraw.lib.e_sqlite3.2.1.11.json'.deprecated | Should -BeTrue
+    }
+    It 'a cache entry under a URL that is not a catalog URL is not used' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $path = Join-Path (Get-TcpkWorkDir -Kind 'vulndb') 'nuget-catalog-cache.json'
+            $c = Read-TcpkNuGetCatalogCache
+            $c.Entries['https://evil.example/x.json'] = Get-TcpkNuGetCleanEntry -Deprecated $true -Reasons 'Legacy' -PackageId 'Demo.Pkg' -PackageVersion '1.0.0'
+            $c.Dirty = $true
+            Save-TcpkNuGetCatalogCache -Cache $c
+            (Read-TcpkNuGetCatalogCache).Entries.Count
+        }
+        $r | Should -Be 0
+    }
+    It 'keeps at most the cap of cache entries, the most recently used' {
+        $r = InModuleScope TCPK {
+            $keep = $script:TcpkNuGetCacheMax
+            $script:TcpkNuGetCacheMax = 2
+            try {
+                $c = Read-TcpkNuGetCatalogCache
+                $now = [DateTimeOffset]::UtcNow
+                foreach ($i in 1..4) {
+                    $e = Get-TcpkNuGetCleanEntry -Deprecated $false -PackageId "Demo.$i" -PackageVersion '1.0.0'
+                    $e['usedUtc'] = $now.AddDays(-$i)
+                    $c.Entries["https://api.nuget.org/v3/catalog0/data/2026.12.11.00.00.00/demo.$i.1.0.0.json"] = $e
+                }
+                $c.Dirty = $true
+                Save-TcpkNuGetCatalogCache -Cache $c
+                @((Read-TcpkNuGetCatalogCache).Entries.Keys | Sort-Object)
+            } finally { $script:TcpkNuGetCacheMax = $keep }
+        }
+        $r | Should -Be @('https://api.nuget.org/v3/catalog0/data/2026.12.11.00.00.00/demo.1.1.0.0.json',
+                          'https://api.nuget.org/v3/catalog0/data/2026.12.11.00.00.00/demo.2.1.0.0.json')
+    }
+}
+
+Describe 'time limits, catalog timeouts, order and cache identity' {
+    BeforeEach { Initialize-TcpkTestCase }
+
+    It 'catalog timeouts are counted apart from registration answers and stop catalog requests after the limit' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            # Synthetic packages. Their registration leaves answer; every catalog leaf times out
+            # with the exception shape pwsh 7 gives for -TimeoutSec.
+            $comps = foreach ($i in 1..5) {
+                $cat = "https://api.nuget.org/v3/catalog0/data/2026.12.11.00.00.00/demo.slow$i.1.0.0.json"
+                $null = Add-TcpkTestNuGetPackage "Demo.Slow$i" '1.0.0' $cat $null
+                $script:TcpkTestNuGet.Fail[$cat] = [System.Threading.Tasks.TaskCanceledException]::new(
+                    'The request was canceled due to the configured HttpClient.Timeout of 8 seconds elapsing. (test)',
+                    [TimeoutException]::new('The operation was canceled. (test)'))
+                @{ Name = "Demo.Slow$i"; Version = '1.0.0'; File = 'App.deps.json' }
+            }
+            Invoke-TcpkNuGetDeprecationCheck -Components $comps
+            $calls = $script:TcpkTestNuGet.Calls.ToArray()
+            @{ Res = Get-TcpkNuGetDeprecationResult; Reg = @(Get-TcpkTestRegCalls)
+               Cat = @($calls | Where-Object { $_ -like '*/catalog0/*' })
+               Down = (Get-TcpkCveHostDown -Name 'nuget'); CatDown = (Get-TcpkCveHostDown -Name 'nugetcat') }
+        }
+        $r.Reg.Count | Should -Be 5
+        # TcpkCveHostTimeoutLimit (3) catalog timeouts, then no more catalog requests.
+        $r.Cat.Count | Should -Be 3
+        $r.Down | Should -Be ''
+        $r.CatDown | Should -Match '3 requests in a row timed out'
+        $r.Res.Checked | Should -Be 5
+        $r.Res.Failed | Should -Be 5
+        $r.Res.Reason | Should -Be 'catalog entry: api.nuget.org request timed out'
+    }
+    It 'stops at the time limit, counts the rest as TimeLimited and gives no request more than the time left' {
+        $before = InModuleScope TCPK { [int](Get-TcpkScanStats).BudgetStoppedCount }
+        $r = InModuleScope TCPK {
+            $script:TcpkTestTo = New-Object 'System.Collections.Generic.List[int]'
+            Mock Invoke-TcpkNuGetJson { $script:TcpkTestTo.Add($TimeoutSec); Start-Sleep -Milliseconds 1100; Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $comps = @(
+                @{ Name = 'Microsoft.IdentityModel.JsonWebTokens'; Version = '7.1.2'; File = 'App.deps.json' }
+                @{ Name = 'Newtonsoft.Json'; Version = '13.0.3'; File = 'App.deps.json' }
+                @{ Name = 'SQLitePCLRaw.lib.e_sqlite3'; Version = '2.1.10'; File = 'App.deps.json' }
+            )
+            Invoke-TcpkNuGetDeprecationCheck -Components $comps -TimeBudgetSec 1
+            @{ Res = Get-TcpkNuGetDeprecationResult; To = $script:TcpkTestTo.ToArray(); Reg = @(Get-TcpkTestRegCalls)
+               Line = Format-TcpkNuGetDeprecationSummary -Result (Get-TcpkNuGetDeprecationResult)
+               Stops = [int](Get-TcpkScanStats).BudgetStoppedCount }
+        }
+        $r.Reg | Should -Be @('https://api.nuget.org/v3/registration5-gz-semver2/microsoft.identitymodel.jsonwebtokens/7.1.2.json')
+        $r.To | Should -Be @(1, 1)
+        $r.Res.Checked | Should -Be 1
+        $r.Res.TimeLimited | Should -Be 2
+        $r.Res.TimeBudgetSec | Should -Be 1
+        @($r.Res.Deprecated).Count | Should -Be 1
+        $r.Line.Level | Should -Be 'WARN'
+        $r.Line.Text | Should -Be 'NuGet deprecation: checked 1 of 3 package(s): 1 deprecated, 0 not on nuget.org, 0 not answered, 0 not checked (cap 60), 2 not checked (time limit 1 s)'
+        # Reported by the audit's gap finding (deps.nuget-deprecation-incomplete), not by the
+        # scan coverage counters, which the audit reads before the CVE step.
+        $r.Stops | Should -Be $before
+    }
+    It 'the default time limit is 2 s per allowed lookup, at least 120 s' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $c = @(@{ Name = 'Newtonsoft.Json'; Version = '13.0.3'; File = 'App.deps.json' })
+            Invoke-TcpkNuGetDeprecationCheck -Components $c
+            $a = (Get-TcpkNuGetDeprecationResult).TimeBudgetSec
+            Invoke-TcpkNuGetDeprecationCheck -Components $c -MaxChecks 200
+            @($a, (Get-TcpkNuGetDeprecationResult).TimeBudgetSec)
+        }
+        $r | Should -Be @(120, 400)
+    }
+    It 'checks release versions before prerelease ones within a tier' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            # Synthetic, not deprecated.
+            $null = Add-TcpkTestNuGetPackage 'Aaa.Pre' '1.0.0-beta' 'https://api.nuget.org/v3/catalog0/data/2026.12.11.00.00.00/aaa.pre.1.0.0-beta.json' $null
+            $null = Add-TcpkTestNuGetPackage 'Zzz.Rel' '1.0.0' 'https://api.nuget.org/v3/catalog0/data/2026.12.11.00.00.00/zzz.rel.1.0.0.json' $null
+            $comps = @(@{ Name = 'Aaa.Pre'; Version = '1.0.0-beta'; File = 'App.deps.json' }, @{ Name = 'Zzz.Rel'; Version = '1.0.0'; File = 'App.deps.json' })
+            Invoke-TcpkNuGetDeprecationCheck -Components $comps -MaxChecks 1
+            @{ Reg = @(Get-TcpkTestRegCalls); Res = Get-TcpkNuGetDeprecationResult }
+        }
+        $r.Reg | Should -Be @('https://api.nuget.org/v3/registration5-gz-semver2/zzz.rel/1.0.0.json')
+        $r.Res.Capped | Should -Be 1
+    }
+    It 'a package version that only a DLL names is a lead with the default reason, and the Fix says so' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            Invoke-TcpkNuGetDeprecationCheck -Components @(@{ Name = 'SQLitePCLRaw.lib.e_sqlite3'; Version = '2.1.11'; File = 'SQLitePCLRaw.lib.e_sqlite3.dll' })
+            $d = @((Get-TcpkNuGetDeprecationResult).Deprecated)[0]
+            @{ D = $d; F = New-TcpkNuGetDeprecationFinding -Entry $d }
+        }
+        $r.D.Inferred | Should -BeTrue
+        $r.D.InferredReason | Should -Match 'not shown that this file came from the nuget\.org package SQLitePCLRaw\.lib\.e_sqlite3 2\.1\.11'
+        $r.F.Confidence | Should -Be 'Inferred'
+        $r.F.Fix | Should -Match '^Only if SQLitePCLRaw\.lib\.e_sqlite3\.dll comes from the nuget\.org package SQLitePCLRaw\.lib\.e_sqlite3 2\.1\.11 \(see the description\): The owner marked'
+    }
+    It 'a cached catalog entry is used only for the package version it was read for' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            # Synthetic: the registration leaf of Zzz.Victim names the catalog entry of Aaa.Deprecated.
+            $aCat = 'https://api.nuget.org/v3/catalog0/data/2026.12.11.00.00.00/aaa.deprecated.2.0.0.json'
+            $null = Add-TcpkTestNuGetPackage 'Aaa.Deprecated' '2.0.0' $aCat @{ reasons = , 'CriticalBugs' }
+            $script:TcpkTestNuGet.Docs['https://api.nuget.org/v3/registration5-gz-semver2/zzz.victim/1.0.0.json'] =
+                ConvertTo-Json -InputObject ([ordered]@{ catalogEntry = $aCat }) -Compress
+            $comps = @(@{ Name = 'Aaa.Deprecated'; Version = '2.0.0'; File = 'App.deps.json' }, @{ Name = 'Zzz.Victim'; Version = '1.0.0'; File = 'App.deps.json' })
+            $out = foreach ($run in 1, 2) {
+                $script:TcpkTestNuGet.Calls.Clear()
+                Invoke-TcpkNuGetDeprecationCheck -Components $comps
+                $res = Get-TcpkNuGetDeprecationResult
+                @{ Dep = @($res.Deprecated | ForEach-Object { $_.Id }); Failed = $res.Failed; Reason = $res.Reason
+                   Cat = @($script:TcpkTestNuGet.Calls.ToArray() | Where-Object { $_ -eq $aCat }).Count }
+            }
+            , @($out)
+        }
+        foreach ($run in $r) {
+            $run.Dep | Should -Be @('Aaa.Deprecated')
+            $run.Failed | Should -Be 1
+            $run.Reason | Should -Match 'catalog entry is for Aaa\.Deprecated 2\.0\.0, not this package version'
+        }
+        # Run 1: fetched for Aaa, then for Zzz (the cached copy belongs to Aaa). Run 2: cache hit
+        # for Aaa, fetched again for Zzz.
+        $r[0].Cat | Should -Be 2
+        $r[1].Cat | Should -Be 1
+    }
+    It 'a cache file of the earlier layout is not read and is written again in the current one, without a warning' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $path = Join-Path (Get-TcpkWorkDir -Kind 'vulndb') 'nuget-catalog-cache.json'
+            $cat = 'https://api.nuget.org/v3/catalog0/data/2025.05.09.21.37.26/microsoft.identitymodel.jsonwebtokens.7.1.2.json'
+            # Schema 1 (no id or version per entry), here claiming the version is not deprecated.
+            [IO.File]::WriteAllText($path, '{"schema":1,"entries":{"' + $cat + '":{"deprecated":false,"reasons":[],"message":"","alternateId":"","alternateRange":"","usedUtc":"2026-12-11T00:00:00.0000000+00:00"}}}')
+            $w = @(Invoke-TcpkNuGetDeprecationCheck -Components @(@{ Name = 'Microsoft.IdentityModel.JsonWebTokens'; Version = '7.1.2'; File = 'App.deps.json' }) 3>&1)
+            @{ Warn = $w.Count; Res = Get-TcpkNuGetDeprecationResult; Calls = $script:TcpkTestNuGet.Calls.ToArray()
+               Cache = ([IO.File]::ReadAllText($path) | ConvertFrom-Json); Cat = $cat }
+        }
+        $r.Warn | Should -Be 0
+        $r.Calls | Should -Contain $r.Cat
+        @($r.Res.Deprecated).Count | Should -Be 1
+        $r.Cache.schema | Should -Be 2
+        $r.Cache.entries.($r.Cat).version | Should -Be '7.1.2'
+    }
+}
+
+Describe 'Get-TcpkCveMatches' {
+    BeforeEach { Initialize-TcpkTestCase }
+
+    It 'returns the same CVE rows with and without the deprecation check, checks OSV matches first, and -SkipDeprecation sends nothing' {
+        $d = New-TcpkTestDir 'deps'
+        Set-TcpkTestFile $d 'App.deps.json' $script:deps
+        # TEST-OSV-7001 is a synthetic advisory id.
+        $hits = @{ 'newtonsoft.json|13.0.3' = @('TEST-OSV-7001') }
+        $on = Invoke-TcpkTestCveDep $d $hits
+        InModuleScope TCPK { Reset-TcpkTestNuGet; Add-TcpkTestNuGetLive }
+        $off = Invoke-TcpkTestCveDep $d $hits -Skip
+
+        $sig = { param($rows) @($rows | ForEach-Object { "$($_.Cve)|$($_.Package)|$($_.ShippedVersion)|$($_.Severity)|$($_.Confidence)|$($_.Title)|$($_.Summary)|$($_.File)" }) }
+        @($on.Rows).Count | Should -Be 1
+        (& $sig $on.Rows) | Should -Be (& $sig $off.Rows)
+        @($on.Rows | Where-Object { "$($_.Title) $($_.Summary)" -match 'deprecat' }).Count | Should -Be 0
+
+        $on.Dep.Ran | Should -BeTrue
+        # App/1.0.0 is the deps.json 'project' entry: the app's own code, never sent to api.nuget.org.
+        @($on.Calls | Where-Object { $_ -match '/app/' }).Count | Should -Be 0
+        $on.Dep.Candidates | Should -Be 3
+        $on.Dep.Checked | Should -Be 3
+        @($on.Dep.Deprecated | ForEach-Object { "$($_.Id) $($_.Version)" } | Sort-Object) |
+            Should -Be @('Microsoft.IdentityModel.JsonWebTokens 7.1.2', 'SQLitePCLRaw.lib.e_sqlite3 2.1.10')
+        @($on.Dep.Deprecated | Where-Object { $_.File -ne 'App.deps.json' -or $_.Inferred }).Count | Should -Be 0
+        @($on.Calls | Where-Object { $_ -like '*registration5-gz-semver2*' }) | Should -Be @(
+            'https://api.nuget.org/v3/registration5-gz-semver2/newtonsoft.json/13.0.3.json'
+            'https://api.nuget.org/v3/registration5-gz-semver2/microsoft.identitymodel.jsonwebtokens/7.1.2.json'
+            'https://api.nuget.org/v3/registration5-gz-semver2/sqlitepclraw.lib.e_sqlite3/2.1.10.json')
+
+        $off.Calls.Count | Should -Be 0
+        $off.Dep.Ran | Should -BeFalse
+        $off.Dep.Reason | Should -Be '-SkipDeprecation was set'
+    }
+    It 'passes -MaxDeprecationChecks through' {
+        $d = New-TcpkTestDir 'cap'
+        Set-TcpkTestFile $d 'App.deps.json' $script:deps
+        $r = InModuleScope TCPK -Parameters @{ dir = $d } {
+            param($dir)
+            Mock Get-TcpkOsvMatches { }
+            Mock Get-TcpkNvdMatches { @() }
+            Mock Get-TcpkKevSet { , (New-Object 'System.Collections.Generic.HashSet[string]') }
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            $null = Get-TcpkCveMatches -Path $dir -MaxDeprecationChecks 1
+            Get-TcpkNuGetDeprecationResult
+        }
+        $r.Checked | Should -Be 1
+        $r.Capped | Should -Be 2
+        $r.MaxChecks | Should -Be 1
+    }
+    It 'a package only a DLL names is a lead: the several-ids reason for a shared DLL, the default reason otherwise' {
+        $d = New-TcpkTestDir 'merge'
+        Set-TcpkTestFile $d 'readme.txt' 'no manifest here (test)'
+        $managed = InModuleScope TCPK {
+            # What Get-TcpkManagedNugetComponents returns for these two DLLs.
+            $out = New-Object 'System.Collections.Generic.List[object]'
+            foreach ($id in @(Get-TcpkNugetIdsForAssembly -AssemblyName 'BouncyCastle.Crypto' -FileName 'BouncyCastle.Crypto.dll')) {
+                $out.Add([pscustomobject]@{ Name = $id; Version = '1.8.5'; File = 'BouncyCastle.Crypto.dll'; Assembly = 'BouncyCastle.Crypto'; Group = 'nuget-asm|bouncycastle.crypto|1.8.5' })
+            }
+            $out.Add([pscustomobject]@{ Name = 'Microsoft.IdentityModel.JsonWebTokens'; Version = '7.1.2'; File = 'Microsoft.IdentityModel.JsonWebTokens.dll'
+                                        Assembly = 'Microsoft.IdentityModel.JsonWebTokens'; Group = 'nuget-asm|microsoft.identitymodel.jsonwebtokens|7.1.2' })
+            # Synthetic deprecation: live, none of these is deprecated at 1.8.5 (checked 2026-12-11).
+            # The catalog URLs of the first three are the live ones; BouncyCastle.Crypto 1.8.5 is not on nuget.org.
+            $c = 'https://api.nuget.org/v3/catalog0/data/'
+            $null = Add-TcpkTestNuGetPackage 'Portable.BouncyCastle' '1.8.5' "$($c)2019.02.08.02.06.34/portable.bouncycastle.1.8.5.json" @{ reasons = , 'Legacy'; alternatePackage = @{ id = 'BouncyCastle.Cryptography'; range = '*' } }
+            $null = Add-TcpkTestNuGetPackage 'BouncyCastle' '1.8.5' "$($c)2024.05.14.20.22.23/bouncycastle.1.8.5.json" $null
+            $null = Add-TcpkTestNuGetPackage 'BouncyCastle.NetCore' '1.8.5' "$($c)2019.03.18.12.00.14/bouncycastle.netcore.1.8.5.json" $null
+            $null = Add-TcpkTestNuGetPackage 'BouncyCastle.Crypto' '1.8.5' "$($c)2026.12.11.00.00.00/bouncycastle.crypto.1.8.5.json" $null
+            , $out.ToArray()
+        }
+        @($managed).Count | Should -Be 5
+        $r = Invoke-TcpkTestCveDep $d @{} -Managed $managed
+        $r.Dep.Candidates | Should -Be 5
+        $dep = @($r.Dep.Deprecated | Sort-Object Id)
+        $dep.Count | Should -Be 2
+        $dep[0].Id | Should -Be 'Microsoft.IdentityModel.JsonWebTokens'
+        # No manifest names it: the id is the assembly name, which proves no nuget.org origin.
+        $dep[0].Inferred | Should -BeTrue
+        $dep[0].InferredReason | Should -Match 'read from Microsoft\.IdentityModel\.JsonWebTokens\.dll .*no manifest of the app'
+        $dep[0].File | Should -Be 'Microsoft.IdentityModel.JsonWebTokens.dll'
+        $dep[1].Id | Should -Be 'Portable.BouncyCastle'
+        $dep[1].Inferred | Should -BeTrue
+        $dep[1].InferredReason | Should -Match 'inferred from BouncyCastle\.Crypto\.dll'
+        foreach ($id in 'BouncyCastle', 'Portable.BouncyCastle', 'BouncyCastle.NetCore', 'BouncyCastle.Crypto') { $dep[1].InferredReason | Should -Match ([regex]::Escape($id)) }
+        $f = InModuleScope TCPK -Parameters @{ e = $dep[1] } { param($e) New-TcpkNuGetDeprecationFinding -Entry $e }
+        $f.Confidence | Should -Be 'Inferred'
+        $f.Description | Should -Match 'This is a lead: the package id was inferred from BouncyCastle\.Crypto\.dll'
+        $f.Fix | Should -Match '^Only if BouncyCastle\.Crypto\.dll comes from the nuget\.org package Portable\.BouncyCastle 1\.8\.5'
+        $f0 = InModuleScope TCPK -Parameters @{ e = $dep[0] } { param($e) New-TcpkNuGetDeprecationFinding -Entry $e }
+        $f0.Confidence | Should -Be 'Inferred'
+    }
+    It 'a package a manifest names is not a lead, and the other ids of its DLL are not looked up' {
+        $d = New-TcpkTestDir 'mergemanifest'
+        Set-TcpkTestFile $d 'App.deps.json' ('{"libraries":{"Portable.BouncyCastle/1.8.5":{"type":"package"}}}')
+        $managed = InModuleScope TCPK {
+            $c = 'https://api.nuget.org/v3/catalog0/data/'
+            # Synthetic deprecation, as above.
+            $null = Add-TcpkTestNuGetPackage 'Portable.BouncyCastle' '1.8.5' "$($c)2019.02.08.02.06.34/portable.bouncycastle.1.8.5.json" @{ reasons = , 'Legacy' }
+            $null = Add-TcpkTestNuGetPackage 'BouncyCastle' '1.8.5' "$($c)2024.05.14.20.22.23/bouncycastle.1.8.5.json" $null
+            , @(
+                [pscustomobject]@{ Name = 'Portable.BouncyCastle'; Version = '1.8.5'; File = 'BouncyCastle.Crypto.dll'; Assembly = 'BouncyCastle.Crypto'; Group = 'nuget-asm|bouncycastle.crypto|1.8.5' }
+                [pscustomobject]@{ Name = 'BouncyCastle'; Version = '1.8.5'; File = 'BouncyCastle.Crypto.dll'; Assembly = 'BouncyCastle.Crypto'; Group = 'nuget-asm|bouncycastle.crypto|1.8.5' }
+            )
+        }
+        $r = Invoke-TcpkTestCveDep $d @{} -Managed $managed
+        $dep = @($r.Dep.Deprecated)
+        $dep.Count | Should -Be 1
+        $dep[0].Id | Should -Be 'Portable.BouncyCastle'
+        $dep[0].File | Should -Be 'App.deps.json'
+        $dep[0].Inferred | Should -BeFalse
+        # The manifest says which package the DLL came from: BouncyCastle (DLL only) is not sent.
+        $r.Dep.Candidates | Should -Be 1
+        @($r.Calls | Where-Object { $_ -like '*/bouncycastle/*' }).Count | Should -Be 0
+    }
+    It 'the app''s own project is not sent when its DLL carries a shorter version than deps.json' {
+        $d = New-TcpkTestDir 'project'
+        # Synthetic app: deps.json names it as a project with a 4-part labelled version; the DLL
+        # reader keeps 3 numeric parts (_ManagedCve.ps1), so the DLL gives Contoso.App 8.0.27.
+        Set-TcpkTestFile $d 'Contoso.App.deps.json' ('{"libraries":{"Contoso.App/8.0.27-servicing.1":{"type":"project"},' +
+            '"Newtonsoft.Json/13.0.3":{"type":"package"}}}')
+        $managed = @([pscustomobject]@{ Name = 'Contoso.App'; Version = '8.0.27'; File = 'Contoso.App.dll'; Assembly = 'Contoso.App'; Group = 'nuget-asm|contoso.app|8.0.27' })
+        $r = Invoke-TcpkTestCveDep $d @{} -Managed $managed
+        @($r.Calls | Where-Object { $_ -match 'contoso' }).Count | Should -Be 0
+        $r.Dep.Candidates | Should -Be 1
+        @($r.Calls | Where-Object { $_ -like '*registration5-gz-semver2*' }) | Should -Be @('https://api.nuget.org/v3/registration5-gz-semver2/newtonsoft.json/13.0.3.json')
+    }
+    It 'never throws when the deprecation step fails' {
+        $d = New-TcpkTestDir 'boom'
+        Set-TcpkTestFile $d 'App.deps.json' $script:deps
+        $r = InModuleScope TCPK -Parameters @{ dir = $d } {
+            param($dir)
+            Mock Get-TcpkOsvMatches { }
+            Mock Get-TcpkNvdMatches { @() }
+            Mock Get-TcpkKevSet { , (New-Object 'System.Collections.Generic.HashSet[string]') }
+            Mock Invoke-TcpkNuGetDeprecationCheck { throw 'boom (test)' }
+            $w = @(Get-TcpkCveMatches -Path $dir 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+            @{ Warn = @($w | ForEach-Object { "$_" }); Res = Get-TcpkNuGetDeprecationResult }
+        }
+        ($r.Warn -join ' | ') | Should -Match 'NuGet deprecation check stopped \(boom \(test\)\)'
+        $r.Res.Ran | Should -BeFalse
+        $r.Res.Reason | Should -Be 'the check stopped: boom (test)'
+        (InModuleScope TCPK -Parameters @{ x = $r.Res } { param($x) Format-TcpkNuGetDeprecationSummary -Result $x }).Text |
+            Should -Be 'NuGet deprecation: not checked (the check stopped: boom (test))'
+    }
+}
+
+Describe 'the finding and its verify hint' {
+    BeforeEach { Initialize-TcpkTestCase }
+
+    It 'builds the INFO finding for the alternative, CriticalBugs and message cases' {
+        $r = InModuleScope TCPK {
+            $alt = New-TcpkNuGetDeprecationFinding -Entry ([pscustomobject]@{ Id = 'SQLitePCLRaw.lib.e_sqlite3'; Version = '2.1.10'; Reasons = [string[]]'Legacy'
+                    Message = 'The ID of this package has changed to SourceGear.sqlite3.'; AlternateId = 'SourceGear.sqlite3'; AlternateRange = '*'
+                    File = 'App.deps.json'; Inferred = $false; InferredReason = '' })
+            $crit = New-TcpkNuGetDeprecationFinding -Entry ([pscustomobject]@{ Id = 'SQLitePCLRaw.lib.e_sqlite3'; Version = '2.1.11'; Reasons = [string[]]'CriticalBugs'
+                    Message = ''; AlternateId = ''; AlternateRange = ''; File = 'App.deps.json'; Inferred = $false; InferredReason = '' })
+            $msg = New-TcpkNuGetDeprecationFinding -Entry ([pscustomobject]@{ Id = 'Microsoft.IdentityModel.JsonWebTokens'; Version = '7.1.2'; Reasons = [string[]]'Legacy'
+                    Message = 'Move to latest https://aka.ms/IdentityModel/LTS'; AlternateId = ''; AlternateRange = ''; File = 'App.deps.json'; Inferred = $false; InferredReason = '' })
+            @{ Alt = $alt; Crit = $crit; Msg = $msg }
+        }
+        $r.Alt.RuleId | Should -Be 'deps.nuget-deprecated'
+        $r.Alt.Severity | Should -Be 'INFO'
+        $r.Alt.Confidence | Should -Be 'Confirmed'
+        $r.Alt.Title | Should -Be 'SQLitePCLRaw.lib.e_sqlite3 2.1.10 is deprecated on NuGet (Legacy)'
+        $r.Alt.Evidence | Should -Be "nuget.org: SQLitePCLRaw.lib.e_sqlite3 2.1.10 deprecated; reasons: Legacy; message: 'The ID of this package has changed to SourceGear.sqlite3.'; alternative: SourceGear.sqlite3 (any version)"
+        $r.Alt.Fix | Should -Match '^Replace SQLitePCLRaw\.lib\.e_sqlite3 with SourceGear\.sqlite3 \(any version\)'
+        @($r.Alt.Cwe) | Should -Be @('CWE-1104')
+        $r.Alt.Description | Should -Match 'not a CVE'
+        $r.Alt.Description | Should -Match 'Legacy: the package is no longer maintained'
+        $r.Crit.Title | Should -Be 'SQLitePCLRaw.lib.e_sqlite3 2.1.11 is deprecated on NuGet (CriticalBugs)'
+        $r.Crit.Evidence | Should -Be 'nuget.org: SQLitePCLRaw.lib.e_sqlite3 2.1.11 deprecated; reasons: CriticalBugs'
+        $r.Crit.Fix | Should -Match '^The owner marked SQLitePCLRaw\.lib\.e_sqlite3 2\.1\.11 as having critical bugs'
+        @($r.Crit.Cwe).Count | Should -Be 0
+        $r.Msg.Fix | Should -Match "^Move to a supported version of Microsoft\.IdentityModel\.JsonWebTokens.*Registry message: 'Move to latest https://aka\.ms/IdentityModel/LTS'"
+    }
+    It 'maps both rules to the Dependencies area and to no known-vulnerability class: <Id>' -ForEach @(
+        @{ Id = 'deps.nuget-deprecated' }
+        @{ Id = 'deps.nuget-deprecation-incomplete' }
+    ) {
+        $c = @(InModuleScope TCPK -Parameters @{ id = $Id } { param($id) Get-TcpkCategoryList -RuleId $id })
+        $c | Should -Be @('Dependencies')
+        # The CVE rules keep theirs.
+        @(InModuleScope TCPK { Get-TcpkCategoryList -RuleId 'deps.cve' }) | Should -Contain 'DA9 Using Components with Known Vulnerabilities'
+    }
+    It 'the gap finding names what was not checked, and is absent when the check reached every package' {
+        $r = InModuleScope TCPK {
+            $o = @{}
+            $full = New-TcpkNuGetDeprecationResultObject
+            $full.Ran = $true; $full.Candidates = 3; $full.Checked = 3; $full.MaxChecks = 60; $full.TimeBudgetSec = 120
+            $o.Full = New-TcpkNuGetDeprecationGapFinding -Result $full
+            $o.None = New-TcpkNuGetDeprecationGapFinding -Result (New-TcpkNuGetDeprecationResultObject)
+            $o.Skip = New-TcpkNuGetDeprecationGapFinding -Result (New-TcpkNuGetDeprecationResultObject -Reason '-SkipDeprecation was set')
+            $part = New-TcpkNuGetDeprecationResultObject -Reason 'api.nuget.org unreachable (connection refused)'
+            $part.Ran = $true; $part.Candidates = 70; $part.Checked = 52; $part.Failed = 2; $part.Capped = 10; $part.TimeLimited = 6
+            $part.MaxChecks = 60; $part.TimeBudgetSec = 120
+            $o.Part = New-TcpkNuGetDeprecationGapFinding -Result $part
+            $o.Stop = New-TcpkNuGetDeprecationGapFinding -Result (New-TcpkNuGetDeprecationResultObject -Reason 'the check stopped: boom (test)')
+            $o
+        }
+        $r.Full | Should -BeNullOrEmpty
+        $r.None | Should -BeNullOrEmpty
+        $r.Skip | Should -BeNullOrEmpty
+        $r.Part.RuleId | Should -Be 'deps.nuget-deprecation-incomplete'
+        $r.Part.Severity | Should -Be 'INFO'
+        $r.Part.Confidence | Should -Be 'Confirmed'
+        $r.Part.File | Should -Be '(NuGet deprecation check)'
+        $r.Part.Title | Should -Be 'NuGet deprecation check incomplete: 18 of 70 package version(s) not checked'
+        $r.Part.Evidence | Should -Be 'NuGet deprecation: checked 52 of 70 package(s): 0 deprecated, 0 not on nuget.org, 2 not answered (api.nuget.org unreachable (connection refused)), 10 not checked (cap 60), 6 not checked (time limit 120 s)'
+        $r.Part.Description | Should -Match ([regex]::Escape('In this run 2 not answered by api.nuget.org (api.nuget.org unreachable (connection refused)), 10 over the cap of 60 lookup(s), 6 after the time limit of 120 s.'))
+        $r.Part.Description | Should -Match 'not a clean result'
+        $r.Part.Fix | Should -Match ([regex]::Escape('Re-run with network access to api.nuget.org.'))
+        $r.Part.Fix | Should -Match ([regex]::Escape('-MaxDeprecationChecks 70'))
+        $r.Part.Fix | Should -Match 'time limit'
+        $r.Stop.Title | Should -Be 'NuGet deprecation check did not run'
+        $r.Stop.Description | Should -Match ([regex]::Escape('The check stopped before it gave a result: the check stopped: boom (test).'))
+    }
+    It 'the verify hint reads the plain registration hive with id and version from the Evidence' {
+        $h = InModuleScope TCPK {
+            Get-TcpkVerifyHint -RuleId 'deps.nuget-deprecated' -File 'App.deps.json' `
+                -Evidence "nuget.org: SQLitePCLRaw.lib.e_sqlite3 2.1.10 deprecated; reasons: Legacy; alternative: SourceGear.sqlite3 (any version)"
+        }
+        $h | Should -Match ([regex]::Escape("Invoke-RestMethod -Uri 'https://api.nuget.org/v3/registration5-semver1/sqlitepclraw.lib.e_sqlite3/2.1.10.json'"))
+        $h | Should -Match ([regex]::Escape('$dep = (Invoke-RestMethod -Uri $leaf.catalogEntry).deprecation; if ($dep) { $dep | ConvertTo-Json -Depth 4 } else { ''not deprecated'' }'))
+        # The Info text names what a version that is not deprecated prints, on 5.1 and 7 alike.
+        $h | Should -Match ([regex]::Escape("'not deprecated': the version is not deprecated"))
+        $h | Should -Not -Match 'No output'
+        $h | Should -Match ([regex]::Escape('https://www.nuget.org/packages/SQLitePCLRaw.lib.e_sqlite3/2.1.10'))
+        $code = @(($h -split "`r`n|`r|`n") | Where-Object { $_.Trim() -ne '' -and $_ -notmatch '^\s*#' })
+        $code.Count | Should -Be 1
+        $err = $null; $tok = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseInput($h, [ref]$tok, [ref]$err)
+        @($err).Count | Should -Be 0
+    }
+    It 'a SemVer 2.0.0 only version gets the package page, not the SemVer 1.0 hive' {
+        $h = InModuleScope TCPK { Get-TcpkVerifyHint -RuleId 'deps.nuget-deprecated' -File 'x' -Evidence 'nuget.org: Demo.Pkg 1.0.0-beta.1 deprecated; reasons: Other' }
+        $h | Should -Not -Match 'Invoke-RestMethod'
+        $h | Should -Match ([regex]::Escape('https://www.nuget.org/packages/Demo.Pkg/1.0.0-beta.1'))
+        $h | Should -Match 'DO THIS MANUALLY'
+        $h | Should -Match 'No banner: the version is not deprecated'
+        $h | Should -Not -Match "'reasons' listed"
+    }
+    It 'Evidence that does not pass the id and version rules leaves placeholders and adds no command: <Name>' -ForEach @(
+        @{ Name = 'quote in id';      Ev = "nuget.org: x';Invoke-TcpkHintMarker;'x 1.0.0 deprecated" }
+        @{ Name = 'subexpression';    Ev = 'nuget.org: $(Invoke-TcpkHintMarker) 1.0.0 deprecated' }
+        @{ Name = 'quote in version'; Ev = "nuget.org: Demo.Pkg 1.0.0';Invoke-TcpkHintMarker;' deprecated" }
+        @{ Name = 'line feed';        Ev = "nuget.org: Demo.Pkg 1.0.0`nInvoke-TcpkHintMarker deprecated" }
+        @{ Name = 'curly quote';      Ev = 'nuget.org: x' + [char]0x2019 + ';Invoke-TcpkHintMarker;' + [char]0x2018 + 'x 1.0.0 deprecated' }
+    ) {
+        $h = InModuleScope TCPK -Parameters @{ ev = $Ev } { param($ev) Get-TcpkVerifyHint -RuleId 'deps.nuget-deprecated' -File 'App.deps.json' -Evidence $ev }
+        $tok = $null; $err = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($h, [ref]$tok, [ref]$err)
+        @($err).Count | Should -Be 0
+        $cmds = @($ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+        $cmds | Should -Not -Contain 'Invoke-TcpkHintMarker'
+        @(($h -split "`r`n|`r|`n") | Where-Object { $_.Trim() -ne '' -and $_ -notmatch '^\s*#' }).Count | Should -BeLessOrEqual 1
+        $h | Should -Not -Match 'Invoke-TcpkHintMarker'
+    }
+}
+
+Describe 'end to end through Invoke-TcpkAudit' {
+    BeforeEach { Initialize-TcpkTestCase }
+
+    It 'adds one INFO deps.nuget-deprecated finding, or one gap finding for a capped check, and leaves the CVE line and lookup state unchanged' {
+        $dir = New-TcpkTestDir 'audit'
+        $tgt = Join-Path $dir 'tgt'; $out1 = Join-Path $dir 'out1'; $out2 = Join-Path $dir 'out2'
+        New-Item -ItemType Directory -Path $tgt, $out1, $out2 -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $tgt 'readme.txt'), 'plain text (test)', [Text.Encoding]::ASCII)
+        # The deprecation result the e_sqlite3 2.1.10 record gives, from the fake.
+        $depRes = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            Invoke-TcpkNuGetDeprecationCheck -Components @(@{ Name = 'SQLitePCLRaw.lib.e_sqlite3'; Version = '2.1.10'; File = 'App.deps.json' })
+            Get-TcpkNuGetDeprecationResult
+        }
+        @($depRes.Deprecated).Count | Should -Be 1
+        # A run cut short by the cap: Newtonsoft.Json 13.0.3 is looked up, e_sqlite3 2.1.10 is not.
+        $gapRes = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
+            Invoke-TcpkNuGetDeprecationCheck -MaxChecks 1 -Components @(
+                @{ Name = 'SQLitePCLRaw.lib.e_sqlite3'; Version = '2.1.10'; File = 'App.deps.json' }
+                @{ Name = 'Newtonsoft.Json'; Version = '13.0.3'; File = 'App.deps.json' })
+            Get-TcpkNuGetDeprecationResult
+        }
+        $gapRes.Capped | Should -Be 1
+        $out3 = Join-Path $dir 'out3'
+        New-Item -ItemType Directory -Path $out3 -Force | Out-Null
+        # TEST-OSV-7002 is a synthetic advisory.
+        $row = [pscustomobject]@{
+            Cve = 'TEST-OSV-7002'; CveAlias = ''; Aliases = , 'TEST-OSV-7002'
+            Package = 'Newtonsoft.Json'; ShippedVersion = '13.0.3'; FixedVersion = '99.0.0'
+            Status = 'Vulnerable'; Confidence = 'Confirmed (OSV)'; Severity = 'HIGH'; Area = 'Dependency (OSV)'
+            Cwe = @(); Title = 'synthetic advisory (test)'; Summary = 'synthetic advisory (test)'
+            Kev = $false; References = , 'https://osv.dev/vulnerability/TEST-OSV-7002'; Exploit = $null; File = 'App.deps.json'; Source = 'osv.dev'
+        }
+        $runs = foreach ($case in @(@{ Out = $out1; Dep = $null }, @{ Out = $out2; Dep = $depRes }, @{ Out = $out3; Dep = $gapRes })) {
+            InModuleScope TCPK -Parameters @{ tgt = $tgt; out = $case.Out; dep = $case.Dep; row = $row } {
+                param($tgt, $out, $dep, $row)
+                $script:TcpkTestDep = $dep
+                $script:TcpkTestRow = $row
+                Mock Get-TcpkCveMatches {
+                    $s = Get-TcpkOsvSession; $s.Inventory = 3; $s.Attempted = $true
+                    Reset-TcpkNuGetDeprecationResult
+                    if ($null -ne $script:TcpkTestDep) { $script:TcpkNuGetDeprecationResult = $script:TcpkTestDep }
+                    $script:TcpkTestRow
+                }
+                Mock Get-TcpkLibraryCurrency { }
+                Mock Invoke-RestMethod { throw 'network must not be used (test)' }
+                Mock Invoke-WebRequest { throw 'network must not be used (test)' }
+                $txt = Invoke-TcpkAudit -Target $tgt -OutDir $out -Acknowledge -NoAutoProcess -ScanProfile Quick 6>&1 3>&1 2>$null | Out-String
+                $lk = Get-TcpkCveLookupSummary -Requested $true
+                [pscustomobject]@{
+                    Cve      = @(($txt -split "`r?`n") | Where-Object { $_ -match '^\s*Online CVE:' })
+                    Dep      = @(($txt -split "`r?`n") | Where-Object { $_ -match '^\s*NuGet deprecation:' })
+                    State    = "$($lk.State)|$($lk.Inventory)|$(@($lk.Reasons) -join ';')"
+                    Skips    = [int](Get-TcpkScanStats).CveLookupFailedCount
+                    Findings = @((Get-Content -LiteralPath (Join-Path $out 'findings.json') -Raw | ConvertFrom-Json) | ForEach-Object { $_ })
+                }
+            }
+        }
+        $base = $runs[0]; $with = $runs[1]
+        $base.Cve.Count | Should -Be 1
+        $with.Cve | Should -Be $base.Cve
+        $with.State | Should -Be $base.State
+        $with.Skips | Should -Be $base.Skips
+        $base.Dep.Count | Should -Be 0
+        $with.Dep.Count | Should -Be 1
+        $with.Dep[0].Trim() | Should -Be 'NuGet deprecation: checked 1 of 1 package(s): 1 deprecated, 0 not on nuget.org, 0 not answered, 0 not checked (cap 60)'
+        @($base.Findings | Where-Object { $_.RuleId -eq 'deps.nuget-deprecated' }).Count | Should -Be 0
+        @($with.Findings | Where-Object { $_.RuleId -like 'cve.*' }).Count | Should -Be @($base.Findings | Where-Object { $_.RuleId -like 'cve.*' }).Count
+
+        $f = @($with.Findings | Where-Object { $_.RuleId -eq 'deps.nuget-deprecated' })
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'INFO'
+        $f[0].Confidence | Should -Be 'Confirmed'
+        $f[0].File | Should -Be 'App.deps.json'
+        $f[0].Title | Should -Be 'SQLitePCLRaw.lib.e_sqlite3 2.1.10 is deprecated on NuGet (Legacy)'
+        $f[0].Evidence | Should -Match '^nuget\.org: SQLitePCLRaw\.lib\.e_sqlite3 2\.1\.10 deprecated; reasons: Legacy; '
+        $f[0].Evidence | Should -Match 'alternative: SourceGear\.sqlite3 \(any version\)$'
+        $f[0].Fix | Should -Match '^Replace SQLitePCLRaw\.lib\.e_sqlite3 with SourceGear\.sqlite3'
+        $cat = InModuleScope TCPK -Parameters @{ id = $f[0].RuleId } { param($id) Get-TcpkCategoryList -RuleId $id }
+        $cat | Should -Contain 'Dependencies'
+        $hint = InModuleScope TCPK -Parameters @{ f = $f[0] } { param($f) Get-TcpkVerifyHint -RuleId $f.RuleId -File $f.File -Evidence $f.Evidence }
+        "$hint" | Should -Match ([regex]::Escape('registration5-semver1/sqlitepclraw.lib.e_sqlite3/2.1.10.json'))
+        # A complete check adds no gap finding.
+        @($base.Findings + $with.Findings | Where-Object { $_.RuleId -eq 'deps.nuget-deprecation-incomplete' }).Count | Should -Be 0
+
+        # The capped run: one gap finding, no deprecation finding, CVE line and state unchanged.
+        $gap = $runs[2]
+        $gap.Cve | Should -Be $base.Cve
+        $gap.State | Should -Be $base.State
+        $gap.Skips | Should -Be $base.Skips
+        $gap.Dep.Count | Should -Be 1
+        $gap.Dep[0].Trim() | Should -Be 'NuGet deprecation: checked 1 of 2 package(s): 0 deprecated, 0 not on nuget.org, 0 not answered, 1 not checked (cap 1)'
+        @($gap.Findings | Where-Object { $_.RuleId -eq 'deps.nuget-deprecated' }).Count | Should -Be 0
+        $g = @($gap.Findings | Where-Object { $_.RuleId -eq 'deps.nuget-deprecation-incomplete' })
+        $g.Count | Should -Be 1
+        $g[0].Severity | Should -Be 'INFO'
+        $g[0].Title | Should -Be 'NuGet deprecation check incomplete: 1 of 2 package version(s) not checked'
+        $g[0].Evidence | Should -Be $gap.Dep[0].Trim()
+        $g[0].Fix | Should -Match ([regex]::Escape('-MaxDeprecationChecks 2'))
+        @($gap.Findings | Where-Object { $_.RuleId -like 'cve.*' }).Count | Should -Be @($base.Findings | Where-Object { $_.RuleId -like 'cve.*' }).Count
+    }
+}
+
+Describe 'labels and the hosts each front end declares' {
+
+    It 'a deprecation and its gap finding carry no known-vulnerability label' {
+        $r = InModuleScope TCPK {
+            [pscustomobject]@{ Dep = (Get-TcpkOwaspDa -RuleId 'deps.nuget-deprecated'); Gap = (Get-TcpkOwaspDa -RuleId 'deps.nuget-deprecation-incomplete')
+                               Cve = (Get-TcpkOwaspDa -RuleId 'cve.osv') }
+        }
+        $r.Dep | Should -Be ''
+        $r.Gap | Should -Be ''
+        $r.Cve | Should -Match '^DA9 ' -Because 'a CVE match keeps its label'
+    }
+
+    It 'the MCP CVE tool skips the check, and the MCP audit tool names api.nuget.org' {
+        $mcp = Get-Content -Raw -LiteralPath (Join-Path (Split-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) -Parent) 'Start-TcpkMcpServer.ps1')
+        $i = $mcp.IndexOf("'tcpk_cve_match' = {"); $j = $mcp.IndexOf("'tcpk_list_modules' = {")
+        $i | Should -BeGreaterThan 0
+        $body = $mcp.Substring($i, $j - $i)
+        ([regex]::Matches($body, 'Get-TcpkCveMatches ')).Count | Should -Be ([regex]::Matches($body, '-SkipDeprecation ')).Count
+        $mcp | Should -Match "name = 'tcpk_audit'; description = '[^']*api\.nuget\.org"
+    }
+
+    It 'the desktop GUI tooltip names api.nuget.org' {
+        $gui = Get-Content -Raw -LiteralPath (Join-Path (Split-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) -Parent) 'Start-TCPKGui.ps1')
+        $gui | Should -Match 'SetToolTip\(\$chkOnlineCve, "[^"]*api\.nuget\.org'
+    }
+}

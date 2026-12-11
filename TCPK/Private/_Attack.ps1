@@ -194,6 +194,9 @@ function Get-TcpkAttackText {
 # first. Returns '' when no family matches.
 $script:TcpkOwaspDaMap = @(
     @{ rx = 'session-override|argv-session';                                                                          da = 'DA2 Broken Authentication and Session Management' }
+    # A NuGet deprecation (and the record of packages that check did not reach) is not a known
+    # vulnerability: no label, so the DA9 line below does not claim one.
+    @{ rx = '^deps\.nuget-deprecat(?:ed|ion-incomplete)$';                                                          da = '' }
     @{ rx = '^(cve|deps|dependencycves|sbom|pkgmanifest|osv)\.|outdated-runtime';                                     da = 'DA9 Using Components with Known Vulnerabilities' }
     @{ rx = '^(tls|tlsbypass|tlspinning|tlsprotocols|scheme|insecureschemes|backend|crlocsp|dns|truststore)|cleartext|update\.url|^electron\.cert'; da = 'DA7 Insecure Communication' }
     @{ rx = '^crypto\.|weak-symmetric-crypto|^pem|weak-crypto';                                                       da = 'DA4 Improper Cryptography Usage' }
