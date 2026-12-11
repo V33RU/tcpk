@@ -226,20 +226,26 @@ function Invoke-TcpkAudit {
         # -OnlineCve:$false would be dropped and the elevated child would run the lookup.
         if (-not $cveOnline) { $fwd['Offline'] = $true; $fwd.Remove('OnlineCve') }
         $manifest = Join-Path $script:TcpkRoot 'TCPK.psd1'
-        # Build a self-contained launcher (.ps1) -- avoids all -Command quoting pitfalls.
+        # Build a self-contained launcher (.ps1) -- avoids all -Command quoting pitfalls. A value
+        # goes inside '...': PowerShell also ends that at U+2018-U+201B, which a folder name can
+        # hold, so every single-quote character is doubled, not only '.
         $sb = New-Object System.Text.StringBuilder
         [void]$sb.AppendLine('$p = @{')
         foreach ($k in $fwd.Keys) {
             $v = $fwd[$k]
             if ($v -is [switch]) { if ($v.IsPresent) { [void]$sb.AppendLine("  $k = `$true") } }
             elseif ($v -is [bool]) { [void]$sb.AppendLine("  $k = `$" + $v.ToString().ToLowerInvariant()) }
-            else { [void]$sb.AppendLine("  $k = '" + ("$v" -replace "'", "''") + "'") }
+            else { [void]$sb.AppendLine("  $k = '" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent("$v") + "'") }
         }
         [void]$sb.AppendLine('}')
-        [void]$sb.AppendLine("Import-Module '$manifest' -Force")
+        [void]$sb.AppendLine("Import-Module '" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($manifest) + "' -Force")
         [void]$sb.AppendLine('Invoke-TcpkAudit @p')
         $launcher = Join-Path $OutDir '_tcpk-elevated-launch.ps1'
-        Set-Content -LiteralPath $launcher -Value $sb.ToString() -Encoding UTF8
+        # With a BOM: powershell.exe reads a script without one in the ANSI code page, where the
+        # bytes of a UTF-8 letter can turn into a single quote. PowerShell 6+ writes UTF8 without.
+        $enc = 'UTF8'
+        if ($PSVersionTable.PSVersion.Major -ge 6) { $enc = 'utf8BOM' }
+        Set-Content -LiteralPath $launcher -Value $sb.ToString() -Encoding $enc
         $relaunched = $false
         try {
             $proc = Start-Process powershell.exe -Verb RunAs -PassThru -Wait `
