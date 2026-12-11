@@ -258,7 +258,7 @@ $chkOnlineCve.Size = New-Object System.Drawing.Size(112, 22)
 $chkOnlineCve.Checked = $true
 $topPanel.Controls.Add($chkOnlineCve)
 $ttOnlineCve = New-Object System.Windows.Forms.ToolTip
-$ttOnlineCve.SetToolTip($chkOnlineCve, "Live CVE lookup, on by default: OSV (package ecosystems) + NVD/CPE (native libs: OpenSSL/zlib/sqlite) + CISA KEV. Also checks NuGet packages for an owner deprecation on api.nuget.org. Sends only package/CPE name+version to those services (a NuGet id read from a DLL is its assembly name). Unchecked = the audit runs with -Offline: NO CVE matching and no deprecation check are performed; TCPK ships no offline CVE database.")
+$ttOnlineCve.SetToolTip($chkOnlineCve, "Live CVE lookup, on by default: OSV (package ecosystems) + NVD/CPE (native libs: OpenSSL/zlib/sqlite) + CISA KEV. Also checks NuGet packages on api.nuget.org for an owner deprecation and against their latest stable version (that check sends the package id only). Sends only package/CPE name+version to those services (a NuGet id read from a DLL is its assembly name). Unchecked = the audit runs with -Offline: NO CVE matching, no deprecation check and no version check are performed; TCPK ships no offline CVE database.")
 
 # --- AI row (y=108) -----------------------------------------------------------
 $chkAi = New-Object System.Windows.Forms.CheckBox

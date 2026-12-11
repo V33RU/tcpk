@@ -181,11 +181,13 @@ $script:ToolHandlers = @{
         param($a)
         $target = Get-Arg $a 'target'; Assert-SafeInputPath $target 'target'
         if (-not $target) { throw "Missing required argument: target" }
-        $incl = Get-BoolArg $a 'includePatched' $false
-        # -SkipDeprecation: this tool returns CVE rows only, so the NuGet deprecation check
-        # (api.nuget.org) would be traffic with no result. tcpk_audit runs it.
-        $m = if ($incl) { Get-TcpkCveMatches -Path $target -IncludePatched -SkipDeprecation 2>$null 3>$null 4>$null 5>$null 6>$null }
-             else       { Get-TcpkCveMatches -Path $target -SkipDeprecation                 2>$null 3>$null 4>$null 5>$null 6>$null }
+        # includePatched is accepted and ignored. The cmdlet lost -IncludePatched in v2.2.0:
+        # the live lookup lists only advisories that affect the shipped version, so there are no
+        # patched rows to add, and passing the switch made every includePatched=true call fail.
+        # -SkipDeprecation, -SkipOutdatedCheck: this tool returns CVE rows only, so the NuGet
+        # deprecation and version checks (api.nuget.org) would be traffic with no result.
+        # tcpk_audit runs them.
+        $m = Get-TcpkCveMatches -Path $target -SkipDeprecation -SkipOutdatedCheck 2>$null 3>$null 4>$null 5>$null 6>$null
         return (@($m) | ConvertTo-Json -Depth 6)
     }
 
@@ -473,7 +475,7 @@ $script:ToolDefs = @(
         inputSchema = [ordered]@{ type = 'object'; properties = [ordered]@{ target = @{ type = 'string'; description = 'Install directory' } }; required = @('target') } },
 
     [ordered]@{ name = 'tcpk_cve_match'; description = 'Match the target shipped components against LIVE online CVE data (OSV for managed/JS/native ecosystems, NVD by CPE for native libraries). Online-only; needs network. Returns vulnerable / present matches.';
-        inputSchema = [ordered]@{ type = 'object'; properties = [ordered]@{ target = @{ type = 'string' }; includePatched = @{ type = 'boolean'; description = 'Also return components matched but already patched' } }; required = @('target') } },
+        inputSchema = [ordered]@{ type = 'object'; properties = [ordered]@{ target = @{ type = 'string' }; includePatched = @{ type = 'boolean'; description = 'No effect, kept so older clients do not fail: the live lookup returns only advisories that affect the shipped version' } }; required = @('target') } },
 
     [ordered]@{ name = 'tcpk_list_modules'; description = 'List the target''s own code modules: managed .NET assemblies (with type/method counts -- these are decompilable) and native PE binaries. Framework/runtime files are filtered out. Call this before tcpk_decompile to choose a module.';
         inputSchema = [ordered]@{ type = 'object'; properties = [ordered]@{ target = @{ type = 'string'; description = 'Install directory, or a single .dll/.exe' } }; required = @('target') } },
@@ -484,7 +486,7 @@ $script:ToolDefs = @(
             method = @{ type = 'string'; description = 'Optional "Namespace.Type::Method". Omit to list sink-bearing methods first.' }
         }; required = @('dll') } },
 
-    [ordered]@{ name = 'tcpk_audit'; description = 'Run the full TCPK audit (static + manifest + OS + creds + network + webview2 + logging + memory + anti-debug + recon + CVE). Writes reports and returns a summary with the outDir. Takes ~1-3 minutes. The CVE step is online by default: it sends package and CPE identifiers (name + version) to OSV, NVD and CISA KEV, and NuGet package ids and versions to api.nuget.org for a deprecation check (an id read from a DLL is its assembly name, which can be a name the vendor chose); pass offline=true to keep the run on this machine. NOTE: an .msi target is unpacked by RUNNING the installer (msiexec /a), so it additionally requires runInstaller=true.';
+    [ordered]@{ name = 'tcpk_audit'; description = 'Run the full TCPK audit (static + manifest + OS + creds + network + webview2 + logging + memory + anti-debug + recon + CVE). Writes reports and returns a summary with the outDir. Takes ~1-3 minutes. The CVE step is online by default: it sends package and CPE identifiers (name + version) to OSV, NVD and CISA KEV, NuGet package ids and versions to api.nuget.org for a deprecation check, and NuGet package ids alone to api.nuget.org for a check against the latest stable version (an id read from a DLL is its assembly name, which can be a name the vendor chose); pass offline=true to keep the run on this machine. NOTE: an .msi target is unpacked by RUNNING the installer (msiexec /a), so it additionally requires runInstaller=true.';
         inputSchema = [ordered]@{ type = 'object'; properties = [ordered]@{
             target = @{ type = 'string'; description = 'MSIX file or install directory' }
             packageName = @{ type = 'string'; description = 'e.g. YourApp -- enables OS/registry/service checks' }
@@ -551,7 +553,7 @@ $script:ToolDefs = @(
 # EXCEPT tcpk_audit (writes report files) and tcpk_generate_poc (gated, writes PoC
 # artifacts). Two tools reach the network: tcpk_cve_match (OSV / NVD / CISA KEV), and
 # tcpk_audit, whose CVE step queries OSV, NVD, CISA KEV and api.nuget.org (NuGet
-# deprecation) unless offline=true.
+# deprecation and version check) unless offline=true.
 # ---------------------------------------------------------------------------
 $script:ToolWrites      = @('tcpk_audit')
 # tcpk_audit is destructive too, not just a writer: on a .msi target it dispatches to
