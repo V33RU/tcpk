@@ -9,6 +9,10 @@
 # Why a worker process (Start-Job) and not a runspace in the GUI process: a runspace cannot
 # be stopped while a check sits inside a long .NET call, and an engine crash would take the
 # GUI down with it. Both existing GUIs run the audit the same way.
+#
+# Category and CVSS per finding (enrichment) are different: plain PowerShell calls into the
+# engine, seconds per thousand findings. They run in a background runspace (see "background
+# enrichment" below), so the UI thread never waits for them.
 
 # --- layout -------------------------------------------------------------------------------
 
@@ -575,15 +579,21 @@ function Remove-HybridScanJob {
     Remove-HybridPauseFlag -Scan $Scan
 }
 
-function Read-HybridFindingsFile {
-    param([Parameter(Mandatory)][string]$Path)
+# The findings of a findings.json text, nulls dropped. The enrichment runspace parses its own
+# copy with this same function, so both sides see the same list in the same order.
+function ConvertFrom-HybridFindingsText {
+    param([AllowNull()][AllowEmptyString()][string]$Text)
     $list = New-Object System.Collections.Generic.List[object]
-    if (-not [IO.File]::Exists($Path)) { return , $list.ToArray() }
-    $text = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
-    if (-not $text.Trim()) { return , $list.ToArray() }
-    $parsed = ConvertFrom-HybridJsonText -Json $text
+    if ($null -eq $Text -or -not $Text.Trim()) { return , $list.ToArray() }
+    $parsed = ConvertFrom-HybridJsonText -Json $Text
     foreach ($f in $parsed) { if ($null -ne $f) { $list.Add($f) } }
     return , $list.ToArray()
+}
+
+function Read-HybridFindingsFile {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not [IO.File]::Exists($Path)) { return , (New-Object object[] 0) }
+    return , (ConvertFrom-HybridFindingsText -Text ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)))
 }
 
 function Get-HybridSeverityCounts {
@@ -771,29 +781,77 @@ function Get-HybridRecentRuns {
 }
 
 # Category and CVSS for every finding in one call through the engine module's scope (both
-# functions are private to the module). Each value has its own try/catch; anything missing
-# stays null.
+# functions are private to the module). Runs in the enrichment runspace only, never on the
+# UI thread. Each value has its own try/catch and stays null when its call fails; a failure
+# of the call as a whole, or a row count that does not match, throws, so the page can say
+# so. The rows hold plain values only: they are read on the UI thread after the runspace
+# that made them is gone.
 function Get-HybridEnrichment {
     param($Module, [AllowNull()][AllowEmptyCollection()][object[]]$Findings)
     $n = @($Findings).Count
     $result = New-Object object[] $n
     if ($null -eq $Module -or $n -eq 0) { return , $result }
-    $rows = $null
-    try {
-        $rows = @(& $Module {
-            param($fs)
-            foreach ($f in $fs) {
-                $cat = $null; $cv = $null
-                try { $cat = @(Get-TcpkCategoryList -RuleId ([string]$f.RuleId)) } catch { $cat = $null }
-                try { $cv = Get-TcpkCvssVector $f } catch { $cv = $null }
-                [pscustomobject]@{ Category = $cat; Cvss = $cv }
+    $rows = @(& $Module {
+        param($fs)
+        foreach ($f in $fs) {
+            $cat = $null; $cv = $null
+            try { $cat = @(Get-TcpkCategoryList -RuleId ([string]$f.RuleId)) } catch { $cat = $null }
+            try { $cv = Get-TcpkCvssVector $f } catch { $cv = $null }
+            [pscustomobject]@{ Category = $cat; Cvss = $cv }
+        }
+    } $Findings)
+    if ($rows.Count -ne $n) { throw ('the engine returned {0} results for {1} findings' -f $rows.Count, $n) }
+    for ($i = 0; $i -lt $n; $i++) {
+        $cats = New-Object System.Collections.Generic.List[string]
+        foreach ($c in @($rows[$i].Category)) { if ($null -ne $c -and ([string]$c).Length -gt 0) { $cats.Add([string]$c) } }
+        $cvss = $null
+        $cv = $rows[$i].Cvss
+        if ($null -ne $cv) {
+            $cvss = @{}
+            $names = @()
+            if ($cv -is [System.Collections.IDictionary]) { $names = @($cv.Keys) } else { $names = @($cv.PSObject.Properties | ForEach-Object { $_.Name }) }
+            foreach ($k in $names) {
+                $v = $null
+                if ($cv -is [System.Collections.IDictionary]) { $v = $cv[$k] } else { $v = $cv.PSObject.Properties[[string]$k].Value }
+                if ($null -eq $v -or $v -is [string] -or $v -is [ValueType]) { $cvss[[string]$k] = $v } else { $cvss[[string]$k] = [string]$v }
             }
-        } $Findings)
-    } catch { $rows = $null }
-    if ($null -ne $rows -and $rows.Count -eq $n) {
-        for ($i = 0; $i -lt $n; $i++) { $result[$i] = $rows[$i] }
+        }
+        $score = $null
+        if ($null -ne $cvss -and $cvss.ContainsKey('Score')) { $score = ConvertTo-HybridScore $cvss['Score'] }
+        $result[$i] = @{ Category = [object[]]$cats.ToArray(); Cvss = $cvss; Score = $score }
     }
     return , $result
+}
+
+# Category and CVSS score of every finding in a compact form for the 'enriched' event. Built
+# in the enrichment runspace, so the UI thread only forwards three values instead of turning
+# thousands of small lists into JSON. Names: the category names. Cats: per finding the
+# indexes into Names joined by ',', findings joined by ';'. Scores: per finding the score
+# (invariant culture) or nothing, joined by ';'.
+function ConvertTo-HybridEnrichPatch {
+    param([AllowNull()][AllowEmptyCollection()][object[]]$Rows)
+    $names = New-Object System.Collections.Generic.List[string]
+    $index = New-Object 'System.Collections.Generic.Dictionary[string,int]' -ArgumentList ([StringComparer]::Ordinal)
+    $cats = New-Object System.Text.StringBuilder
+    $scores = New-Object System.Text.StringBuilder
+    $n = @($Rows).Count
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($i -gt 0) { [void]$cats.Append(';'); [void]$scores.Append(';') }
+        $row = $Rows[$i]
+        if ($null -eq $row) { continue }
+        $first = $true
+        foreach ($c in @($row.Category)) {
+            $k = [string]$c
+            if (-not $k) { continue }
+            $at = 0
+            if (-not $index.TryGetValue($k, [ref]$at)) { $at = $names.Count; $names.Add($k); $index[$k] = $at }
+            if (-not $first) { [void]$cats.Append(',') }
+            [void]$cats.Append([string]$at)
+            $first = $false
+        }
+        if ($null -ne $row.Score) { [void]$scores.Append(([double]$row.Score).ToString('R', [Globalization.CultureInfo]::InvariantCulture)) }
+    }
+    return @{ Names = [object[]]$names.ToArray(); Cats = $cats.ToString(); Scores = $scores.ToString() }
 }
 
 function Get-HybridVerifyHint {
@@ -811,26 +869,74 @@ function Get-HybridVerifyHint {
     return $t
 }
 
-# findings.json of one run, parsed and enriched once, then reused until the file changes.
+# findings.json of one run, parsed once and reused until the file changes. Category and
+# CVSS are not worked out here: with enrichment on, a new set starts 'pending' and keeps the
+# file text until Request-HybridEnrichment hands it to the background runspace. EnrichState
+# is off, pending, running, ready or failed. KeepKey is the set of the running enrichment:
+# a full cache is emptied but that entry stays, so the result still has a place to go.
 function Get-HybridFindingSet {
-    param([Parameter(Mandatory)][string]$RunDir, $Module, [hashtable]$Cache)
+    param(
+        [Parameter(Mandatory)][string]$RunDir,
+        [hashtable]$Cache,
+        [bool]$EnrichOn = $false,
+        [AllowNull()][AllowEmptyString()][string]$KeepKey
+    )
     $path = [IO.Path]::Combine($RunDir, 'findings.json')
     if (-not [IO.File]::Exists($path)) { return $null }
     $fi = New-Object IO.FileInfo($path)
     $stamp = '{0}|{1}' -f $fi.LastWriteTimeUtc.Ticks, $fi.Length
     $key = $path.ToLowerInvariant()
     if ($null -ne $Cache -and $Cache.ContainsKey($key) -and $Cache[$key].Stamp -eq $stamp) { return $Cache[$key] }
-    $raw = Read-HybridFindingsFile -Path $path
-    $enrich = Get-HybridEnrichment -Module $Module -Findings $raw
+    $text = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+    $raw = ConvertFrom-HybridFindingsText -Text $text
     $set = @{}
+    $set['Key'] = $key
     $set['Stamp'] = $stamp
     $set['Raw'] = $raw
-    $set['Enrich'] = $enrich
+    $set['Enrich'] = $null
+    $set['EnrichError'] = $null
+    $set['Token'] = $null
+    $set['Text'] = $null
+    if (-not $EnrichOn) {
+        $set['EnrichState'] = 'off'
+    } elseif ($raw.Count -eq 0) {
+        $set['EnrichState'] = 'ready'
+        $set['Enrich'] = New-Object object[] 0
+    } else {
+        $set['EnrichState'] = 'pending'
+        $set['Text'] = $text
+    }
     if ($null -ne $Cache) {
-        if ($Cache.Count -ge 8) { $Cache.Clear() }
+        if ($Cache.Count -ge 8) {
+            foreach ($k in @($Cache.Keys)) { if ($k -ne $KeepKey) { $Cache.Remove($k) } }
+        }
         $Cache[$key] = $set
     }
     return $set
+}
+
+# The enrichment row of finding $Index, or $null while it is not ready.
+function Get-HybridSetEnrich {
+    param($Set, [int]$Index)
+    if ($null -eq $Set -or $Set.EnrichState -ne 'ready' -or $null -eq $Set.Enrich) { return $null }
+    if ($Index -lt 0 -or $Index -ge $Set.Enrich.Count) { return $null }
+    return $Set.Enrich[$Index]
+}
+
+# The enrichment state a reply carries: pending (waiting or running), ready, failed or off.
+# version is the token of the running enrichment; its 'enriched' event carries the same one,
+# so the page patches only the findings list it got from this set.
+function Get-HybridEnrichStatus {
+    param($Set)
+    $r = [ordered]@{ state = 'off'; error = $null; version = $null }
+    if ($null -eq $Set) { return $r }
+    $s = [string]$Set.EnrichState
+    if ($s -eq 'running') { $s = 'pending' }
+    if (@('pending', 'ready', 'failed', 'off') -notcontains $s) { $s = 'off' }
+    $r['state'] = $s
+    if ($s -eq 'failed') { $r['error'] = [string]$Set.EnrichError }
+    if ($s -eq 'pending' -and $Set.Token) { $r['version'] = [string]$Set.Token }
+    return $r
 }
 
 function Get-HybridCategoryOf {
@@ -839,16 +945,21 @@ function Get-HybridCategoryOf {
     return , (ConvertTo-HybridStringList (Get-HybridField $Enrich 'Category'))
 }
 
+# A CVSS score as a double, or $null. Also used in the enrichment runspace.
+function ConvertTo-HybridScore {
+    param($Value)
+    if ($null -eq $Value -or "$Value" -eq '') { return $null }
+    $d = 0.0
+    if ([double]::TryParse([string]$Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return $d }
+    return $null
+}
+
 function Get-HybridCvssScore {
     param($Enrich)
     if ($null -eq $Enrich) { return $null }
     $cv = Get-HybridField $Enrich 'Cvss'
     if ($null -eq $cv) { return $null }
-    $s = Get-HybridField $cv 'Score'
-    if ($null -eq $s -or "$s" -eq '') { return $null }
-    $d = 0.0
-    if ([double]::TryParse([string]$s, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return $d }
-    return $null
+    return (ConvertTo-HybridScore (Get-HybridField $cv 'Score'))
 }
 
 function New-HybridFindingSummary {
@@ -870,7 +981,7 @@ function New-HybridFindingSummary {
 }
 
 function New-HybridFindingDetail {
-    param($Finding, [int]$Index, $Enrich, [AllowNull()][AllowEmptyString()][string]$VerifyHint)
+    param($Finding, [int]$Index, $Enrich, [AllowNull()][AllowEmptyString()][string]$VerifyHint, [string]$EnrichState = 'off')
     $o = [ordered]@{}
     $o['index'] = $Index
     $o['module'] = ConvertTo-HybridText (Get-HybridField $Finding 'Module')
@@ -902,36 +1013,333 @@ function New-HybridFindingDetail {
     }
     $o['cvss'] = $cvss
     if ($VerifyHint) { $o['verifyHint'] = $VerifyHint } else { $o['verifyHint'] = $null }
+    # pending: category and CVSS are not known yet (not "none"); failed: they could not be
+    # worked out. The page shows that instead of the empty values.
+    $o['enrichment'] = $EnrichState
     return $o
 }
 
-function Get-HybridFindings {
-    param([Parameter(Mandatory)][string]$RunDir, $Module, [hashtable]$Cache)
+function Get-HybridFindingSummaries {
+    param($Set)
     $list = New-Object System.Collections.Generic.List[object]
-    $set = Get-HybridFindingSet -RunDir $RunDir -Module $Module -Cache $Cache
-    if ($null -eq $set) { return , $list.ToArray() }
-    for ($i = 0; $i -lt $set.Raw.Count; $i++) {
-        $list.Add((New-HybridFindingSummary -Finding $set.Raw[$i] -Index $i -Enrich $set.Enrich[$i]))
+    if ($null -eq $Set) { return , $list.ToArray() }
+    for ($i = 0; $i -lt $Set.Raw.Count; $i++) {
+        $list.Add((New-HybridFindingSummary -Finding $Set.Raw[$i] -Index $i -Enrich (Get-HybridSetEnrich $Set $i)))
     }
     return , $list.ToArray()
 }
 
+function Get-HybridFindings {
+    param([Parameter(Mandatory)][string]$RunDir, [hashtable]$Cache, [bool]$EnrichOn = $false, [AllowNull()][AllowEmptyString()][string]$KeepKey)
+    $set = Get-HybridFindingSet -RunDir $RunDir -Cache $Cache -EnrichOn $EnrichOn -KeepKey $KeepKey
+    return , (Get-HybridFindingSummaries -Set $set)
+}
+
+# One finding in full. Module is the engine in this session, used for the verification hint
+# only (one call, quick); category and CVSS come from the set and may still be pending.
 function Get-HybridFindingDetail {
-    param([Parameter(Mandatory)][string]$RunDir, [Parameter(Mandatory)][int]$Index, $Module, [hashtable]$Cache)
-    $set = Get-HybridFindingSet -RunDir $RunDir -Module $Module -Cache $Cache
+    param(
+        [Parameter(Mandatory)][string]$RunDir,
+        [Parameter(Mandatory)][int]$Index,
+        $Module,
+        [hashtable]$Cache,
+        [bool]$EnrichOn = $false,
+        [AllowNull()][AllowEmptyString()][string]$KeepKey
+    )
+    $set = Get-HybridFindingSet -RunDir $RunDir -Cache $Cache -EnrichOn $EnrichOn -KeepKey $KeepKey
     if ($null -eq $set) { throw 'findings are not available for this run yet' }
     if ($Index -lt 0 -or $Index -ge $set.Raw.Count) { throw 'no finding at that index' }
     $f = $set.Raw[$Index]
     $hint = Get-HybridVerifyHint -Module $Module -Finding $f
-    return (New-HybridFindingDetail -Finding $f -Index $Index -Enrich $set.Enrich[$Index] -VerifyHint $hint)
+    $status = Get-HybridEnrichStatus $set
+    return (New-HybridFindingDetail -Finding $f -Index $Index -Enrich (Get-HybridSetEnrich $set $Index) -VerifyHint $hint -EnrichState $status.state)
+}
+
+# --- background enrichment ----------------------------------------------------------------
+#
+# getFindings answers at once with the findings and enrichment 'pending', and starts one
+# runspace (Request-HybridEnrichment). The runspace imports the engine module, parses its own
+# copy of the findings.json text and runs Get-HybridEnrichment. The host timer polls it
+# (Step-HybridEnrichment, called from Invoke-HybridTick): the result goes into the run's set
+# and an 'enriched' event hands the page category and score per finding. One runs at a
+# time. Showing another run, starting a scan or closing the window stops it; a stopped or
+# replaced enrichment never writes into the cache. Nothing here waits for the runspace: it
+# is opened, stopped and disposed without blocking, and parked until it can be disposed.
+
+function Test-HybridEnrichOn {
+    param([Parameter(Mandatory)][hashtable]$Context)
+    return [bool]$Context.EnrichModulePath
+}
+
+function Get-HybridEnrichKey {
+    param([Parameter(Mandatory)][hashtable]$Context)
+    if ($null -ne $Context.Enrich) { return [string]$Context.Enrich.Key }
+    return ''
+}
+
+function Write-HybridContextLog {
+    param([Parameter(Mandatory)][hashtable]$Context, [AllowNull()][AllowEmptyString()][string]$Text)
+    if ($Context.Log -is [scriptblock]) { try { & $Context.Log $Text } catch { } }
+}
+
+# The script the enrichment runspace runs. Its functions come from this file (see
+# New-HybridEnrichRunner); nothing in it comes from the page.
+function Get-HybridEnrichScript {
+    return {
+        param($modulePath, $text)
+        $name = [IO.Path]::GetFileNameWithoutExtension($modulePath)
+        # Without the try, -ErrorAction Stop only ends this statement and the script goes on.
+        $mods = @()
+        try { $mods = @(Import-Module -Name $modulePath -Force -PassThru -ErrorAction Stop) }
+        catch { throw ('the engine module did not load: ' + $_.Exception.Message) }
+        $engine = $null
+        foreach ($m in $mods) { if ($m.Name -eq $name) { $engine = $m; break } }
+        if ($null -eq $engine -and $mods.Count -gt 0) { $engine = $mods[0] }
+        if ($null -eq $engine) { throw 'the engine module did not load' }
+        $findings = ConvertFrom-HybridFindingsText -Text $text
+        $rows = Get-HybridEnrichment -Module $engine -Findings $findings
+        @{ Rows = $rows; Patch = (ConvertTo-HybridEnrichPatch -Rows $rows) }
+    }
+}
+
+# Default enrichment starter. Builds the runspace and the pipeline and opens the runspace
+# without waiting (Open() can take a noticeable moment on Windows PowerShell 5.1); the
+# pipeline starts on a later tick, once the runspace is open. Returns the handle.
+function New-HybridEnrichRunner {
+    param([Parameter(Mandatory)][string]$ModulePath, [AllowNull()][AllowEmptyString()][string]$Text)
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($name in @('ConvertFrom-HybridJsonText', 'ConvertFrom-HybridFindingsText', 'ConvertTo-HybridScore', 'Get-HybridEnrichment', 'ConvertTo-HybridEnrichPatch')) {
+        $def = (Get-Command -Name $name -CommandType Function -ErrorAction Stop).Definition
+        $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($name, $def)))
+    }
+    $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($iss)
+    $ps = [System.Management.Automation.PowerShell]::Create()
+    try {
+        [void]$ps.AddScript((Get-HybridEnrichScript).ToString()).AddArgument($ModulePath).AddArgument($Text)
+        $rs.OpenAsync()
+    } catch {
+        try { $ps.Dispose() } catch { }
+        try { $rs.Dispose() } catch { }
+        throw
+    }
+    return @{ Runspace = $rs; PowerShell = $ps; Async = $null; Disposed = $false }
+}
+
+# Moves a handle on and never waits. Starts the pipeline once the runspace is open. Returns
+# $null while the work goes on, else @{ Rows; Patch; Error } with Rows checked against
+# $Count (Error is $null on success).
+function Receive-HybridEnrichResult {
+    param([Parameter(Mandatory)][hashtable]$Handle, [int]$Count)
+    if ($null -eq $Handle.Async) {
+        $rsState = [string]$Handle.Runspace.RunspaceStateInfo.State
+        if ($rsState -eq 'Opened') {
+            $Handle.PowerShell.Runspace = $Handle.Runspace
+            $Handle['Async'] = $Handle.PowerShell.BeginInvoke()
+            return $null
+        }
+        if (@('Broken', 'Closing', 'Closed') -contains $rsState) {
+            $why = 'the runspace did not open'
+            $reason = $Handle.Runspace.RunspaceStateInfo.Reason
+            if ($null -ne $reason) { $why = $why + ': ' + $reason.Message }
+            return @{ Rows = $null; Patch = $null; Error = (Get-HybridSafeText $why 300) }
+        }
+        return $null
+    }
+    if (-not $Handle.Async.IsCompleted) { return $null }
+    $out = $null
+    try {
+        $out = $Handle.PowerShell.EndInvoke($Handle.Async)
+    } catch {
+        $ex = $_.Exception
+        if ($ex -is [System.Management.Automation.MethodInvocationException] -and $null -ne $ex.InnerException) { $ex = $ex.InnerException }
+        return @{ Rows = $null; Patch = $null; Error = (Get-HybridSafeText $ex.Message 300) }
+    }
+    $res = $null
+    if ($null -ne $out -and $out.Count -gt 0 -and $null -ne $out[$out.Count - 1]) { $res = $out[$out.Count - 1].PSObject.BaseObject }
+    if ($res -isnot [hashtable] -or $res['Rows'] -isnot [object[]] -or $res['Patch'] -isnot [hashtable]) {
+        return @{ Rows = $null; Patch = $null; Error = 'the enrichment returned no result' }
+    }
+    $rows = $res['Rows']
+    if ($rows.Count -ne $Count) { return @{ Rows = $null; Patch = $null; Error = ('the enrichment returned {0} results for {1} findings' -f $rows.Count, $Count) } }
+    return @{ Rows = $rows; Patch = $res['Patch']; Error = $null }
+}
+
+# True when nothing runs in the handle any more, so disposing it does not wait.
+function Test-HybridEnrichHandleIdle {
+    param([Parameter(Mandatory)][hashtable]$Handle)
+    try {
+        if ($null -eq $Handle.Async) {
+            return (@('Opening', 'Connecting') -notcontains [string]$Handle.Runspace.RunspaceStateInfo.State)
+        }
+        return (@('Completed', 'Failed', 'Stopped') -contains [string]$Handle.PowerShell.InvocationStateInfo.State)
+    } catch {
+        return $true
+    }
+}
+
+# Asks the pipeline to stop and returns at once (BeginStop). A runspace that is still
+# opening has no pipeline yet; it is disposed once it is open.
+function Stop-HybridEnrichHandle {
+    param([Parameter(Mandatory)][hashtable]$Handle)
+    if ($null -eq $Handle.Async) { return }
+    try { [void]$Handle.PowerShell.BeginStop($null, $null) } catch { }
+}
+
+# Disposes an idle handle and returns $true; a busy one is left alone and $false returned.
+function Remove-HybridEnrichHandle {
+    param([Parameter(Mandatory)][hashtable]$Handle)
+    if ($Handle.Disposed) { return $true }
+    if (-not (Test-HybridEnrichHandleIdle -Handle $Handle)) { return $false }
+    try { $Handle.PowerShell.Dispose() } catch { }
+    try { $Handle.Runspace.Dispose() } catch { }
+    $Handle['Disposed'] = $true
+    return $true
+}
+
+# Disposes the parked handles that have stopped. Returns how many are still parked.
+function Remove-HybridParkedEnrichment {
+    param([Parameter(Mandatory)][hashtable]$Context)
+    $keep = New-Object System.Collections.Generic.List[object]
+    foreach ($h in @($Context.EnrichParked.ToArray())) {
+        if (-not (Remove-HybridEnrichHandle -Handle $h)) { $keep.Add($h) }
+    }
+    $Context.EnrichParked.Clear()
+    foreach ($h in $keep) { $Context.EnrichParked.Add($h) }
+    return $Context.EnrichParked.Count
+}
+
+# Stops the running enrichment, if any, without waiting. Its set leaves the cache, so the
+# next getFindings for that run reads the file again and starts over; its handle is disposed
+# or parked. Posts an 'enriched' event with state 'cancelled' unless NoEvent is given.
+function Stop-HybridEnrichment {
+    param([Parameter(Mandatory)][hashtable]$Context, [string]$Reason = 'stopped', [switch]$NoEvent)
+    $job = $Context.Enrich
+    if ($null -eq $job) { return }
+    $Context['Enrich'] = $null
+    $set = $job.Set
+    if ($Context.Cache.ContainsKey($job.Key) -and [object]::ReferenceEquals($Context.Cache[$job.Key], $set)) { $Context.Cache.Remove($job.Key) }
+    $set['EnrichState'] = 'pending'
+    $set['Token'] = $null
+    Stop-HybridEnrichHandle -Handle $job.Handle
+    if (-not (Remove-HybridEnrichHandle -Handle $job.Handle)) { $Context.EnrichParked.Add($job.Handle) }
+    Write-HybridContextLog $Context ('enrichment stopped for ' + $job.Run + ': ' + $Reason)
+    if (-not $NoEvent) {
+        $d = [ordered]@{ run = $job.Run; state = 'cancelled'; count = [int]$job.Count; error = $null; version = $job.Token }
+        Send-HybridContextEvent -Context $Context -Event (New-HybridEvent -Type 'enriched' -Data $d)
+    }
+}
+
+# getFindings calls this with the set the page is about to show ($null for a run without
+# findings.json). An enrichment for any other set is stopped first. Then, if this set still
+# waits for one, it is started. A starter that fails marks the set failed, so the same reply
+# carries the error.
+function Request-HybridEnrichment {
+    param([Parameter(Mandatory)][hashtable]$Context, $Set, [AllowNull()][AllowEmptyString()][string]$Run)
+    $job = $Context.Enrich
+    if ($null -ne $job -and -not [object]::ReferenceEquals($job.Set, $Set)) {
+        Stop-HybridEnrichment -Context $Context -Reason 'another run was opened'
+    }
+    if ($null -eq $Set -or $Set.EnrichState -ne 'pending') { return }
+    if (-not (Test-HybridEnrichOn $Context)) {
+        $Set['EnrichState'] = 'off'
+        $Set['Text'] = $null
+        return
+    }
+    $starter = $Context.EnrichStarter
+    if ($starter -isnot [scriptblock]) { $starter = { param($mp, $tx) New-HybridEnrichRunner -ModulePath $mp -Text $tx } }
+    $handle = $null
+    $why = $null
+    try { $handle = & $starter ([string]$Context.EnrichModulePath) ([string]$Set.Text) } catch { $why = $_.Exception.Message }
+    if ($null -eq $why -and $handle -isnot [hashtable]) { $why = 'the starter returned no handle' }
+    $Set['Text'] = $null
+    if ($null -ne $why) {
+        $Set['EnrichState'] = 'failed'
+        $Set['EnrichError'] = 'the background work did not start: ' + (Get-HybridSafeText $why 300)
+        Write-HybridContextLog $Context ('enrichment did not start for ' + $Run + ': ' + $why)
+        return
+    }
+    $token = [guid]::NewGuid().ToString('N')
+    $Set['Token'] = $token
+    $Set['EnrichState'] = 'running'
+    $j = @{}
+    $j['Token'] = $token
+    $j['Key'] = [string]$Set.Key
+    $j['Run'] = [string]$Run
+    $j['Set'] = $Set
+    $j['Handle'] = $handle
+    $j['Count'] = @($Set.Raw).Count
+    $j['StartedAt'] = [datetime]::Now
+    $Context['Enrich'] = $j
+    Write-HybridContextLog $Context ('enrichment started for ' + $Run + ' (' + $j.Count + ' findings)')
+    if ($Context.OnEnrichStarted -is [scriptblock]) { & $Context.OnEnrichStarted $j }
+}
+
+# One timer tick for enrichment. A finished result is applied only while its set is still
+# the cached one with the same token (by run folder); otherwise it is dropped, started over
+# on the set read again, and the page told to read the run again (state 'reread'). Errors
+# become state 'failed' with the message. Also disposes parked handles that have stopped.
+function Step-HybridEnrichment {
+    param([Parameter(Mandatory)][hashtable]$Context, [datetime]$Now = [datetime]::Now)
+    $out = New-Object System.Collections.Generic.List[object]
+    $job = $Context.Enrich
+    if ($null -ne $job) {
+        $res = $null
+        try { $res = Receive-HybridEnrichResult -Handle $job.Handle -Count $job.Count }
+        catch { $res = @{ Rows = $null; Patch = $null; Error = (Get-HybridSafeText $_.Exception.Message 300) } }
+        $limit = [double]$Context.EnrichTimeoutSec
+        if ($null -eq $res -and $limit -gt 0 -and ($Now - $job.StartedAt).TotalSeconds -ge $limit) {
+            Stop-HybridEnrichHandle -Handle $job.Handle
+            $res = @{ Rows = $null; Patch = $null; Error = ('did not finish within {0} s' -f [int]$limit) }
+        }
+        if ($null -ne $res) {
+            $Context['Enrich'] = $null
+            if (-not (Remove-HybridEnrichHandle -Handle $job.Handle)) { $Context.EnrichParked.Add($job.Handle) }
+            $set = $job.Set
+            $current = $Context.Cache.ContainsKey($job.Key) -and [object]::ReferenceEquals($Context.Cache[$job.Key], $set) -and ($set.Token -eq $job.Token)
+            if (-not $current) {
+                Write-HybridContextLog $Context ('enrichment result for ' + $job.Run + ' dropped: the run was read again')
+                # findings.json changed and was read again while this ran: start over on the
+                # new set, so the page still gets its 'enriched' event for this run.
+                $again = $null
+                if ($Context.Cache.ContainsKey($job.Key)) { $again = $Context.Cache[$job.Key] }
+                if ($null -ne $again -and $again.EnrichState -eq 'pending') { Request-HybridEnrichment -Context $Context -Set $again -Run $job.Run }
+                # The page may still wait on this version and never learns the new one: tell
+                # it to read the run again (new list, new version or state).
+                $d = [ordered]@{ run = $job.Run; state = 'reread'; count = [int]$job.Count; error = $null; version = $job.Token }
+                $out.Add((New-HybridEvent -Type 'enriched' -Data $d))
+            } else {
+                $d = [ordered]@{ run = $job.Run; state = 'ready'; count = [int]$job.Count; error = $null; version = $job.Token }
+                if ($res.Error) {
+                    $set['EnrichState'] = 'failed'
+                    $set['EnrichError'] = [string]$res.Error
+                    $d['state'] = 'failed'
+                    $d['error'] = [string]$res.Error
+                    Write-HybridContextLog $Context ('enrichment failed for ' + $job.Run + ': ' + $res.Error)
+                } else {
+                    $set['Enrich'] = $res.Rows
+                    $set['EnrichState'] = 'ready'
+                    # Category and score of every finding, already compact (see
+                    # ConvertTo-HybridEnrichPatch): the page patches its list in place.
+                    $d['names'] = $res.Patch['Names']
+                    $d['cats'] = [string]$res.Patch['Cats']
+                    $d['scores'] = [string]$res.Patch['Scores']
+                    Write-HybridContextLog $Context ('enrichment done for ' + $job.Run + ' in ' + [int]($Now - $job.StartedAt).TotalSeconds + ' s')
+                }
+                $out.Add((New-HybridEvent -Type 'enriched' -Data $d))
+            }
+        }
+    }
+    [void](Remove-HybridParkedEnrichment -Context $Context)
+    return $out.ToArray()
 }
 
 # --- command handlers ---------------------------------------------------------------------
 
 # The state shared by the handlers and the timer tick. Dialogs, folder opening, the event
-# sink and the job starter are injected by the host; the defaults refuse.
+# sink and the job starter are injected by the host; the defaults refuse. Enrichment is on
+# when EnrichModulePath names the engine module the background runspace imports.
 function New-HybridContext {
-    param([Parameter(Mandatory)][string]$Root, $Module)
+    param([Parameter(Mandatory)][string]$Root, $Module, [AllowNull()][AllowEmptyString()][string]$EnrichModulePath)
     $ctx = @{}
     $ctx['Root'] = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
     $ctx['Module'] = $Module
@@ -945,6 +1353,13 @@ function New-HybridContext {
     $ctx['Post'] = $null
     $ctx['OnScanStarted'] = $null
     $ctx['JobStarter'] = $null
+    $ctx['EnrichModulePath'] = $EnrichModulePath
+    $ctx['EnrichStarter'] = $null
+    $ctx['EnrichTimeoutSec'] = 900
+    $ctx['Enrich'] = $null
+    $ctx['EnrichParked'] = New-Object System.Collections.Generic.List[object]
+    $ctx['OnEnrichStarted'] = $null
+    $ctx['Log'] = $null
     return $ctx
 }
 
@@ -994,6 +1409,7 @@ function Get-HybridHandlerTable {
         $ctx['Scan'] = $scan
         $ctx['LastRun'] = $scan.Run
         Send-HybridContextEvent -Context $ctx -Event (New-HybridStateEvent -Scan $scan)
+        Stop-HybridEnrichment -Context $ctx -Reason 'a new scan started'
         if ($ctx.OnScanStarted -is [scriptblock]) { & $ctx.OnScanStarted $scan }
         return [ordered]@{ run = $scan.Run; outDir = $scan.OutDir; total = [int]$scan.Total }
     }
@@ -1010,28 +1426,40 @@ function Get-HybridHandlerTable {
         foreach ($e in @(Stop-HybridScan -Scan $ctx.Scan)) { Send-HybridContextEvent -Context $ctx -Event $e }
         return [ordered]@{ cancelled = $true }
     }
+    # Answers at once: category and CVSS come from the background enrichment, which this
+    # starts (or stops, for a run the page no longer shows). enrichment.state tells the
+    # page whether they are pending, ready, failed or off.
     $h['getFindings'] = {
         param($a, $ctx)
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
         $r = [ordered]@{ run = $null; outDir = $null; complete = $false }
         $r['findings'] = @()
+        $set = $null
+        $run = $null
         if ($null -ne $t) {
+            $run = $t.Run
             $r['run'] = $t.Run
             $r['outDir'] = $t.Dir
             $running = (Test-HybridScanActive $ctx.Scan) -and ($ctx.Scan.Run -eq $t.Run)
             $complete = (-not $running) -and [IO.File]::Exists([IO.Path]::Combine($t.Dir, 'findings.json'))
             $r['complete'] = $complete
-            if ($complete) { $r['findings'] = Get-HybridFindings -RunDir $t.Dir -Module $ctx.Module -Cache $ctx.Cache }
+            if ($complete) {
+                $set = Get-HybridFindingSet -RunDir $t.Dir -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
+                $r['findings'] = Get-HybridFindingSummaries -Set $set
+            }
         }
+        Request-HybridEnrichment -Context $ctx -Set $set -Run $run
+        $r['enrichment'] = Get-HybridEnrichStatus $set
         $r['recentRuns'] = Get-HybridRecentRuns -Root $ctx.Root -Max 20
         if ($null -ne $t) { $r['reports'] = Get-HybridReportAvailability -RunDir $t.Dir } else { $r['reports'] = $null }
         return $r
     }
+    # Never starts or stops enrichment: only getFindings (the run the page shows) does.
     $h['getFinding'] = {
         param($a, $ctx)
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
         if ($null -eq $t) { throw 'no run is loaded' }
-        $d = Get-HybridFindingDetail -RunDir $t.Dir -Index ([int]$a['index']) -Module $ctx.Module -Cache $ctx.Cache
+        $d = Get-HybridFindingDetail -RunDir $t.Dir -Index ([int]$a['index']) -Module $ctx.Module -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
         return [ordered]@{ finding = $d }
     }
     $h['openOutputFolder'] = {
@@ -1073,7 +1501,7 @@ function Remove-HybridParkedJobs {
 }
 
 # One tick of the host timer. Posts the events and returns $true while the timer is still
-# needed (a scan runs or a parked job has not finished yet).
+# needed (a scan or an enrichment runs, or a parked job or runspace has not stopped yet).
 function Invoke-HybridTick {
     param([Parameter(Mandatory)][hashtable]$Context)
     $scan = $Context.Scan
@@ -1081,15 +1509,20 @@ function Invoke-HybridTick {
         foreach ($e in @(Step-HybridScan -Scan $scan)) { Send-HybridContextEvent -Context $Context -Event $e }
         if ($null -ne $scan.ParkedJob) { $Context.Parked.Add($scan.ParkedJob); $scan['ParkedJob'] = $null }
     }
+    foreach ($e in @(Step-HybridEnrichment -Context $Context)) { Send-HybridContextEvent -Context $Context -Event $e }
     $left = Remove-HybridParkedJobs -Context $Context
-    return [bool]((Test-HybridScanActive $Context.Scan) -or $left -gt 0)
+    $busy = ($null -ne $Context.Enrich) -or ($Context.EnrichParked.Count -gt 0)
+    return [bool]((Test-HybridScanActive $Context.Scan) -or $left -gt 0 -or $busy)
 }
 
-# Called from FormClosing after the user agreed. Stops the worker, removes what can be
-# removed without blocking and deletes the pause flag. Returns $true when a job object is
-# still alive, so the host should end the process instead of waiting on it.
+# Called from FormClosing after the user agreed. Stops the worker and the enrichment,
+# removes what can be removed without blocking and deletes the pause flag. Returns $true
+# when a job object or an enrichment runspace is still busy, so the host should end the
+# process instead of waiting on it.
 function Close-HybridContext {
     param([Parameter(Mandatory)][hashtable]$Context)
+    Stop-HybridEnrichment -Context $Context -Reason 'the window is closing' -NoEvent
+    $busyRunspaces = Remove-HybridParkedEnrichment -Context $Context
     $scan = $Context.Scan
     if ($null -ne $scan) {
         if (Test-HybridScanActive $scan) {
@@ -1110,5 +1543,5 @@ function Close-HybridContext {
         $scan['Finished'] = $true
     }
     $left = Remove-HybridParkedJobs -Context $Context
-    return [bool]($left -gt 0)
+    return [bool]($left -gt 0 -or $busyRunspaces -gt 0)
 }

@@ -464,17 +464,38 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
         }
 
         It 'enriches through the module scope, each value on its own' {
-            $s = Get-HybridFindings -RunDir $script:FDir -Module $script:FakeModule -Cache @{}
+            # Get-HybridEnrichment runs in the background runspace; here it is called directly.
+            $raw = ConvertFrom-HybridFindingsText -Text ([IO.File]::ReadAllText([IO.Path]::Combine($script:FDir, 'findings.json')))
+            $rows = Get-HybridEnrichment -Module $script:FakeModule -Findings $raw
+            $rows.Count | Should -Be 3
+            @($rows[0].Category) | Should -Be @('area-x', 'da-y')
+            $rows[0].Score | Should -Be 7.5
+            $rows[0].Cvss -is [hashtable] | Should -BeTrue     # plain data, no engine objects
+            $rows[0].Cvss['Assurance'] | Should -BeExactly 'Lead'
+            @($rows[1].Category).Count | Should -Be 0          # category threw, CVSS still there
+            $rows[1].Score | Should -Be 7.5
+            $rows[2].Score | Should -BeNullOrEmpty             # INFO has no score
+            $rows[2].Cvss['Display'] | Should -BeExactly 'N/A (informational)'
+            $p = ConvertTo-HybridEnrichPatch -Rows $rows
+            @($p.Names) | Should -Be @('area-x', 'da-y')
+            $p.Cats | Should -BeExactly '0,1;;0,1'
+            $p.Scores | Should -BeExactly '7.5;7.5;'
+        }
+
+        It 'reads findings without working out category or CVSS' {
+            $s = Get-HybridFindings -RunDir $script:FDir -Cache @{} -EnrichOn $true
             $s.Count | Should -Be 3
-            @($s[0]['category']) | Should -Be @('area-x', 'da-y')
-            $s[0]['cvss'] | Should -Be 7.5
-            @($s[1]['category']).Count | Should -Be 0          # category threw, CVSS still there
-            $s[1]['cvss'] | Should -Be 7.5
-            $s[2]['cvss'] | Should -BeNullOrEmpty             # INFO has no score
+            @($s[0]['category']).Count | Should -Be 0
+            $s[0]['cvss'] | Should -BeNullOrEmpty
+            $set = Get-HybridFindingSet -RunDir $script:FDir -Cache @{} -EnrichOn $true
+            $set.EnrichState | Should -BeExactly 'pending'
+            $set.Text | Should -Not -BeNullOrEmpty
+            (Get-HybridEnrichStatus $set).state | Should -BeExactly 'pending'
+            (Get-HybridFindingSet -RunDir $script:FDir -Cache @{}).EnrichState | Should -BeExactly 'off'
         }
 
         It 'puts evidence in the summary row, joined and capped, so search can cover it' {
-            $s = Get-HybridFindings -RunDir $script:FDir -Module $null -Cache @{}
+            $s = Get-HybridFindings -RunDir $script:FDir -Cache @{}
             $s[0]['evidence'] | Should -BeExactly "e1`ne2"
             $s[1]['evidence'] | Should -BeExactly ''
             $long = New-HybridFindingSummary -Finding ([pscustomobject]@{ RuleId = 'r'; Evidence = ('x' * 5000) + 'TAIL' }) -Index 0 -Enrich $null
@@ -484,7 +505,13 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
         }
 
         It 'builds the detail object with CVSS and the verification hint' {
-            $d = Get-HybridFindingDetail -RunDir $script:FDir -Index 0 -Module $script:FakeModule -Cache @{}
+            $cache = @{}
+            $set = Get-HybridFindingSet -RunDir $script:FDir -Cache $cache -EnrichOn $true
+            $set['Enrich'] = Get-HybridEnrichment -Module $script:FakeModule -Findings $set.Raw
+            $set['EnrichState'] = 'ready'
+            $d = Get-HybridFindingDetail -RunDir $script:FDir -Index 0 -Module $script:FakeModule -Cache $cache -EnrichOn $true
+            $d['enrichment'] | Should -BeExactly 'ready'
+            @($d['category']) | Should -Be @('area-x', 'da-y')
             $d['ruleId'] | Should -BeExactly 'rule.high'
             $d['evidence'] | Should -BeExactly "e1`ne2"
             @($d['affected']) | Should -Be @('single.dll')
@@ -501,6 +528,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             $d['cvss'] | Should -BeNullOrEmpty
             $d['verifyHint'] | Should -BeNullOrEmpty
             @($d['category']).Count | Should -Be 0
+            $d['enrichment'] | Should -BeExactly 'off'
         }
 
         It 'refuses an index past the end' {
@@ -993,6 +1021,422 @@ function Invoke-TcpkAudit {
             Test-HybridProcessAlive -Id $worker | Should -BeFalse
             # The job object may not have noticed the dead worker yet; it is parked, not waited on.
             if ($null -ne $scan.ParkedJob) { $script:ParkedForCleanup = $scan.ParkedJob }
+        }
+    }
+
+    Context 'background enrichment' {
+        BeforeAll {
+            $script:ERoot = & $script:NewTool 'enrich'
+            $quick = @(
+                [pscustomobject]@{ RuleId = 'a'; Severity = 'HIGH'; Confidence = 'Confirmed'; Title = 'qa' }
+                [pscustomobject]@{ RuleId = 'b'; Severity = 'LOW'; Confidence = 'Inferred'; Title = 'qb' }
+            )
+            $script:QuickRun = 'quick_2026-12-11_11-00-01'
+            $script:SlowRun = 'slow_2026-12-11_11-00-02'
+            $script:QuickDir = & $script:NewRun $script:ERoot $script:QuickRun $quick
+            [void](& $script:NewRun $script:ERoot $script:SlowRun @([pscustomobject]@{ RuleId = 'slow'; Severity = 'HIGH'; Title = 's' }))
+
+            # Engine stand-ins on disk, imported by the runspace like the real module. The
+            # functions are private. A 'slow' rule keeps the runspace busy until stopped.
+            $engDir = Join-Path $TestDrive 'fake-engine'
+            [void][IO.Directory]::CreateDirectory($engDir)
+            $script:EngineOk = Join-Path $engDir 'FakeEngine.psm1'
+            [IO.File]::WriteAllText($script:EngineOk, (@(
+                'function Get-TcpkCategoryList { param([AllowEmptyString()][string]$RuleId) if ($RuleId -eq ''slow'') { Start-Sleep -Seconds 60 }; @(''cat-'' + $RuleId) }'
+                'function Get-TcpkCvssVector { param($Finding) [pscustomobject]@{ Score = 6.1; Rating = ''Medium''; Vector = ''CVSS:3.1/AV:L''; Display = ''6.1 Medium''; Assurance = ''Lead'' } }'
+                'Export-ModuleMember -Function @()'
+            ) -join "`n"))
+            $script:EngineBroken = Join-Path $engDir 'BrokenEngine.psm1'
+            [IO.File]::WriteAllText($script:EngineBroken, "throw 'engine import failed on purpose <b>'")
+
+            # A context whose events and runspace handles the test can see.
+            $script:NewEnrichCtx = {
+                param([string]$EnginePath)
+                $script:EEvents = New-Object System.Collections.Generic.List[object]
+                $script:EHandles = New-Object System.Collections.Generic.List[object]
+                $script:ELog = New-Object System.Collections.Generic.List[string]
+                $c = New-HybridContext -Root $script:ERoot -EnrichModulePath $EnginePath
+                $c['Post'] = { param($ev) $script:EEvents.Add($ev) }
+                $c['Log'] = { param($line) $script:ELog.Add([string]$line) }
+                $c['EnrichStarter'] = { param($mp, $tx) $hd = New-HybridEnrichRunner -ModulePath $mp -Text $tx; $script:EHandles.Add($hd); $hd }
+                return $c
+            }
+            # Ticks like the host timer until the tick lets the timer stop, or $Until is true.
+            $script:Pump = {
+                param($C, [int]$Seconds = 60, [scriptblock]$Until)
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
+                    $keep = Invoke-HybridTick -Context $C
+                    if ($null -ne $Until) { if (& $Until) { return $true } } elseif (-not $keep) { return $true }
+                    Start-Sleep -Milliseconds 50
+                }
+                return $false
+            }
+            # Closes like the window does, then waits for the parked runspaces to go.
+            $script:Finish = {
+                param($C)
+                [void](Close-HybridContext -Context $C)
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                while ((Remove-HybridParkedEnrichment -Context $C) -gt 0 -and $sw.Elapsed.TotalSeconds -lt 30) { Start-Sleep -Milliseconds 50 }
+                $C.EnrichParked.Count | Should -Be 0
+            }
+            $script:Enriched = { @($script:EEvents | Where-Object { $_['type'] -eq 'enriched' }) }
+            $script:GetRun = {
+                param($C, [string]$Run, [string]$Id = 'e')
+                $j = '{"id":"' + $Id + '","cmd":"getFindings","args":{"run":"' + $Run + '"}}'
+                return (& $script:Send $j (Get-HybridHandlerTable) $C)
+            }
+        }
+
+        It 'answers pending at once, then posts ready with category and score and disposes the runspace' {
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $r = & $script:GetRun $ctx $script:QuickRun 'e1'
+            $r.type | Should -BeExactly 'result'
+            $r.data.enrichment.state | Should -BeExactly 'pending'
+            $r.data.enrichment.version | Should -Match '^[0-9a-f]{32}$'
+            @($r.data.findings).Count | Should -Be 2
+            @($r.data.findings[0].category).Count | Should -Be 0
+            $r.data.findings[0].cvss | Should -BeNullOrEmpty
+            $null -ne $ctx.Enrich | Should -BeTrue
+            Invoke-HybridTick -Context $ctx | Should -BeTrue          # the timer keeps going
+
+            & $script:Pump $ctx | Should -BeTrue
+            $ev = @(& $script:Enriched)
+            $ev.Count | Should -Be 1
+            $e = (ConvertTo-HybridJson $ev[0]) | ConvertFrom-Json
+            $e.data.run | Should -BeExactly $script:QuickRun
+            $e.data.state | Should -BeExactly 'ready'
+            $e.data.version | Should -BeExactly $r.data.enrichment.version
+            @($e.data.names) | Should -Be @('cat-a', 'cat-b')
+            $e.data.cats | Should -BeExactly '0;1'
+            $e.data.scores | Should -BeExactly '6.1;6.1'
+            $e.data.error | Should -BeNullOrEmpty
+            $script:EHandles.Count | Should -Be 1
+            $script:EHandles[0].Disposed | Should -BeTrue
+            $ctx.Enrich | Should -BeNullOrEmpty
+            $ctx.EnrichParked.Count | Should -Be 0
+            Invoke-HybridTick -Context $ctx | Should -BeFalse         # and may stop now
+
+            $r2 = & $script:GetRun $ctx $script:QuickRun 'e2'
+            $r2.data.enrichment.state | Should -BeExactly 'ready'
+            $r2.data.enrichment.version | Should -BeNullOrEmpty
+            @($r2.data.findings[0].category) | Should -Be @('cat-a')
+            $r2.data.findings[1].cvss | Should -Be 6.1
+            $script:EHandles.Count | Should -Be 1                    # not started again
+            $d = & $script:Send ('{"id":"e3","cmd":"getFinding","args":{"run":"' + $script:QuickRun + '","index":1}}') (Get-HybridHandlerTable) $ctx
+            $d.data.finding.enrichment | Should -BeExactly 'ready'
+            $d.data.finding.cvss.score | Should -Be 6.1
+            $d.data.finding.cvss.assurance | Should -BeExactly 'Lead'
+            & $script:Finish $ctx
+        }
+
+        It 'shows the detail as pending while the work runs, and getFinding never starts it' {
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $d = & $script:Send ('{"id":"p0","cmd":"getFinding","args":{"run":"' + $script:SlowRun + '","index":0}}') (Get-HybridHandlerTable) $ctx
+            $d.data.finding.enrichment | Should -BeExactly 'pending'
+            $script:EHandles.Count | Should -Be 0
+            $r = & $script:GetRun $ctx $script:SlowRun 'p1'
+            $r.data.enrichment.state | Should -BeExactly 'pending'
+            & $script:Pump $ctx 30 { $null -ne $script:EHandles[0].Async } | Should -BeTrue
+            $d = & $script:Send ('{"id":"p2","cmd":"getFinding","args":{"run":"' + $script:SlowRun + '","index":0}}') (Get-HybridHandlerTable) $ctx
+            $d.data.finding.enrichment | Should -BeExactly 'pending'
+            @($d.data.finding.category).Count | Should -Be 0
+            $d.data.finding.cvss | Should -BeNullOrEmpty
+            $null -ne $ctx.Enrich | Should -BeTrue                  # still the same work
+            $script:EHandles.Count | Should -Be 1
+            & $script:Finish $ctx
+            $script:EHandles[0].Disposed | Should -BeTrue
+        }
+
+        It 'switching runs stops the old work: cancelled event, its result never applied, its runspace disposed' {
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $rA = & $script:GetRun $ctx $script:SlowRun 's1'
+            $vA = $rA.data.enrichment.version
+            & $script:Pump $ctx 30 { $null -ne $script:EHandles[0].Async } | Should -BeTrue
+            $setA = $ctx.Enrich.Set
+            $rB = & $script:GetRun $ctx $script:QuickRun 's2'
+            $rB.data.enrichment.state | Should -BeExactly 'pending'
+            $rB.data.enrichment.version | Should -Not -Be $vA
+            $ev = @(& $script:Enriched)
+            $ev.Count | Should -Be 1                                 # posted before the reply
+            $ev[0]['data']['run'] | Should -BeExactly $script:SlowRun
+            $ev[0]['data']['state'] | Should -BeExactly 'cancelled'
+            $ev[0]['data']['version'] | Should -BeExactly $vA
+            $ctx.Enrich.Run | Should -BeExactly $script:QuickRun
+            @($ctx.Cache.Values | Where-Object { [object]::ReferenceEquals($_, $setA) }).Count | Should -Be 0
+
+            & $script:Pump $ctx | Should -BeTrue
+            $ev = @(& $script:Enriched)
+            $ev.Count | Should -Be 2
+            $ev[1]['data']['run'] | Should -BeExactly $script:QuickRun
+            $ev[1]['data']['state'] | Should -BeExactly 'ready'
+            @($ev | Where-Object { $_['data']['run'] -eq $script:SlowRun -and $_['data']['state'] -ne 'cancelled' }).Count | Should -Be 0
+            $setA.Enrich | Should -BeNullOrEmpty
+            $setA.EnrichState | Should -Not -Be 'ready'
+            $script:EHandles[0].Disposed | Should -BeTrue
+            $script:EHandles[0].PowerShell.InvocationStateInfo.State | Should -Be 'Stopped'
+            $script:EHandles[1].Disposed | Should -BeTrue
+            $ctx.EnrichParked.Count | Should -Be 0
+
+            # Back to the stopped run: read again and started over with a new version.
+            $rA2 = & $script:GetRun $ctx $script:SlowRun 's3'
+            $rA2.data.enrichment.state | Should -BeExactly 'pending'
+            $rA2.data.enrichment.version | Should -Not -Be $vA
+            $script:EHandles.Count | Should -Be 3
+            & $script:Finish $ctx
+        }
+
+        It 'drops a result whose run was read again, and starts over on the new findings' {
+            $root = & $script:NewTool 'enrich-stale'
+            $run = 'stale_2026-12-11_11-00-03'
+            $dir = & $script:NewRun $root $run @([pscustomobject]@{ RuleId = 'a'; Severity = 'HIGH'; Title = 'x' })
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $ctx['Root'] = [IO.Path]::GetFullPath($root)
+            $r = & $script:GetRun $ctx $run 'd1'
+            $v1 = $r.data.enrichment.version
+            $old = $ctx.Enrich.Set
+            # findings.json changes while the work runs; getFinding reads it again.
+            [void](& $script:NewRun $root $run @(
+                [pscustomobject]@{ RuleId = 'c'; Severity = 'HIGH'; Title = 'x2' }
+                [pscustomobject]@{ RuleId = 'c'; Severity = 'LOW'; Title = 'y2' }
+            ))
+            [IO.File]::SetLastWriteTimeUtc([IO.Path]::Combine($dir, 'findings.json'), [datetime]::UtcNow.AddMinutes(1))
+            $d = & $script:Send ('{"id":"d2","cmd":"getFinding","args":{"run":"' + $run + '","index":1}}') (Get-HybridHandlerTable) $ctx
+            $d.data.finding.title | Should -BeExactly 'y2'
+            $d.data.finding.enrichment | Should -BeExactly 'pending'
+
+            & $script:Pump $ctx | Should -BeTrue
+            @($script:ELog | Where-Object { $_ -like '*dropped*' }).Count | Should -Be 1
+            $old.Enrich | Should -BeNullOrEmpty                     # never written into
+            $ev = @(& $script:Enriched)
+            $ev.Count | Should -Be 2
+            # The page still waits on v1: it is told to read the run again.
+            $ev[0]['data']['state'] | Should -BeExactly 'reread'
+            $ev[0]['data']['version'] | Should -BeExactly $v1
+            $ev[0]['data']['run'] | Should -BeExactly $run
+            $ev[0]['data'].Contains('cats') | Should -BeFalse
+            $ev[1]['data']['state'] | Should -BeExactly 'ready'
+            $ev[1]['data']['version'] | Should -Not -Be $v1
+            $ev[1]['data']['count'] | Should -Be 2
+            $ev[1]['data']['cats'] | Should -BeExactly '0;0'
+            @($ev[1]['data']['names']) | Should -Be @('cat-c')
+            $script:EHandles.Count | Should -Be 2
+            @($script:EHandles | Where-Object { -not $_.Disposed }).Count | Should -Be 0
+            & $script:Finish $ctx
+        }
+
+        It 'a restarted enrichment that fails still reaches the page, through the reread event' {
+            $root = & $script:NewTool 'enrich-stale-fail'
+            $run = 'stalef_2026-12-11_11-00-04'
+            $dir = & $script:NewRun $root $run @([pscustomobject]@{ RuleId = 'a'; Severity = 'HIGH'; Title = 'x' })
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $ctx['Root'] = [IO.Path]::GetFullPath($root)
+            $r = & $script:GetRun $ctx $run 'h1'
+            $v1 = $r.data.enrichment.version
+            [void](& $script:NewRun $root $run @(
+                [pscustomobject]@{ RuleId = 'c'; Severity = 'HIGH'; Title = 'x2' }
+                [pscustomobject]@{ RuleId = 'c'; Severity = 'LOW'; Title = 'y2' }
+            ))
+            [IO.File]::SetLastWriteTimeUtc([IO.Path]::Combine($dir, 'findings.json'), [datetime]::UtcNow.AddMinutes(1))
+            [void](& $script:Send ('{"id":"h2","cmd":"getFinding","args":{"run":"' + $run + '","index":0}}') (Get-HybridHandlerTable) $ctx)
+            # The restart imports an engine that throws.
+            $ctx['EnrichModulePath'] = $script:EngineBroken
+            & $script:Pump $ctx | Should -BeTrue
+            $ev = @(& $script:Enriched)
+            $ev.Count | Should -Be 2
+            $ev[0]['data']['state'] | Should -BeExactly 'reread'
+            $ev[0]['data']['version'] | Should -BeExactly $v1
+            $ev[1]['data']['state'] | Should -BeExactly 'failed'
+            $ev[1]['data']['version'] | Should -Not -Be $v1
+            # What the page gets when it reads the run again after 'reread'.
+            $r2 = & $script:GetRun $ctx $run 'h3'
+            $r2.data.enrichment.state | Should -BeExactly 'failed'
+            $r2.data.enrichment.error | Should -BeLike '*engine import failed on purpose*'
+            @($r2.data.findings).Count | Should -Be 2
+            $script:EHandles.Count | Should -Be 2
+            & $script:Finish $ctx
+            @($script:EHandles | Where-Object { -not $_.Disposed }).Count | Should -Be 0
+        }
+
+        It 'a run read again with no findings left still tells the page to read it again' {
+            $root = & $script:NewTool 'enrich-stale-empty'
+            $run = 'stalee_2026-12-11_11-00-05'
+            $dir = & $script:NewRun $root $run @([pscustomobject]@{ RuleId = 'a'; Severity = 'HIGH'; Title = 'x' })
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $ctx['Root'] = [IO.Path]::GetFullPath($root)
+            $r = & $script:GetRun $ctx $run 'k1'
+            $v1 = $r.data.enrichment.version
+            [IO.File]::WriteAllText([IO.Path]::Combine($dir, 'findings.json'), '[]')
+            [IO.File]::SetLastWriteTimeUtc([IO.Path]::Combine($dir, 'findings.json'), [datetime]::UtcNow.AddMinutes(1))
+            $d = & $script:Send ('{"id":"k2","cmd":"getFinding","args":{"run":"' + $run + '","index":0}}') (Get-HybridHandlerTable) $ctx
+            $d.type | Should -BeExactly 'error'
+            & $script:Pump $ctx | Should -BeTrue
+            $ev = @(& $script:Enriched)
+            $ev.Count | Should -Be 1
+            $ev[0]['data']['state'] | Should -BeExactly 'reread'
+            $ev[0]['data']['version'] | Should -BeExactly $v1
+            $script:EHandles.Count | Should -Be 1                    # nothing left to work out
+            $r2 = & $script:GetRun $ctx $run 'k3'
+            $r2.data.enrichment.state | Should -BeExactly 'ready'
+            @($r2.data.findings).Count | Should -Be 0
+            & $script:Finish $ctx
+        }
+
+        It 'stops the work when a new scan starts' {
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $mod = [IO.Path]::Combine($script:ERoot, 'TCPK')
+            [void][IO.Directory]::CreateDirectory($mod)
+            [IO.File]::WriteAllText([IO.Path]::Combine($mod, 'TCPK.psd1'), '@{}')
+            $target = Join-Path $TestDrive 'enrich-target'
+            [void][IO.Directory]::CreateDirectory($target)
+            $ctx['JobStarter'] = { param($sb, $mp, $pp) [pscustomobject]@{ State = 'Running'; ChildJobs = @() } }
+            [void](& $script:GetRun $ctx $script:SlowRun 'n1')
+            $j = '{"id":"n2","cmd":"startScan","args":{"target":' + (ConvertTo-Json -InputObject $target) + ',"profile":"Quick","onlineCve":false}}'
+            $r = & $script:Send $j (Get-HybridHandlerTable) $ctx
+            $r.type | Should -BeExactly 'result'
+            $ctx.Enrich | Should -BeNullOrEmpty
+            $ev = @(& $script:Enriched)
+            $ev.Count | Should -Be 1
+            $ev[0]['data']['state'] | Should -BeExactly 'cancelled'
+            $ev[0]['data']['run'] | Should -BeExactly $script:SlowRun
+            @($script:ELog | Where-Object { $_ -like '*a new scan started*' }).Count | Should -Be 1
+            $ctx['Scan'] = $null
+            & $script:Finish $ctx
+            $script:EHandles[0].Disposed | Should -BeTrue
+        }
+
+        It 'an engine that fails to load ends as failed, with the message for the page' {
+            $ctx = & $script:NewEnrichCtx $script:EngineBroken
+            $r = & $script:GetRun $ctx $script:QuickRun 'f1'
+            $r.data.enrichment.state | Should -BeExactly 'pending'
+            & $script:Pump $ctx | Should -BeTrue
+            $ev = @(& $script:Enriched)
+            $ev.Count | Should -Be 1
+            $ev[0]['data']['state'] | Should -BeExactly 'failed'
+            $ev[0]['data']['error'] | Should -BeLike '*engine import failed on purpose <b>*'
+            $ev[0]['data'].Contains('cats') | Should -BeFalse
+            $r2 = & $script:GetRun $ctx $script:QuickRun 'f2'
+            $r2.data.enrichment.state | Should -BeExactly 'failed'
+            $r2.data.enrichment.error | Should -BeLike '*engine import failed on purpose*'
+            @($r2.data.findings).Count | Should -Be 2               # the list still shows
+            $script:EHandles.Count | Should -Be 1                    # no retry loop
+            $script:EHandles[0].Disposed | Should -BeTrue
+            $d = & $script:Send ('{"id":"f3","cmd":"getFinding","args":{"run":"' + $script:QuickRun + '","index":0}}') (Get-HybridHandlerTable) $ctx
+            $d.data.finding.enrichment | Should -BeExactly 'failed'
+            & $script:Finish $ctx
+        }
+
+        It 'a starter that throws marks the run failed in the same reply' {
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $ctx['EnrichStarter'] = { param($mp, $tx) throw 'no runspace for you' }
+            $r = & $script:GetRun $ctx $script:QuickRun 'g1'
+            $r.type | Should -BeExactly 'result'
+            $r.data.enrichment.state | Should -BeExactly 'failed'
+            $r.data.enrichment.error | Should -BeLike 'the background work did not start: *no runspace for you*'
+            $ctx.Enrich | Should -BeNullOrEmpty
+            Invoke-HybridTick -Context $ctx | Should -BeFalse
+        }
+
+        It 'refuses a result with the wrong number of rows' {
+            $text = [IO.File]::ReadAllText([IO.Path]::Combine($script:QuickDir, 'findings.json'))
+            $hd = New-HybridEnrichRunner -ModulePath $script:EngineOk -Text $text
+            $res = $null
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            while ($null -eq $res -and $sw.Elapsed.TotalSeconds -lt 30) {
+                $res = Receive-HybridEnrichResult -Handle $hd -Count 3
+                if ($null -eq $res) { Start-Sleep -Milliseconds 50 }
+            }
+            $res.Error | Should -BeExactly 'the enrichment returned 2 results for 3 findings'
+            $res.Rows | Should -BeNullOrEmpty
+            Remove-HybridEnrichHandle -Handle $hd | Should -BeTrue
+        }
+
+        It 'closing the window stops the work without waiting and disposes the runspace' {
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            [void](& $script:GetRun $ctx $script:SlowRun 'c1')
+            & $script:Pump $ctx 30 { $null -ne $script:EHandles[0].Async } | Should -BeTrue
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $force = Close-HybridContext -Context $ctx
+            $sw.ElapsedMilliseconds | Should -BeLessThan 5000         # the sleep is 60 s
+            # The host ends its own process exactly when a runspace is still stopping.
+            $force | Should -BeOfType [bool]
+            $force | Should -Be ($ctx.EnrichParked.Count -gt 0)
+            $ctx.Enrich | Should -BeNullOrEmpty
+            @(& $script:Enriched).Count | Should -Be 0                # no event while closing
+            & $script:Finish $ctx
+            $script:EHandles[0].Disposed | Should -BeTrue
+            $script:EHandles[0].PowerShell.InvocationStateInfo.State | Should -Be 'Stopped'
+        }
+
+        It 'closing while a runspace is still stopping returns true, so the host ends the process' {
+            # A handle whose pipeline does not stop at once (BeginStop is not there, the state
+            # stays Running): Close-HybridContext has to park it and say so.
+            $ctx = New-HybridContext -Root $script:ERoot -EnrichModulePath $script:EngineOk
+            $state = [pscustomobject]@{ State = 'Running' }
+            $busy = @{ Async = 1; PowerShell = [pscustomobject]@{ InvocationStateInfo = $state }; Runspace = $null; Disposed = $false }
+            $set = @{ Key = 'k'; EnrichState = 'running'; Token = 't1' }
+            $ctx.Cache['k'] = $set
+            $ctx['Enrich'] = @{ Token = 't1'; Key = 'k'; Run = $script:SlowRun; Set = $set; Handle = $busy; Count = 1; StartedAt = [datetime]::Now }
+            $force = Close-HybridContext -Context $ctx
+            $force | Should -BeOfType [bool]
+            $force | Should -BeTrue
+            $ctx.Enrich | Should -BeNullOrEmpty
+            $ctx.EnrichParked.Count | Should -Be 1
+            $ctx.Cache.ContainsKey('k') | Should -BeFalse
+            $busy.Disposed | Should -BeFalse
+            # Once it has stopped, the next close (or tick) disposes it and the host may wait.
+            $state.State = 'Stopped'
+            Close-HybridContext -Context $ctx | Should -BeFalse
+            $ctx.EnrichParked.Count | Should -Be 0
+            $busy.Disposed | Should -BeTrue
+        }
+
+        It 'gives up after the time limit and says so' {
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $ctx['EnrichTimeoutSec'] = 5
+            [void](& $script:GetRun $ctx $script:SlowRun 't1')
+            $ev = @(Step-HybridEnrichment -Context $ctx -Now ([datetime]::Now.AddSeconds(10)))
+            @($ev).Count | Should -Be 1
+            $ev[0]['data']['state'] | Should -BeExactly 'failed'
+            $ev[0]['data']['error'] | Should -BeExactly 'did not finish within 5 s'
+            $ctx.Enrich | Should -BeNullOrEmpty
+            & $script:Finish $ctx
+            $script:EHandles[0].Disposed | Should -BeTrue
+        }
+
+        It 'only the runspace script calls Get-HybridEnrichment' {
+            foreach ($f in @('HybridScan.ps1', 'HybridBridge.ps1', 'Start-TcpkHybrid.ps1')) {
+                $tok = $null; $err = $null
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:GuiDir $f), [ref]$tok, [ref]$err)
+                $calls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-HybridEnrichment' }, $true))
+                foreach ($c in $calls) {
+                    $p = $c.Parent
+                    while ($null -ne $p -and -not ($p -is [System.Management.Automation.Language.FunctionDefinitionAst])) { $p = $p.Parent }
+                    $p.Name | Should -BeExactly 'Get-HybridEnrichScript' -Because "$f line $($c.Extent.StartLineNumber)"
+                }
+                if ($f -eq 'HybridScan.ps1') { $calls.Count | Should -Be 1 }
+            }
+        }
+
+        It 'never calls Get-HybridEnrichment on this thread while the handlers and the timer run' {
+            Mock Get-HybridEnrichment { throw 'called on the UI thread' }
+            $ctx = & $script:NewEnrichCtx $script:EngineOk
+            $r = & $script:GetRun $ctx $script:QuickRun 'u1'
+            $r.data.enrichment.state | Should -BeExactly 'pending'
+            [void](& $script:Send ('{"id":"u2","cmd":"getFinding","args":{"run":"' + $script:QuickRun + '","index":0}}') (Get-HybridHandlerTable) $ctx)
+            & $script:Pump $ctx | Should -BeTrue
+            @(& $script:Enriched)[0]['data']['state'] | Should -BeExactly 'ready'   # it ran in the runspace
+            [void](& $script:GetRun $ctx $script:QuickRun 'u3')
+            [void](& $script:Send ('{"id":"u4","cmd":"getFinding","args":{"run":"' + $script:QuickRun + '","index":1}}') (Get-HybridHandlerTable) $ctx)
+            & $script:Finish $ctx
+            Should -Invoke Get-HybridEnrichment -Times 0 -Exactly
+        }
+
+        It 'stays off without an engine path: no runspace, state off' {
+            $ctx = New-HybridContext -Root $script:ERoot
+            $r = & $script:GetRun $ctx $script:QuickRun 'o1'
+            $r.data.enrichment.state | Should -BeExactly 'off'
+            $ctx.Enrich | Should -BeNullOrEmpty
         }
     }
 

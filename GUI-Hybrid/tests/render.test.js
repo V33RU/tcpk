@@ -558,7 +558,7 @@ async function testBridge() {
   var p1 = br.request('getFindings', {});
   var m1 = fw.posted[0];
   check('bridge: message shape', m1 && m1.cmd === 'getFindings' && ID_RE.test(m1.id) && JSON.stringify(m1.args) === '{}');
-  check('bridge: long timeout for getFindings (host enriches on its UI thread)', fw.timers.timeouts.length === 1 && fw.timers.timeouts[0].ms === B.LONG_TIMEOUT_MS && B.LONG_TIMEOUT_MS === 600000);
+  check('bridge: long timeout for getFindings (host reads findings.json on its UI thread)', fw.timers.timeouts.length === 1 && fw.timers.timeouts[0].ms === B.LONG_TIMEOUT_MS && B.LONG_TIMEOUT_MS === 600000);
   fw.hostSend({ id: m1.id, type: 'result', data: { run: null, findings: [hostileSummary(0)] } });
   var r1 = await p1;
   check('bridge: result resolves with data', r1.run === null && r1.findings[0].title === HOSTILE);
@@ -604,6 +604,11 @@ async function testBridge() {
   var off = br.on('finding', function (d) { seen.push(d); });
   fw.hostSend({ id: null, type: 'finding', data: { title: HOSTILE } });
   check('bridge: event dispatched', seen.length === 1 && seen[0].title === HOSTILE);
+  var seenEnr = [];
+  var offEnr = br.on('enriched', function (d) { seenEnr.push(d); });
+  fw.hostSend({ id: null, type: 'enriched', data: { run: HOSTILE, state: 'ready' } });
+  check('bridge: enriched event dispatched', seenEnr.length === 1 && seenEnr[0].run === HOSTILE);
+  offEnr();
   fw.hostSend({ id: null, type: 'evil', data: {} });
   fw.hostSend({ id: 'r_not_pending', type: 'result', data: {} });
   fw.hostSend({ id: '../../x', type: 'result', data: {} });
@@ -1154,6 +1159,184 @@ async function testReviewFixes() {
   noScriptOrImg(P.doc, 'review fixes page');
 }
 
+// ------------------------------------------------------------------ 3c. background category / CVSS
+
+async function testEnrichment() {
+  var P = loadPage(true);
+  var $ = P.byId;
+  var A = P.win.TCPKApp;
+
+  // renderers: pending / failed notes instead of empty values
+  var dd = hostileDetail(0);
+  dd.enrichment = 'pending';
+  var dp = A.renderDetail(dd, {});
+  check('enrich: pending detail says pending for category and CVSS', dp.textContent.split('Pending: still being worked out').length === 3 && dp.textContent.indexOf('7.8') < 0);
+  var df = A.renderDetail(dd, { enrich: 'failed' });
+  check('enrich: page state failed wins over a detail that says pending', df.textContent.indexOf('Not available: it could not be worked out') >= 0 && df.textContent.indexOf('Pending') < 0);
+  dd.enrichment = 'ready';
+  check('enrich: ready detail shows the values', A.renderDetail(dd, {}).textContent.indexOf('7.8') >= 0);
+
+  // patch decoder
+  var ok = A.decodeEnrichPatch({ names: ['a', HOSTILE], cats: '0,1;;1', scores: '7.5;;5' }, 3);
+  check('enrich: patch decodes', ok && JSON.stringify(ok) === JSON.stringify({ cat: [['a', HOSTILE], [], [HOSTILE]], cvss: [7.5, null, 5] }));
+  check('enrich: patch with the wrong count refused', A.decodeEnrichPatch({ names: ['a'], cats: '0;0', scores: ';' }, 3) === null);
+  check('enrich: patch index past names refused', A.decodeEnrichPatch({ names: ['a'], cats: '0;1', scores: ';' }, 2) === null);
+  check('enrich: patch non-digit index refused', A.decodeEnrichPatch({ names: ['a'], cats: '0;x', scores: ';' }, 2) === null);
+  check('enrich: patch non-string name refused', A.decodeEnrichPatch({ names: [{}], cats: '0', scores: '' }, 1) === null);
+  check('enrich: patch without lists refused', A.decodeEnrichPatch({ names: 'a', cats: '0', scores: '' }, 1) === null && A.decodeEnrichPatch(null, 1) === null);
+  var junk = A.decodeEnrichPatch({ names: [], cats: ';;;', scores: 'NaN;1e400;<b>;0x10' }, 4);
+  check('enrich: junk scores become null', junk && junk.cvss.every(function (v) { return v === null; }), junk && JSON.stringify(junk.cvss));
+
+  // page: the list shows at once, category and CVSS pending
+  var RUN = 'Enr_2026-12-11_10-00-00';
+  var rows = [0, 1, 2].map(function (i) {
+    return { index: i, severity: 'HIGH', confidence: 'Inferred', ruleId: 'R-' + i, title: 'title ' + i, file: 'f' + i + '.dll', evidence: '', category: [], cvss: null, origin: 'x' };
+  });
+  var det = function (i, state, cats, score) {
+    return { index: i, module: 'm', ruleId: 'R-' + i, severity: 'HIGH', confidence: 'Inferred', title: 'title ' + i, description: 'd',
+      file: 'f' + i + '.dll', evidence: '', affected: [], cwe: [], impact: '', fix: '', attributionBasis: '', origin: 'x', subject: '',
+      category: cats || [], cvss: score === undefined ? null : { score: score, rating: 'High', vector: 'V', display: 'D', assurance: 'Lead' },
+      verifyHint: null, enrichment: state };
+  };
+  var pend = function (v) { return { state: 'pending', error: null, version: v }; };
+  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, recentRuns: [RUN, 'Two_2026-12-11_10-00-01', 'Three_2026-12-11_10-00-02', 'Four_2026-12-11_10-00-03'], enrichment: pend('v1') });
+  await tick();
+  var status = $('enrich-status');
+  var pendingText = 'Category and CVSS are still being worked out; they fill in when ready. The list can be used meanwhile.';
+  check('enrich: list shown while pending', $('findings-body').children.length === 3);
+  check('enrich: pending status line shown', !status.hidden && status.textContent === pendingText && status.className === 'muted', status.textContent);
+  check('enrich: category filter says pending', $('chips-cat').textContent === 'pending', $('chips-cat').textContent);
+
+  P.key(P.doc.body, '3', { altKey: true });
+  $('findings-body').children[0].click();
+  var g0 = P.last('getFinding');
+  P.reply(g0, { finding: det(g0.args.index, 'pending') });
+  await tick();
+  check('enrich: open detail says pending', $('detail-body').textContent.indexOf('Pending: still being worked out') >= 0);
+
+  // events that do not belong to this list change nothing
+  P.event('enriched', { run: 'Other_2026-12-11_10-00-09', state: 'ready', version: 'v1', count: 3, names: ['x'], cats: '0;0;0', scores: ';;' });
+  P.event('enriched', { run: RUN, state: 'cancelled', version: 'old', count: 3, error: null });
+  P.event('enriched', { run: RUN, state: 'failed', version: 'old', count: 3, error: HOSTILE });
+  P.event('enriched', { run: RUN, state: 'weird', version: 'v1', count: 3 });
+  P.event('enriched', [HOSTILE]);
+  P.event('enriched', { run: 5, state: 'ready' });
+  await tick();
+  check('enrich: other run, old version and junk events ignored', status.textContent === pendingText && $('chips-cat').textContent === 'pending');
+
+  // an event that arrives while getFindings is on its way waits for the reply
+  var nFind = P.posted.filter(function (m) { return m.cmd === 'getFindings'; }).length;
+  $('recent-runs').children[0].firstChild.click();
+  var gl = P.last('getFindings');
+  check('enrich: reload of the same run posted', P.posted.filter(function (m) { return m.cmd === 'getFindings'; }).length === nFind + 1 && gl.args.run === RUN);
+  P.event('enriched', { run: RUN, state: 'ready', version: 'v1', count: 3, error: null, names: ['DLL loading', HOSTILE], cats: '0;0,1;', scores: '7.5;;9.1' });
+  await tick();
+  check('enrich: event held while the load is on its way', status.textContent === pendingText && $('chips-cat').textContent === 'pending');
+  var nDet = P.posted.filter(function (m) { return m.cmd === 'getFinding'; }).length;
+  P.reply(gl, { run: RUN, outDir: 'C:\\o', complete: true, findings: rows.map(function (r) { return JSON.parse(JSON.stringify(r)); }), recentRuns: [RUN], enrichment: pend('v1') });
+  await tick();
+  check('enrich: held event applied after the reply: status cleared', status.hidden === true && status.textContent === '', status.textContent);
+  var catChips = $('chips-cat').children;
+  check('enrich: category chips filled from the event, as text', catChips.length === 2 && catChips.some(function (c) { return c.textContent.indexOf(HOSTILE) === 0; }), $('chips-cat').textContent);
+  var hostileChip = catChips.filter(function (c) { return c.textContent.indexOf(HOSTILE) === 0; })[0];
+  hostileChip.click();
+  var shown = $('findings-body').children.map(function (r) { return r.getAttribute('data-index'); }).join();
+  check('enrich: patched category filters the list', shown === '1', shown);
+  hostileChip.click();
+  check('enrich: filter released', $('findings-body').children.length === 3);
+  check('enrich: no request per row', P.posted.filter(function (m) { return m.cmd === 'getFindings'; }).length === nFind + 1);
+  var g1 = P.last('getFinding');
+  check('enrich: the selected detail is asked for again', P.posted.filter(function (m) { return m.cmd === 'getFinding'; }).length === nDet + 1 && g1.args.index === g0.args.index);
+  P.reply(g1, { finding: det(g1.args.index, 'ready', ['DLL loading'], 7.5) });
+  await tick();
+  check('enrich: detail shows the values once ready', $('detail-body').textContent.indexOf('Pending') < 0 && $('detail-body').textContent.indexOf('DLL loading') >= 0);
+  P.event('enriched', { run: RUN, state: 'failed', version: 'v1', count: 3, error: 'late' });
+  await tick();
+  check('enrich: a late event after ready changes nothing', status.hidden === true);
+
+  // failed: the reason is shown as text, the list stays
+  $('recent-runs').children[0].firstChild.click();
+  P.reply(P.last('getFindings'), { run: 'Two_2026-12-11_10-00-01', outDir: 'C:\\o2', complete: true, findings: rows, recentRuns: [RUN, 'Two_2026-12-11_10-00-01', 'Three_2026-12-11_10-00-02', 'Four_2026-12-11_10-00-03'], enrichment: pend('v2') });
+  await tick();
+  P.event('enriched', { run: 'Two_2026-12-11_10-00-01', state: 'failed', version: 'v2', count: 3, error: HOSTILE });
+  await tick();
+  check('enrich: failure shown as an error, as text', visible(status) && status.className === 'error' && status.textContent === 'Category and CVSS could not be worked out: ' + HOSTILE, status.textContent);
+  check('enrich: category filter says not available', $('chips-cat').textContent === 'not available');
+  check('enrich: list kept after failure', $('findings-body').children.length === 3);
+
+  // cancelled: a new scan stopped the work
+  $('recent-runs').children[2].firstChild.click();
+  P.reply(P.last('getFindings'), { run: 'Three_2026-12-11_10-00-02', outDir: 'C:\\o3', complete: true, findings: rows, recentRuns: [RUN, 'Two_2026-12-11_10-00-01', 'Three_2026-12-11_10-00-02', 'Four_2026-12-11_10-00-03'], enrichment: pend('v3') });
+  await tick();
+  P.event('enriched', { run: 'Three_2026-12-11_10-00-02', state: 'cancelled', version: 'v3', count: 3, error: null });
+  await tick();
+  check('enrich: cancelled says so', visible(status) && status.className === 'muted' && status.textContent.indexOf('stopped when a new scan started') >= 0, status.textContent);
+
+  // ready, but the lists do not fit: read the run again instead of guessing
+  $('recent-runs').children[3].firstChild.click();
+  P.reply(P.last('getFindings'), { run: 'Four_2026-12-11_10-00-03', outDir: 'C:\\o4', complete: true, findings: rows, recentRuns: [RUN, 'Two_2026-12-11_10-00-01', 'Three_2026-12-11_10-00-02', 'Four_2026-12-11_10-00-03'], enrichment: pend('v4') });
+  await tick();
+  var before = P.posted.length;
+  P.event('enriched', { run: 'Four_2026-12-11_10-00-03', state: 'ready', version: 'v4', count: 3, names: [HOSTILE], cats: '0;9;', scores: ';;' });
+  await tick();
+  var gr = P.last('getFindings');
+  check('enrich: a patch that does not fit reads the run again', P.posted.length === before + 1 && gr.args.run === 'Four_2026-12-11_10-00-03');
+  var readyRows = rows.map(function (r) { var c = JSON.parse(JSON.stringify(r)); c.category = [HOSTILE]; c.cvss = 4.2; return c; });
+  P.reply(gr, { run: 'Four_2026-12-11_10-00-03', outDir: 'C:\\o4', complete: true, findings: readyRows, recentRuns: [RUN], enrichment: { state: 'ready', error: null, version: null } });
+  await tick();
+  check('enrich: ready reply fills the list', status.hidden === true && $('chips-cat').children.length === 1 && $('chips-cat').textContent.indexOf(HOSTILE) === 0);
+
+  // reread: the host read findings.json again while the work ran and started over with a
+  // version the page has not seen; the page reads the run again and follows the new one
+  var countOf = function (cmd) { return P.posted.filter(function (m) { return m.cmd === cmd; }).length; };
+  $('recent-runs').children[0].firstChild.click();
+  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, recentRuns: [RUN], enrichment: pend('v7') });
+  await tick();
+  $('findings-body').children[1].click();
+  var g7 = P.last('getFinding');
+  P.reply(g7, { finding: det(g7.args.index, 'pending') });
+  await tick();
+  var nF7 = countOf('getFindings');
+  var nD7 = countOf('getFinding');
+  P.event('enriched', { run: RUN, state: 'reread', version: 'old', count: 3, error: null });
+  P.event('enriched', { run: 'Two_2026-12-11_10-00-01', state: 'reread', version: 'v7', count: 3, error: null });
+  await tick();
+  check('enrich: reread for another version or run ignored', countOf('getFindings') === nF7 && status.textContent === pendingText);
+  P.event('enriched', { run: RUN, state: 'reread', version: 'v7', count: 3, error: null });
+  await tick();
+  var gx = P.last('getFindings');
+  check('enrich: reread reads the run again', countOf('getFindings') === nF7 + 1 && gx.args.run === RUN);
+  P.event('enriched', { run: RUN, state: 'failed', version: 'v8', count: 2, error: HOSTILE });
+  await tick();
+  check('enrich: an event during the reread waits for the reply', status.textContent === pendingText);
+  var newRows = [0, 1].map(function (i) { var c = JSON.parse(JSON.stringify(rows[i])); c.title = 'new ' + i; return c; });
+  P.reply(gx, { run: RUN, outDir: 'C:\\o', complete: true, findings: newRows, recentRuns: [RUN], enrichment: pend('v8') });
+  await tick();
+  check('enrich: reread shows the new list', $('findings-body').children.length === 2 && $('findings-body').textContent.indexOf('new 1') >= 0);
+  var g8 = P.last('getFinding');
+  check('enrich: reread asks for the selected detail again', countOf('getFinding') === nD7 + 1 && g8.args.index === 1);
+  check('enrich: failure of the new version shown after the reread', visible(status) && status.className === 'error' && status.textContent === 'Category and CVSS could not be worked out: ' + HOSTILE, status.textContent);
+  P.reply(g8, { finding: det(1, 'failed') });
+  await tick();
+
+  // reread, and reading the run again fails: the error is shown, as text
+  $('recent-runs').children[0].firstChild.click();
+  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, recentRuns: [RUN], enrichment: pend('v9') });
+  await tick();
+  P.event('enriched', { run: RUN, state: 'reread', version: 'v9', count: 3, error: null });
+  await tick();
+  var gy = P.last('getFindings');
+  check('enrich: second reread posted', gy.args.run === RUN && countOf('getFindings') === nF7 + 3);
+  P.replyErr(gy, HOSTILE);
+  await tick();
+  check('enrich: failed reread shown as an error, as text', visible(status) && status.className === 'error' && status.textContent === 'The findings changed and could not be read again: ' + HOSTILE, status.textContent);
+  P.event('enriched', { run: RUN, state: 'reread', version: 'v9', count: 3, error: null });
+  await tick();
+  check('enrich: the same reread is acted on once', countOf('getFindings') === nF7 + 3);
+  P.replyErr(P.last('getFindings'), 'x');
+  noScriptOrImg(P.doc, 'enrichment page');
+}
+
 // ------------------------------------------------------------------ 4. static scans
 
 var SINKS = [
@@ -1234,6 +1417,7 @@ process.on('exit', function () {
     ['bridge', testBridge],
     ['page', testPage],
     ['review fixes', testReviewFixes],
+    ['background enrichment', testEnrichment],
     ['static', testStatic]
   ];
   for (var i = 0; i < steps.length; i++) {

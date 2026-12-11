@@ -187,7 +187,9 @@ if (-not $runtimeVersion) {
 }
 Write-HostLog ('WebView2 Runtime ' + $runtimeVersion)
 
-# --- 5. Engine module (enrichment runs through its scope) ---------------------------------
+# --- 5. Engine module (verification hints run through its scope) -------------------------
+# Category and CVSS per finding run in a background runspace that imports the module itself
+# (HybridScan.ps1, background enrichment), never on this thread.
 try {
     Import-Module $script:Layout.Module -Force -ErrorAction Stop
     $script:EngineModule = @(Get-Module TCPK)[0]
@@ -199,7 +201,7 @@ try {
 
 # --- 6. Bridge context --------------------------------------------------------------------
 $script:Handlers = Get-HybridHandlerTable
-$script:Ctx = New-HybridContext -Root $script:Root -Module $script:EngineModule
+$script:Ctx = New-HybridContext -Root $script:Root -Module $script:EngineModule -EnrichModulePath $script:Layout.Module
 $script:MsgQueue = New-Object System.Collections.Queue
 $script:DrainPending = $false
 $script:Draining = $false
@@ -277,6 +279,9 @@ $script:Ctx['SaveFile'] = { param($dir, $name, $format) Show-HybridSaveDialog -D
 $script:Ctx['OpenFolder'] = { param($dir) Open-HybridFolder -Dir $dir }
 $script:Ctx['Post'] = { param($ev) Send-HybridToPage $ev }
 $script:Ctx['OnScanStarted'] = { param($scan) Write-HostLog ('scan started: ' + $scan.Run); $script:Timer.Start() }
+# The same timer polls the enrichment runspace; Invoke-HybridTick keeps it going until done.
+$script:Ctx['OnEnrichStarted'] = { param($job) $script:Timer.Start() }
+$script:Ctx['Log'] = { param($line) Write-HostLog $line }
 
 # Web messages are handled outside the WebView2 event (BeginInvoke): pickTarget and
 # exportReport open modal dialogs, and WebView2 does not support a nested message loop
@@ -456,7 +461,8 @@ $script:WebView.add_CoreWebView2InitializationCompleted({
     }
 })
 
-# Polls the worker on the UI thread. One tick never sleeps or pumps messages.
+# Polls the worker and the enrichment runspace on the UI thread. One tick never sleeps,
+# waits or pumps messages.
 $script:Timer = New-Object System.Windows.Forms.Timer
 $script:Timer.Interval = 250
 $script:Timer.add_Tick({
@@ -511,7 +517,7 @@ try {
     [void](Show-HybridBox ('The hybrid GUI stopped: ' + $_.Exception.Message))
 }
 
-# A job whose worker was killed may not have noticed yet; waiting for it here would keep a
-# hidden process alive for up to a minute, so end the process instead.
+# A job whose worker was killed may not have noticed yet, or an enrichment runspace is still
+# stopping; waiting for either here could keep a hidden process alive, so end it instead.
 if ($script:ForceExit) { [Environment]::Exit(0) }
 exit 0

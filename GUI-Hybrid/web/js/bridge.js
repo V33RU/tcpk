@@ -3,7 +3,7 @@
  *
  * Page to host: window.chrome.webview.postMessage({ id, cmd, args }).
  * Host to page: replies { id, type: 'result'|'error', data } and events
- * { id: null, type: 'state'|'progress'|'finding'|'log'|'slow'|'done', data }.
+ * { id: null, type: 'state'|'progress'|'finding'|'log'|'slow'|'done'|'enriched', data }.
  *
  * This is the only channel to the host. There is no network access from the
  * page at all.
@@ -25,13 +25,13 @@
     'pickTarget', 'startScan', 'pauseScan', 'cancelScan',
     'getFindings', 'getFinding', 'openOutputFolder', 'exportReport'
   ];
-  var EVENTS = ['state', 'progress', 'finding', 'log', 'slow', 'done'];
+  var EVENTS = ['state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched'];
   // Modal dialogs on the host: wait as long as the user needs.
   var NO_TIMEOUT = { pickTarget: true, exportReport: true };
   var TIMEOUT_MS = 60000;
-  // The first read of a run enriches every finding (category, CVSS) on the host's UI
-  // thread; on a large run that takes longer than a minute, and a reply that arrives after
-  // the timeout would be dropped. These two get ten minutes.
+  // Category and CVSS are worked out in the background now ('enriched' event), but the
+  // first read of a very large findings.json is still parsed before the reply, and a reply
+  // that arrives after the timeout would be dropped. These two keep ten minutes.
   var LONG_TIMEOUT_MS = 600000;
   var LONG_TIMEOUT = { getFindings: true, getFinding: true };
 

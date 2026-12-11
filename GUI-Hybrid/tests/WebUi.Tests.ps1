@@ -23,7 +23,7 @@ BeforeAll {
     $script:WebFiles = @(Get-ChildItem -LiteralPath $script:WebRoot -Recurse -File)
     $script:Csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
     $script:Commands = @('pickTarget', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'openOutputFolder', 'exportReport')
-    $script:Events = @('state', 'progress', 'finding', 'log', 'slow', 'done')
+    $script:Events = @('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched')
 
     # Case-sensitive patterns, matched line by line.
     $script:Sinks = @(
@@ -170,7 +170,7 @@ Describe 'web/js sink scan' {
 
 Describe 'host contract on the page side' {
 
-    It 'bridge.js allowlists exactly the eight commands and six events' {
+    It 'bridge.js allowlists exactly the eight commands and seven events' {
         $t = [System.IO.File]::ReadAllText((Join-Path (Join-Path $script:WebRoot 'js') 'bridge.js'))
         $cmdBlock = [regex]::Match($t, '(?s)var COMMANDS = \[(.*?)\];').Groups[1].Value
         $cmds = @([regex]::Matches($cmdBlock, "'([A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value })
