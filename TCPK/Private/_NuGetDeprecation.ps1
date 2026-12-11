@@ -237,6 +237,7 @@ function Read-TcpkNuGetStream {
 #     gets only the time left, then the request is aborted. Invoke-WebRequest on 5.1 has no
 #     -OperationTimeoutSeconds, and HttpWebRequest.ReadWriteTimeout does not apply to the
 #     asynchronous reads used here, so this deadline is what bounds a stalled body on both.
+#   User-Agent TCPK/<module version>, as for the LLM providers; HttpWebRequest sends none of its own.
 #   No redirects. The proxy is the default one (WebRequest.DefaultWebProxy: system settings,
 #     or the http_proxy / https_proxy variables on pwsh 7), as for Invoke-WebRequest. TLS 1.2
 #     is added to the allowed protocols when missing.
@@ -272,6 +273,9 @@ function Invoke-TcpkNuGetHttpGet {
     $req.AutomaticDecompression = [System.Net.DecompressionMethods]::None
     $req.Timeout = [int]$limit
     $req.ReadWriteTimeout = [int]$limit
+    $ua = 'TCPK'
+    try { $mv = "$(Get-TcpkModuleVersion)"; if ($mv -and $mv -ne 'unknown') { $ua = "TCPK/$mv" } } catch { Write-Verbose "module version not read: $($_.Exception.Message)" }
+    $req.UserAgent = $ua
     $resp = $null; $stream = $null; $whole = $false
     try {
         $t = $req.GetResponseAsync()
