@@ -47,13 +47,15 @@ BeforeAll {
     # path -> @{ Head = status line and headers; Body = bytes; Wait = seconds before the head;
     # Drip = bytes sent one per 200 ms after Body; Hold = seconds the connection is kept open }.
     # Log: each path asked for, and 'closed <path>' when the client closed a held connection.
+    # Heads: the request line and headers of each request, in order.
     function Start-TcpkTestHttp([hashtable]$Routes) {
         $l = New-Object System.Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0)
         $l.Start()
         $log = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+        $heads = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
         $ps = [powershell]::Create()
         $null = $ps.AddScript({
-            param($l, $routes, $log)
+            param($l, $routes, $log, $heads)
             while ($true) {
                 $c = $null
                 try { $c = $l.AcceptTcpClient() } catch { break }
@@ -69,6 +71,7 @@ BeforeAll {
                         $head += [Text.Encoding]::ASCII.GetString($buf, 0, $n)
                     }
                     $path = ($head -split ' ')[1]
+                    [void]$heads.Add($head)
                     [void]$log.Add($path)
                     $r = $routes[$path]
                     if ($null -eq $r) { $r = @{ Head = "HTTP/1.1 404 Not Found`r`nContent-Length: 0" } }
@@ -90,9 +93,9 @@ BeforeAll {
                     $c.Close()
                 }
             }
-        }).AddArgument($l).AddArgument($Routes).AddArgument($log)
+        }).AddArgument($l).AddArgument($Routes).AddArgument($log).AddArgument($heads)
         $null = $ps.BeginInvoke()
-        @{ Port = $l.LocalEndpoint.Port; Base = "http://127.0.0.1:$($l.LocalEndpoint.Port)"; Log = $log; Listener = $l; Ps = $ps }
+        @{ Port = $l.LocalEndpoint.Port; Base = "http://127.0.0.1:$($l.LocalEndpoint.Port)"; Log = $log; Heads = $heads; Listener = $l; Ps = $ps }
     }
     function Stop-TcpkTestHttp($Server) {
         if ($null -eq $Server) { return }
@@ -330,6 +333,15 @@ Describe 'the HTTP call (Invoke-TcpkNuGetHttpGet, Invoke-TcpkNuGetJson) against 
         $r.Raw[0] | Should -Be 0x1F
         $r.Raw[1] | Should -Be 0x8B
         $r.Obj.catalogEntry | Should -Be 'https://api.nuget.org/v3/catalog0/data/a/b.json'
+    }
+    It 'names itself in the User-Agent as TCPK and the module version' {
+        $script:srv = Start-TcpkTestHttp @{ '/ua' = (New-TcpkTestRoute ([Text.Encoding]::ASCII.GetBytes('{"a":1}'))) }
+        $v = InModuleScope TCPK -Parameters @{ u = "$($script:srv.Base)/ua" } { param($u); $null = Invoke-TcpkNuGetHttpGet -Uri $u; "$(Get-TcpkModuleVersion)" }
+        $v | Should -Not -BeNullOrEmpty
+        $script:srv.Heads.Count | Should -Be 1
+        $ua = @("$($script:srv.Heads[0])" -split "`r`n" | Where-Object { $_ -like 'User-Agent:*' })
+        $ua.Count | Should -Be 1
+        $ua[0] | Should -Be "User-Agent: TCPK/$v"
     }
     It 'applies the cap to the body as received: Content-Length over it unread, a body with no length while reading, gzip while unpacking' {
         $gz = ConvertTo-TcpkTestGzip ('{"m":"' + ('A' * 8000) + '"}')
