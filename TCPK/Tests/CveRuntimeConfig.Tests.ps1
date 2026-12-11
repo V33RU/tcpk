@@ -8,7 +8,7 @@
 # Offline. OSV, NVD and KEV are mocked. The advisory ids, CVE ids, bands and fixed versions are
 # the ones osv.dev returned for Microsoft.NETCore.App.Runtime.win-x64 10.0.0 on 2026-12-11
 # (GHSA-f3q6-ghr7-mw27 = CVE-2026-133293 HIGH fixed 10.0.16, GHSA-wxxw-5cvc-53j7 = CVE-2026-66822
-# fixed 10.0.13 (UNKNOWN here: TCPK reads only CRITICAL/HIGH/MEDIUM/LOW, GitHub writes MODERATE), GHSA-73j8-2gch-69rq = CVE-2026-26127 HIGH fixed 10.0.4, GHSA-p3jp-9v83-76w9 has
+# fixed 10.0.13 (GitHub writes MODERATE, which TCPK reads as MEDIUM), GHSA-73j8-2gch-69rq = CVE-2026-26127 HIGH fixed 10.0.4, GHSA-p3jp-9v83-76w9 has
 # no CVE alias and is fixed in 10.0.14). The same query for Microsoft.NETCore.App 10.0.0 returned
 # no record.
 
@@ -45,7 +45,7 @@ BeforeAll {
     $script:rtc = '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}'
     $script:hits10 = @(
         @{ Ghsa = 'GHSA-f3q6-ghr7-mw27'; Cve = 'CVE-2026-133293'; Sev = 'HIGH';    Fix = '10.0.16'; Title = '.NET Remote Code Execution Vulnerability' }
-        @{ Ghsa = 'GHSA-wxxw-5cvc-53j7'; Cve = 'CVE-2026-66822';  Sev = 'UNKNOWN'; Fix = '10.0.13'; Title = '.NET Information Disclosure Vulnerability' }
+        @{ Ghsa = 'GHSA-wxxw-5cvc-53j7'; Cve = 'CVE-2026-66822';  Sev = 'MEDIUM';  Fix = '10.0.13'; Title = '.NET Information Disclosure Vulnerability' }
         @{ Ghsa = 'GHSA-73j8-2gch-69rq'; Cve = 'CVE-2026-26127';  Sev = 'HIGH';    Fix = '10.0.4';  Title = '.NET Denial of Service Vulnerability' }
         @{ Ghsa = 'GHSA-p3jp-9v83-76w9'; Cve = '';                Sev = 'HIGH';    Fix = '10.0.14'; Title = '.NET Brotli Decoder Out-of-bounds Write' }
     )
@@ -122,7 +122,7 @@ Describe 'framework-dependent app (runtimeconfig.json framework)' {
         $l.Severity | Should -Be 'HIGH'
         $l.Cve | Should -Be 'CVE-2026-133293'
         $l.FixedVersion | Should -Be '10.0.16'
-        $l.Summary | Should -Match ([regex]::Escape('(HIGH 3, UNKNOWN 1)'))
+        $l.Summary | Should -Match ([regex]::Escape('(HIGH 3, MEDIUM 1)'))
         $l.Summary | Should -Match 'fixed in 10\.0\.4 to 10\.0\.16'
         $l.Summary | Should -Match "dotnet --list-runtimes"
         $l.Summary | Should -Match 'lowest it accepts'

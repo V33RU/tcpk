@@ -40,6 +40,15 @@ Describe 'OSV vuln mapping (pure, no network)' {
         $m.Severity         | Should -Be 'UNKNOWN'
         @($m.References)[0] | Should -Match 'osv\.dev'
     }
+    It 'reads GitHub''s MODERATE as MEDIUM and keeps an unknown band UNKNOWN' {
+        $r = & (Get-Module TCPK) {
+            foreach ($s in 'MODERATE', 'moderate', ' Moderate ', 'LOW', 'IMPORTANT', '') {
+                $v = [pscustomobject]@{ id = 'GHSA-zzzz'; summary = 'x'; database_specific = [pscustomobject]@{ severity = $s } }
+                (ConvertFrom-TcpkOsvVuln -Vuln $v -Package 'Foo' -ShippedVersion '1.0.0').Severity
+            }
+        }
+        @($r) | Should -Be @('MEDIUM', 'MEDIUM', 'MEDIUM', 'LOW', 'UNKNOWN', 'UNKNOWN')
+    }
 }
 
 Describe 'CVE matching is online-only' {
