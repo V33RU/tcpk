@@ -49,16 +49,20 @@ BeforeAll {
     #   -NotWindows  the check runs off Windows
     #   -Calls   return the paths whose ACL was asked for instead of the findings
     #   -Unreadable  wildcard of the paths that exist but the scan may not open
-    # %ProgramFiles% is <TestDrive>/pf and %SystemRoot% <TestDrive>/win.
+    #   -Pe32    wildcard of the programs whose PE header reads 32-bit; every other one reads 64-bit.
+    #            Without it no PE header is read by a stand-in.
+    #   -Command2  the command line of a second service, AcmeSvc2, run by the same account
+    # %ProgramFiles% is <TestDrive>/pf (<TestDrive>/pf86 for a 32-bit process) and %SystemRoot%
+    # <TestDrive>/win, where a 32-bit process reads System32 as SysWOW64.
     function Invoke-Check {
         param(
             [string]$Path, [string]$Command, [string]$Kind = 'service', [string]$Class = 'system', [string]$Psmp = $script:DefaultPsmp,
             [string]$SvcPsmp = '', [hashtable]$Acl = @{}, [switch]$Incomplete, [switch]$Stock, [switch]$NotWindows, [switch]$Calls,
-            [string]$Account = 'LocalSystem', [switch]$SvcEnvFail, [string]$Unreadable = '', [switch]$SvcEnvString
+            [string]$Account = 'LocalSystem', [switch]$SvcEnvFail, [string]$Unreadable = '', [switch]$SvcEnvString, [string]$Pe32 = '', [string]$Command2 = ''
         )
         $fx = @{ Cmd = $Command; Kind = $Kind; Class = $Class; Psmp = $Psmp; SvcPsmp = $SvcPsmp; Acl = $Acl; Account = $Account; SvcEnvFail = [bool]$SvcEnvFail
             Tasks = $(if ($Incomplete) { 'partial' } else { 'evaluated' }); Stock = [bool]$Stock; NotWindows = [bool]$NotWindows
-            Drive = "$TestDrive"; Asked = (New-Object 'System.Collections.Generic.List[string]'); Unreadable = $Unreadable; SvcEnvString = [bool]$SvcEnvString }
+            Drive = "$TestDrive"; Asked = (New-Object 'System.Collections.Generic.List[string]'); Unreadable = $Unreadable; SvcEnvString = [bool]$SvcEnvString; Pe32 = $Pe32; Cmd2 = $Command2 }
         $out = InModuleScope TCPK -Parameters @{ tPath = $Path; tFx = $fx } {
             param($tPath, $tFx)
             $script:TT = $tFx
@@ -76,8 +80,12 @@ BeforeAll {
                     'unsure' { $c = @(New-TcpkLoaderContext -Kind $script:TT.Kind -Name $name -Account 'LocalSystem' -Class 'system' -Unsure 'start-type-not-read') }
                     default { }
                 }
-                [pscustomobject]@{ Services = 'evaluated'; Tasks = $script:TT.Tasks
-                    Commands = @([pscustomobject]@{ Kind = $script:TT.Kind; Name = $name; Image = ''; CommandLine = $script:TT.Cmd; WorkDir = ''; Contexts = $c }) }
+                $cmds = @([pscustomobject]@{ Kind = $script:TT.Kind; Name = $name; Image = ''; CommandLine = $script:TT.Cmd; WorkDir = ''; Contexts = $c })
+                if ($script:TT.Cmd2) {
+                    $c2 = @(New-TcpkLoaderContext -Kind 'service' -Name 'AcmeSvc2' -Account $script:TT.Account -Class 'system')
+                    $cmds += [pscustomobject]@{ Kind = 'service'; Name = 'AcmeSvc2'; Image = ''; CommandLine = $script:TT.Cmd2; WorkDir = ''; Contexts = $c2 }
+                }
+                [pscustomobject]@{ Services = 'evaluated'; Tasks = $script:TT.Tasks; Commands = $cmds }
             }
             Mock Get-TcpkMachineEnvironment {
                 $v = @()
@@ -111,8 +119,18 @@ BeforeAll {
             }
             Mock Get-TcpkLoadPointSystemRoot { Join-Path $script:TT.Drive 'win' }
             Mock Get-TcpkLoaderAccountClass { [pscustomobject]@{ Class = 'system'; Account = "$Name"; Sid = '' } }
+            if ($script:TT.Pe32) { Mock Read-TcpkPe { [pscustomobject]@{ IsPE32Plus = -not ("$Path" -like $script:TT.Pe32) } } }
+            Mock Get-TcpkLoaderViewDir {
+                $w = Join-Path $script:TT.Drive 'win'
+                $s32 = Join-Path $w 'System32'
+                $d = "$Dir"
+                if ($Bitness -eq '32' -and ($d -ieq $s32 -or $d.StartsWith($s32 + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))) { return (Join-Path $w 'SysWOW64') + $d.Substring($s32.Length) }
+                $d
+            }
             Mock Expand-TcpkLoaderEnvString {
-                $x = "$Value".Replace('%ProgramFiles%', (Join-Path $script:TT.Drive 'pf')).Replace('%SystemRoot%', (Join-Path $script:TT.Drive 'win'))
+                $pf = 'pf'
+                if ($Bitness -eq '32') { $pf = 'pf86' }
+                $x = "$Value".Replace('%ProgramFiles%', (Join-Path $script:TT.Drive $pf)).Replace('%SystemRoot%', (Join-Path $script:TT.Drive 'win'))
                 if ([IO.Path]::DirectorySeparatorChar -eq '/') { $x = $x.Replace('\', '/') }
                 [pscustomobject]@{ Value = $x; Complete = (-not $x.Contains('%')); Unresolved = @() }
             }
@@ -221,6 +239,8 @@ Describe 'Modules a privileged PowerShell command imports by name' {
         $r[0].Subject | Should -Be $pm
         $r[0].Evidence | Should -BeLike '*module=AcmeTools*'
         $r[0].Evidence | Should -BeLike '*consumer=service:AcmeSvc*'
+        # powershell.exe by a bare name: the program is not read, 64-bit is taken.
+        $r[0].Evidence | Should -BeLike '*host-bitness=assumed-64*'
         if ($Conf -eq 'Confirmed') { $r[0].Evidence | Should -BeLike '*boundary=true*' } else { $r[0].Evidence | Should -Not -BeLike '*boundary=true*' }
     }
     It 'is a lead when <Case>' -ForEach @(
@@ -398,5 +418,103 @@ Describe 'Modules a privileged PowerShell command imports by name' {
         $cmd = "powershell.exe -File `"$app$([IO.Path]::DirectorySeparatorChar)maint.ps1`""
         @(Invoke-Check -Path $app -Command $cmd -Psmp (Get-Psmp $pm) -Acl @{ 'plantmods-off' = 0x116 } -NotWindows).Count | Should -Be 0
         (Invoke-Check -Path $app -Command $cmd -Psmp (Get-Psmp $pm) -NotWindows -Calls).Count | Should -Be 0
+    }
+}
+
+# Its own test drive: the other tests install the module in the Program Files folder.
+Describe 'The bitness of the PowerShell program' {
+    It 'a 32-bit PowerShell searches the Program Files (x86) module folder, before the System32 one' {
+        $sep = [IO.Path]::DirectorySeparatorChar
+        $app = New-PsApp
+        $wps32 = New-Place (Join-Path (Join-Path (Join-Path 'win' 'SysWOW64') 'WindowsPowerShell') 'v1.0')
+        [IO.File]::WriteAllBytes((Join-Path $wps32 'powershell.exe'), [byte[]](0x4D, 0x5A))
+        # Windows has the module in both module folders of Windows PowerShell.
+        foreach ($s in 'system32', 'SysWOW64') { $null = New-Module -Dir (Join-Path (Join-Path (Join-Path (Join-Path (Join-Path $TestDrive 'win') $s) 'WindowsPowerShell') 'v1.0') 'Modules') }
+        $null = New-Place 'pf86'
+        $cmd = "`"$wps32${sep}powershell.exe`" -NoProfile -File `"$app${sep}maint.ps1`""
+        $r = @(Invoke-Check -Path $app -Command $cmd -Acl @{ pf86 = 0x116 } -Pe32 '*SysWOW64*')
+        Get-Line $r | Should -Be 'pwsh.module-path-plant:HIGH:Confirmed'
+        $r[0].Subject | Should -Be (Join-Path (Join-Path (Join-Path $TestDrive 'pf86') 'WindowsPowerShell') 'Modules')
+        $r[0].Evidence | Should -BeLike '*host-bitness=32*'
+        # The same folder for a program that reads 64-bit is not searched: nothing.
+        @(Invoke-Check -Path $app -Command $cmd -Acl @{ pf86 = 0x116 } -Pe32 '*no-such-program*').Count | Should -Be 0
+    }
+    It 'reads the bitness of the PowerShell program only from a local file' {
+        InModuleScope TCPK -Parameters @{ d = "$TestDrive" } {
+            param($d)
+            Mock Read-TcpkPe { [pscustomobject]@{ IsPE32Plus = $false } }
+            Mock Get-TcpkServiceDllRemoteLink { $null }
+            Mock Get-TcpkPathLocality {
+                if ("$Path".StartsWith($d)) { return [pscustomobject]@{ Class = 'local'; IsNetwork = $false } }
+                [pscustomobject]@{ Class = 'unc'; IsNetwork = $true }
+            }
+            Get-TcpkPwshHostBitness -Image 'powershell.exe' | Should -Be ''
+            Get-TcpkPwshHostBitness -Image '\\srv\share\powershell.exe' | Should -Be ''
+            Get-TcpkPwshHostBitness -Image '/mnt/share/powershell.exe' | Should -Be ''
+            Should -Invoke Read-TcpkPe -Times 0 -Exactly
+            Get-TcpkPwshHostBitness -Image (Join-Path $d 'powershell.exe') | Should -Be '32'
+        }
+    }
+}
+
+Describe 'The bitness of a PowerShell program named with a variable' {
+    It 'a <Kind> that runs %SystemRoot%\SysWOW64\...\powershell.exe searches the Program Files (x86) module folder' -ForEach @(
+        @{ Kind = 'service' }
+        @{ Kind = 'task' }
+    ) {
+        $sep = [IO.Path]::DirectorySeparatorChar
+        $app = New-PsApp
+        $wps32 = New-Place (Join-Path (Join-Path (Join-Path 'win' 'SysWOW64') 'WindowsPowerShell') 'v1.0')
+        [IO.File]::WriteAllBytes((Join-Path $wps32 'powershell.exe'), [byte[]](0x4D, 0x5A))
+        foreach ($s in 'system32', 'SysWOW64') { $null = New-Module -Dir (Join-Path (Join-Path (Join-Path (Join-Path (Join-Path $TestDrive 'win') $s) 'WindowsPowerShell') 'v1.0') 'Modules') }
+        $null = New-Place 'pf86'
+        $cmd = "`"%SystemRoot%${sep}SysWOW64${sep}WindowsPowerShell${sep}v1.0${sep}powershell.exe`" -NoProfile -File `"$app${sep}maint.ps1`""
+        $r = @(Invoke-Check -Path $app -Command $cmd -Kind $Kind -Acl @{ pf86 = 0x116 } -Pe32 '*SysWOW64*')
+        Get-Line $r | Should -Be 'pwsh.module-path-plant:HIGH:Confirmed'
+        $r[0].Subject | Should -Be (Join-Path (Join-Path (Join-Path $TestDrive 'pf86') 'WindowsPowerShell') 'Modules')
+        $r[0].Evidence | Should -BeLike '*host-bitness=32*'
+    }
+}
+
+Describe 'A 32-bit PowerShell finds the module in the SysWOW64 module folder' {
+    It 'a writable PSModulePath folder after the System32 module entry, <Case>' -ForEach @(
+        @{ Case = '32-bit PowerShell: the module is found first, nothing'; Dir = 'SysWOW64'; Count = 0 }
+        @{ Case = '64-bit PowerShell: no module before it, a plant'; Dir = 'System32'; Count = 1 }
+    ) {
+        $sep = [IO.Path]::DirectorySeparatorChar
+        $app = New-PsApp
+        foreach ($s in 'System32', 'SysWOW64') {
+            $d = New-Place (Join-Path (Join-Path (Join-Path 'win' $s) 'WindowsPowerShell') 'v1.0')
+            [IO.File]::WriteAllBytes((Join-Path $d 'powershell.exe'), [byte[]](0x4D, 0x5A))
+        }
+        # The module is only in the module folder of the 32-bit Windows PowerShell.
+        $null = New-Module -Dir (Join-Path (Join-Path (Join-Path (Join-Path (Join-Path $TestDrive 'win') 'SysWOW64') 'WindowsPowerShell') 'v1.0') 'Modules')
+        $w = New-Place 'late-mods'
+        $exe = Join-Path (Join-Path (Join-Path (Join-Path (Join-Path $TestDrive 'win') $Dir) 'WindowsPowerShell') 'v1.0') 'powershell.exe'
+        $cmd = "`"$exe`" -NoProfile -File `"$app${sep}maint.ps1`""
+        $r = @(Invoke-Check -Path $app -Command $cmd -Psmp ($script:DefaultPsmp + ';' + $w) -Acl @{ 'late-mods' = 0x116 } -Pe32 '*SysWOW64*')
+        $r.Count | Should -Be $Count
+        if ($Count) {
+            Get-Line $r | Should -Be 'pwsh.module-path-plant:HIGH:Confirmed'
+            $r[0].Subject | Should -Be $w
+            $r[0].Evidence | Should -BeLike '*host-bitness=64*'
+        }
+    }
+}
+
+Describe 'A finding shared by PowerShell programs of different bitness' {
+    It 'names the bitness of each program that searches the folder' {
+        $sep = [IO.Path]::DirectorySeparatorChar
+        $app = New-PsApp
+        $wps32 = New-Place (Join-Path (Join-Path (Join-Path 'win' 'SysWOW64') 'WindowsPowerShell') 'v1.0')
+        [IO.File]::WriteAllBytes((Join-Path $wps32 'powershell.exe'), [byte[]](0x4D, 0x5A))
+        $w = New-Place 'shared-mods'
+        $cmd32 = "`"$wps32${sep}powershell.exe`" -NoProfile -File `"$app${sep}maint.ps1`""
+        $cmd64 = "powershell.exe -NoProfile -File `"$app${sep}maint.ps1`""
+        $r = @(Invoke-Check -Path $app -Command $cmd32 -Command2 $cmd64 -Psmp ($w + ';' + $script:DefaultPsmp) -Acl @{ 'shared-mods' = 0x116 } -Pe32 '*SysWOW64*')
+        Get-Line $r | Should -Be 'pwsh.module-path-plant:HIGH:Confirmed'
+        $r[0].Subject | Should -Be $w
+        $r[0].Evidence | Should -BeLike '*consumer=service:AcmeSvc,service:AcmeSvc2*'
+        $r[0].Evidence | Should -BeLike '*host-bitness=32,assumed-64;*'
     }
 }

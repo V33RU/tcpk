@@ -6,6 +6,7 @@
 #   Get-TcpkPwshCommandParts     the PowerShell host a command line starts, and what it runs
 #   Get-TcpkPwshImports          the modules a script text imports, from its parse tree
 #   Get-TcpkPwshProfileModuleDir the per-account module folder of a well-known service account
+#   Get-TcpkPwshHostBitness      the bitness of the PowerShell program, from its PE header
 #   Get-TcpkPwshModulePathDirs   PSModulePath of that process, in search order
 #   Find-TcpkPwshModuleBase      the folder of one PSModulePath entry that holds a module
 #   Get-TcpkPwshModuleFiles      the code files a module loads, from its manifest
@@ -24,6 +25,13 @@
 #   - PowerShell 7 puts Documents\PowerShell\Modules of the account, %ProgramFiles%\PowerShell\Modules
 #     and $PSHOME\Modules first, then the inherited entries, and adds the Windows PowerShell module
 #     folder when it is missing.
+#   - A 32-bit PowerShell on 64-bit Windows: %ProgramFiles% of a 32-bit process is Program Files
+#     (x86), so that is the Program Files module folder it adds itself, and WOW64 redirects System32
+#     to SysWOW64 for every folder it reads (WOW64 file system redirection). The inherited entries
+#     keep the expansion of the 64-bit program that built its environment (service control manager,
+#     task scheduler). 5.1 reads its $PSHOME under SysWOW64 as System32 when it looks for the
+#     $PSHOME\Modules entry (source knowledge), so its Program Files folder goes in front of the
+#     System32 module entry.
 #   - Inside one folder <entry>\<name>, a version subfolder with <name>.psd1 is preferred (highest
 #     version first), then <name>.psd1, .psm1, .cdxml, .xaml, .dll (source knowledge of the module
 #     loader, not documented): a lead when a plant relies on it.
@@ -341,10 +349,35 @@ function Get-TcpkPwshProfileModuleDir {
     return [System.IO.Path]::Combine($base, $leaf)
 }
 
+# The bitness of the PowerShell program a command starts, read from the PE header of -Image: '64',
+# '32', or '' when it is not read (a bare name, a path that is not local, a file that is not there
+# or is no program). What starts a service or a task is 64-bit on 64-bit Windows, so System32 in
+# the path is the 64-bit folder; a 32-bit scan reads it through Sysnative (Get-TcpkLoaderViewDir).
+function Get-TcpkPwshHostBitness {
+    [CmdletBinding()]
+    param([AllowEmptyString()][AllowNull()][string]$Image)
+    if (-not (Test-TcpkLocalRootedPath $Image)) { return '' }
+    if (Get-TcpkSearchPathBar -Path $Image) { return '' }
+    $p = $Image
+    try {
+        $d = [System.IO.Path]::GetDirectoryName($Image)
+        $v = Get-TcpkLoaderViewDir -Dir $d -Bitness '64'
+        if ($v -and $v -ne $d) { $p = [System.IO.Path]::Combine($v, [System.IO.Path]::GetFileName($Image)) }
+    } catch { return '' }
+    $pe = $null
+    try { $pe = Read-TcpkPe -Path $p } catch { $pe = $null }
+    if (-not $pe) { return '' }
+    if ($pe.IsPE32Plus) { return '64' }
+    return '32'
+}
+
 # PSModulePath of the process, in search order (see LOADER FACTS above).
 #   -EnvValue   the PSModulePath text the process inherits, unexpanded; $null when it has none
 #   -HostDir     the folder of the PowerShell program, '' when not known
 #   -Identity   loader identity for %VAR% expansion
+#   -Bitness    of the PowerShell program (Get-TcpkPwshHostBitness): '32' or '64'; '' when not
+#               known, which is taken as 64-bit. For '32' the Program Files folders PowerShell adds
+#               itself are those of a 32-bit process, and System32 is read as SysWOW64.
 # Writes { Dir; Source; Raw; Problem; Default }. Source: profile, default, environment. Default: the
 # folder is one of the folders Windows or PowerShell installs modules in (Program Files, $PSHOME,
 # System32), wherever it stands. Problem is set for an entry that is not a local absolute path
@@ -356,28 +389,37 @@ function Get-TcpkPwshModulePathDirs {
         [AllowEmptyString()][string]$ProfileDir = '',
         [AllowNull()][AllowEmptyString()][string]$EnvValue,
         [AllowEmptyString()][string]$HostDir = '',
-        [string]$Identity = 'system'
+        [string]$Identity = 'system',
+        [AllowEmptyString()][string]$Bitness = ''
     )
+    $own = '64'
+    if ($Bitness -eq '32') { $own = '32' }
+    # -Bits: the bitness %ProgramFiles% is expanded for. Inherited entries keep '64' (LOADER FACTS).
     $exp = {
-        param([string]$Raw)
+        param([string]$Raw, [string]$Bits = '64')
         $txt = "$Raw".Trim().Trim('"').TrimEnd('\', '/')
         $prob = ''
         if ($txt.Contains('%')) {
-            $x = Expand-TcpkLoaderEnvString -Value $txt -Identity $Identity -Bitness '64'
+            $x = Expand-TcpkLoaderEnvString -Value $txt -Identity $Identity -Bitness $Bits
             $txt = "$($x.Value)"
             if (-not $x.Complete) { $prob = "unresolved variable ($(@($x.Unresolved) -join ','))" }
         }
         if ($txt -match '^[A-Za-z]:$') { $txt = $txt + '\' }
+        # The folder a 32-bit process reads for System32.
+        if ($own -eq '32' -and -not $prob) { $txt = "$(Get-TcpkLoaderViewDir -Dir $txt -Bitness '32')" }
         if (-not $prob -and -not (Test-TcpkLocalRootedPath $txt)) { $prob = 'not a local absolute path' }
         [pscustomobject]@{ Dir = $txt; Problem = $prob; Key = "$(ConvertTo-TcpkLoaderKey $txt)".TrimEnd('\') }
     }
-    $pfWin = (& $exp '%ProgramFiles%\WindowsPowerShell\Modules')
+    $pfWin = (& $exp '%ProgramFiles%\WindowsPowerShell\Modules' $own)
     $winHome = (& $exp '%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules')
-    $pfCore = (& $exp '%ProgramFiles%\PowerShell\Modules')
+    $pfCore = (& $exp '%ProgramFiles%\PowerShell\Modules' $own)
     $psMods = $null
     if ($HostDir) { $psMods = (& $exp ([System.IO.Path]::Combine($HostDir, 'Modules'))) }
     $defaults = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($d in @($pfWin, $winHome, $pfCore, $psMods)) { if ($d -and $d.Key) { [void]$defaults.Add($d.Key) } }
+    $more = @()
+    # The 64-bit Program Files folders stay folders Windows installs modules in, inherited or not.
+    if ($own -eq '32') { $more = @((& $exp '%ProgramFiles%\WindowsPowerShell\Modules'), (& $exp '%ProgramFiles%\PowerShell\Modules')) }
+    foreach ($d in @(@($pfWin, $winHome, $pfCore, $psMods) + $more)) { if ($d -and $d.Key) { [void]$defaults.Add($d.Key) } }
 
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $out = New-Object 'System.Collections.Generic.List[object]'

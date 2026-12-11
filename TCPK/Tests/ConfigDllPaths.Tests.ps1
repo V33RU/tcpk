@@ -41,14 +41,16 @@ BeforeAll {
     #   -Stock   Get-TcpkStockAclNote answers that the grant is the Windows default of the place
     #   -NotWindows  the check runs off Windows
     #   -Calls   return the paths whose ACL was asked for instead of the findings
+    #   -Wrappers  run the real Get-TcpkTargetLoaderUnion over a root index with nothing privileged
+    #            whose service wrapper lookup is in this state
     # %TESTDRIVE% and %ProgramData% (<TestDrive>/pd) are the variables the stand-ins know.
     function Invoke-Check {
         param(
             [string]$Path, [hashtable]$Reg = @{}, [hashtable]$Acl = @{}, [string]$Class = 'none-found', [switch]$Incomplete,
-            [switch]$Stock, [switch]$NotWindows, [switch]$Calls
+            [switch]$Stock, [switch]$NotWindows, [switch]$Calls, [string]$Wrappers = ''
         )
         $fx = @{ Reg = $Reg; Acl = $Acl; Class = $Class; Tasks = $(if ($Incomplete) { 'partial' } else { 'evaluated' })
-            Stock = [bool]$Stock; NotWindows = [bool]$NotWindows; Drive = "$TestDrive"; Asked = (New-Object 'System.Collections.Generic.List[string]') }
+            Stock = [bool]$Stock; NotWindows = [bool]$NotWindows; Drive = "$TestDrive"; Asked = (New-Object 'System.Collections.Generic.List[string]'); Wrappers = $Wrappers }
         $out = InModuleScope TCPK -Parameters @{ tPath = $Path; tFx = $fx } {
             param($tPath, $tFx)
             $script:TT = $tFx
@@ -77,7 +79,11 @@ BeforeAll {
                 , $c
             }
             $script:TT.Host = "services:evaluated,tasks:$($script:TT.Tasks),service-dlls:evaluated,com:evaluated"
-            Mock Get-TcpkTargetLoaderUnion { New-TcpkLoaderSummary -Contexts (& $script:TT.Ctx) -HostToken $script:TT.Host }
+            if ($script:TT.Wrappers) {
+                Mock Get-TcpkLoaderRootIndex { [pscustomobject]@{ Map = @{}; Services = 'evaluated'; Tasks = $script:TT.Tasks; ServiceDlls = 'evaluated'; Com = 'evaluated'; Wrappers = $script:TT.Wrappers } }
+            } else {
+                Mock Get-TcpkTargetLoaderUnion { New-TcpkLoaderSummary -Contexts (& $script:TT.Ctx) -HostToken $script:TT.Host }
+            }
             Mock Get-TcpkImporterLoaderContext {
                 $c = @(& $script:TT.Ctx)
                 $cls = 'none-found'
@@ -186,6 +192,85 @@ Describe 'DLL paths the registry names' {
         $reg = New-Reg -App $app -Untied -Values @(@{ Name = 'Engine'; Kind = 'String'; Value = "$sh$(Get-Sep)eng.dll" })
         @(Invoke-Check -Path $app -Reg $reg -Acl @{ 'shared-untied' = 0x116 } -Class system).Count | Should -Be 0
     }
+    It 'an unfinished service wrapper lookup is an incomplete lookup (wrappers <Wrappers>): <Sev>' -ForEach @(
+        @{ Wrappers = 'partial'; Sev = 'MEDIUM' }
+        @{ Wrappers = 'evaluated'; Sev = 'LOW' }
+    ) {
+        $app = New-CfgApp
+        $sh = New-Place "shared-wrap-$Wrappers"
+        $reg = New-Reg -App $app -Values @(@{ Name = 'Engine'; Kind = 'String'; Value = "$sh$(Get-Sep)eng.dll" })
+        $r = @(Invoke-Check -Path $app -Reg $reg -Acl @{ ([IO.Path]::GetFileName($sh)) = 0x116 } -Wrappers $Wrappers)
+        Get-Line $r | Should -Be "dllconfig.path-plantable:${Sev}:Inferred"
+        if ($Wrappers -eq 'partial') {
+            $r[0].Evidence | Should -BeLike '*loader-host=*,wrappers:partial*'
+            $r[0].Evidence | Should -BeLike '*loader-lookup=incomplete*'
+        } else {
+            $r[0].Evidence | Should -Not -BeLike '*wrappers:*'
+            $r[0].Evidence | Should -Not -BeLike '*loader-lookup=incomplete*'
+        }
+    }
+    It 'ties per product: a value of another product of the same vendor is not the target''s' {
+        $app = New-CfgApp
+        $own = New-Place 'shared-prod-own'
+        $other = New-Place 'shared-prod-other'
+        $sep = Get-Sep
+        $reg = @{ 'HKLM\SOFTWARE' = @{ Sub = @('Acme') }; 'HKLM\SOFTWARE\Acme' = @{ Values = @(); Sub = @('Widget', 'Other') }
+            'HKLM\SOFTWARE\Acme\Widget' = @{ Values = @(@{ Name = 'InstallDir'; Kind = 'String'; Value = $app }); Sub = @('Plugins') }
+            'HKLM\SOFTWARE\Acme\Widget\Plugins' = @{ Values = @(@{ Name = 'Engine'; Kind = 'String'; Value = "$own${sep}eng.dll" }); Sub = @() }
+            'HKLM\SOFTWARE\Acme\Other' = @{ Values = @(@{ Name = 'Engine'; Kind = 'String'; Value = "$other${sep}eng.dll" }); Sub = @() } }
+        $r = @(Invoke-Check -Path $app -Reg $reg -Acl @{ 'shared-prod-own' = 0x116; 'shared-prod-other' = 0x116 } -Class system)
+        Get-Line $r | Should -Be 'dllconfig.path-plantable:MEDIUM:Inferred'
+        $r[0].Evidence | Should -BeLike '*named-in=HKLM\SOFTWARE\Acme\Widget\Plugins (64-bit view): Engine*'
+    }
+    It 'a vendor key that names the target ties its own values, not those of a product subkey that does not' {
+        $app = New-CfgApp
+        $own = New-Place 'shared-vend-own'
+        $other = New-Place 'shared-vend-other'
+        $sep = Get-Sep
+        $reg = New-Reg -App $app -Values @(@{ Name = 'Engine'; Kind = 'String'; Value = "$own${sep}eng.dll" })
+        $reg['HKLM\SOFTWARE\Acme'].Sub = @('Widget', 'Other')
+        $reg['HKLM\SOFTWARE\Acme\Widget'] = @{ Values = @(@{ Name = 'InstallDir'; Kind = 'String'; Value = $app }); Sub = @() }
+        $reg['HKLM\SOFTWARE\Acme\Other'] = @{ Values = @(@{ Name = 'Engine'; Kind = 'String'; Value = "$other${sep}eng.dll" }); Sub = @() }
+        $r = @(Invoke-Check -Path $app -Reg $reg -Acl @{ 'shared-vend-own' = 0x116; 'shared-vend-other' = 0x116 } -Class system)
+        Get-Line $r | Should -Be 'dllconfig.path-plantable:MEDIUM:Inferred'
+        $r[0].Evidence | Should -BeLike '*named-in=HKLM\SOFTWARE\Acme (64-bit view): Engine*'
+    }
+    It 'a vendor key that is the only one naming the target ties its subkeys (one product, Acme\Plugins)' {
+        $app = New-CfgApp
+        $sh = New-Place 'shared-vend-plug'
+        $reg = New-Reg -App $app
+        $reg['HKLM\SOFTWARE\Acme'].Sub = @('Plugins')
+        $reg['HKLM\SOFTWARE\Acme\Plugins'] = @{ Values = @(@{ Name = 'Engine'; Kind = 'String'; Value = "$sh$(Get-Sep)eng.dll" }); Sub = @() }
+        $r = @(Invoke-Check -Path $app -Reg $reg -Acl @{ 'shared-vend-plug' = 0x116 } -Class system)
+        Get-Line $r | Should -Be 'dllconfig.path-plantable:MEDIUM:Inferred'
+        $r[0].Evidence | Should -BeLike '*named-in=HKLM\SOFTWARE\Acme\Plugins (64-bit view): Engine*'
+    }
+    It 'a product key that names the target ties its subkeys' {
+        $app = New-CfgApp
+        $sh = New-Place 'shared-prod-sub'
+        $reg = @{ 'HKLM\SOFTWARE' = @{ Sub = @('Vendor') }; 'HKLM\SOFTWARE\Vendor' = @{ Values = @(); Sub = @('Acme') }
+            'HKLM\SOFTWARE\Vendor\Acme' = @{ Values = @(@{ Name = 'Path'; Kind = 'String'; Value = $app }); Sub = @('Plugins') }
+            'HKLM\SOFTWARE\Vendor\Acme\Plugins' = @{ Values = @(@{ Name = 'Engine'; Kind = 'String'; Value = "$sh$(Get-Sep)eng.dll" }); Sub = @() } }
+        $r = @(Invoke-Check -Path $app -Reg $reg -Acl @{ 'shared-prod-sub' = 0x116 } -Class system)
+        Get-Line $r | Should -Be 'dllconfig.path-plantable:MEDIUM:Inferred'
+        $r[0].Evidence | Should -BeLike '*named-in=HKLM\SOFTWARE\Vendor\Acme\Plugins (64-bit view): Engine*'
+    }
+    It 'a product ties every subkey of it when a value anywhere in it names the target (<Case>)' -ForEach @(
+        @{ Case = 'below a vendor key'; Vendor = 'Acme'; Product = 'Widget' }
+        @{ Case = 'a product key matched by name'; Vendor = 'Vendor'; Product = 'Acme' }
+    ) {
+        $app = New-CfgApp
+        $sh = New-Place "shared-sib-$Vendor"
+        $p = "HKLM\SOFTWARE\$Vendor\$Product"
+        # InstallDir in one subkey of the product, the plug-in in another.
+        $reg = @{ 'HKLM\SOFTWARE' = @{ Sub = @($Vendor) }; "HKLM\SOFTWARE\$Vendor" = @{ Values = @(); Sub = @($Product) }
+            $p = @{ Values = @(@{ Name = 'Version'; Kind = 'String'; Value = '8.0' }); Sub = @('Setup', 'Plugins') }
+            "$p\Setup" = @{ Values = @(@{ Name = 'InstallDir'; Kind = 'String'; Value = $app }); Sub = @() }
+            "$p\Plugins" = @{ Values = @(@{ Name = 'Engine'; Kind = 'String'; Value = "$sh$(Get-Sep)eng.dll" }); Sub = @() } }
+        $r = @(Invoke-Check -Path $app -Reg $reg -Acl @{ ([IO.Path]::GetFileName($sh)) = 0x116 } -Class system)
+        Get-Line $r | Should -Be 'dllconfig.path-plantable:MEDIUM:Inferred'
+        $r[0].Evidence | Should -BeLike "*named-in=$p\Plugins (64-bit view): Engine*"
+    }
     It 'finds the product key below the vendor key' {
         $app = New-CfgApp
         $sh = New-Place 'shared-lvl2'
@@ -292,6 +377,28 @@ Describe 'NLog configuration' {
         $r = @(Invoke-Check -Path $app -Acl @{ 'NLog.config' = 0x1301bf } -Class system)
         Get-Line $r | Should -Be 'dllconfig.assemblyfile-writable:HIGH:Inferred'
         $r[0].Evidence | Should -BeLike '*item=file; state=replaceable*'
+    }
+    It 'reads <Name> for the programs NLog reads it for' -ForEach @(
+        @{ Name = 'NLog.dll.nlog'; Progs = @('Acme.exe', 'Tool.exe') }
+        @{ Name = 'Tool.exe.nlog'; Progs = @('Tool.exe') }
+        @{ Name = 'Tool.dll.nlog'; Progs = @('Tool.exe') }
+        @{ Name = 'Lib.dll.nlog'; Progs = @() }
+        @{ Name = 'custom.nlog'; Progs = @() }
+    ) {
+        $null = New-Place 'nlext3'
+        $app = New-CfgApp -Files @{ 'NLog.dll' = 'MZ'; 'Tool.exe' = 'MZ'; $Name = (New-NLog -Assembly @('${environment:TESTDRIVE}/nlext3/Acme.Log.dll')) }
+        $r = @(Invoke-Check -Path $app -Acl @{ nlext3 = 0x116 } -Class system)
+        if (-not $Progs.Count) { $r.Count | Should -Be 0; return }
+        Get-Line $r | Should -Be 'dllconfig.assemblyfile-writable:HIGH:Inferred'
+        $got = @(("$($r[0].Evidence)" -split '; ' | Where-Object { $_ -like 'program=*' }) -replace '^program=', '' -split ',' | Sort-Object)
+        ($got -join ',') | Should -Be ($Progs -join ',')
+    }
+    It 'reads another *.nlog file when a configuration includes it' {
+        $null = New-Place 'nlext4'
+        $app = New-CfgApp -Files @{ 'NLog.dll' = 'MZ'; 'NLog.config' = (New-NLog -Include @('custom.nlog')); 'custom.nlog' = (New-NLog -Assembly @('${environment:TESTDRIVE}/nlext4/Acme.Log.dll')) }
+        $r = @(Invoke-Check -Path $app -Acl @{ nlext4 = 0x116 } -Class system)
+        Get-Line $r | Should -Be 'dllconfig.assemblyfile-writable:HIGH:Inferred'
+        $r[0].Evidence | Should -BeLike '*named-in=*custom.nlog*'
     }
     It 'reads nothing <Case>' -ForEach @(
         @{ Case = 'without NLog.dll beside the configuration'; Dll = $false; Exe = $true }

@@ -17,6 +17,12 @@ function Test-TcpkPwshModulePath {
     that text calls by path, parsed with the PowerShell parser (nothing is run); PSModulePath as
     that process gets it (the per-account folder, the machine environment or the service's own
     Environment value, and the default folders); and the manifest of the module that is found.
+    The bitness of the PowerShell program is read from its PE header (a %VAR% in its path is
+    expanded first, as the 64-bit service control manager or task scheduler does): a 32-bit one
+    adds the Program Files (x86) module folder and reads System32 as SysWOW64. When the program
+    is not read (a bare name such as powershell.exe, or a variable that does not resolve), the
+    64-bit folders are taken and the evidence says host-bitness=assumed-64. A finding shared by
+    several commands lists the bitness of each (host-bitness=32,assumed-64).
     A command is about the target when its command line names a path in -Path, or when the module
     it imports, or the folder a plant would go in, is in -Path. A path on a share is not opened.
 
@@ -83,10 +89,16 @@ function Test-TcpkPwshModulePath {
         $Hit | Add-Member -NotePropertyName Rule -NotePropertyValue $Rule -Force
         $Hit | Add-Member -NotePropertyName Dim -NotePropertyValue $Dim -Force
         $Hit | Add-Member -NotePropertyName Subject -NotePropertyValue $Subject -Force
-        Add-TcpkSearchHit -Hits $hits -Key "$Rule|$Dim|$(ConvertTo-TcpkLoaderKey $Subject)" -Grade $Grade -Hit $Hit
+        $k = "$Rule|$Dim|$(ConvertTo-TcpkLoaderKey $Subject)"
+        # The bitness of every consumer, whichever record Add-TcpkSearchHit keeps.
+        $hb = @($Hit.HostBits)
+        if ($hits.Contains($k)) { $hb = @(@($hits[$k].HostBits) + $hb) }
+        Add-TcpkSearchHit -Hits $hits -Key $k -Grade $Grade -Hit $Hit
+        $hits[$k].HostBits = @($hb | Select-Object -Unique)
     }
 
     $n = 0
+    $bitsOf = @{}
     foreach ($cmd in @($hc.Commands)) {
         if (Test-TcpkCheckBudgetExpired) { $open.Add('time budget used up while reading PowerShell commands'); break }
         $parts = Get-TcpkPwshCommandParts -CommandLine "$($cmd.CommandLine)"
@@ -114,12 +126,29 @@ function Test-TcpkPwshModulePath {
         $inh = Get-TcpkPwshInheritedModulePath -Command $cmd -Machine $machine
         if (-not $inh.Ok -and $tiedCmd) { $open.Add("$label`: $($inh.Problem)") }
         $img = "$($parts.Image)"
+        # The program as the 64-bit service control manager or task scheduler starts it: %VAR% expanded.
+        $bitsImg = $img
+        if ($img.Contains('%')) {
+            $x = Expand-TcpkLoaderEnvString -Value $img -Identity $identity -Bitness '64'
+            if ($x.Complete) { $bitsImg = "$($x.Value)" } else { $bitsImg = '' }
+        }
         $pwshDir = ''
         if (Test-TcpkLocalRootedPath $img) { $pwshDir = [System.IO.Path]::GetDirectoryName($img) }
-        elseif ($parts.Edition -eq 'desktop') { $pwshDir = "$(Get-TcpkLoadPointSystemRoot)\System32\WindowsPowerShell\v1.0" }
+        elseif ($parts.Edition -eq 'desktop') {
+            # Where the variable points, else where Windows installs it. A pwsh.exe folder stays unknown.
+            if (Test-TcpkLocalRootedPath $bitsImg) { $pwshDir = [System.IO.Path]::GetDirectoryName($bitsImg) }
+            else { $pwshDir = "$(Get-TcpkLoadPointSystemRoot)\System32\WindowsPowerShell\v1.0" }
+        }
+        # '' when the program is not read: the 64-bit folders are taken, as for a bare name.
+        $bits = ''
+        if (Test-TcpkLocalRootedPath $bitsImg) {
+            $ik = ConvertTo-TcpkLoaderKey $bitsImg
+            if (-not $bitsOf.ContainsKey($ik)) { $bitsOf[$ik] = Get-TcpkPwshHostBitness -Image $bitsImg }
+            $bits = $bitsOf[$ik]
+        }
         $acct = "$(@($ctxUse)[0].Account)"
         $profDir = Get-TcpkPwshProfileModuleDir -Account $acct -Edition $parts.Edition
-        $dirs = @(Get-TcpkPwshModulePathDirs -Edition $parts.Edition -ProfileDir $profDir -EnvValue $inh.Value -HostDir $pwshDir -Identity $identity)
+        $dirs = @(Get-TcpkPwshModulePathDirs -Edition $parts.Edition -ProfileDir $profDir -EnvValue $inh.Value -HostDir $pwshDir -Identity $identity -Bitness $bits)
         # A fact that every claim of this command rests on.
         $baseSure = ($codeSure -and $inh.Ok -and -not $code.SetsModulePath -and $ctxSure.Count -gt 0 -and $pwshDir -and $profDir)
         $doubts = @()
@@ -134,7 +163,7 @@ function Test-TcpkPwshModulePath {
         $planted = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         $mkHit = {
             param([string]$Name, [string]$How, $Place, [string]$Entry, [string]$Holder)
-            [pscustomobject]@{ Names = @($Name); How = $How; Place = $Place; Entry = $Entry; Holder = $Holder; Consumers = @($label); Edition = $parts.Edition; Doubts = @() }
+            [pscustomobject]@{ Names = @($Name); How = $How; Place = $Place; Entry = $Entry; Holder = $Holder; Consumers = @($label); Edition = $parts.Edition; HostBits = $bits; Doubts = @() }
         }
 
         # ---- explicit imports -----------------------------------------------------------------------
@@ -245,6 +274,10 @@ function Test-TcpkPwshModulePath {
         if ($h.Holder) { $ev.Add("found-in=$($h.Holder)") }
         $ev.Add("consumer=$(ConvertTo-TcpkEvidenceText $cons)")
         $ev.Add("edition=$($h.Edition)")
+        # One value per consumer bitness: 32, 64, assumed-64 (the program was not read).
+        $hb = @(@($h.HostBits) | ForEach-Object { if ("$_") { "$_" } else { 'assumed-64' } } | Sort-Object -Unique)
+        if (-not $hb.Count) { $hb = @('assumed-64') }
+        $ev.Add("host-bitness=$($hb -join ',')")
         if ($pl.Stock) { $ev.Add('acl=windows-default') }
         $ev.Add("writable-by=$(ConvertTo-TcpkEvidenceText $who)")
         foreach ($x in $g.Evidence) { $ev.Add($x) }

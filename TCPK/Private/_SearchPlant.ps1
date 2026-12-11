@@ -137,7 +137,10 @@ function Get-TcpkSearchPlaceGrade {
 
 # The loader contexts of every program of the target, merged: who may read a setting that no
 # program was seen to read. Contexts that rest on something not established are left out, as
-# Get-TcpkImporterLoaderContext does. Returns a New-TcpkLoaderSummary result.
+# Get-TcpkImporterLoaderContext does. Returns a New-TcpkLoaderSummary result. HostToken carries
+# ,wrappers:<state> when the service wrapper lookup (NSSM, WinSW, srvany) was not finished, as
+# Get-TcpkImporterLoaderContext gives it for a program; the commands and imports states it adds
+# for a DLL do not apply to programs.
 function Get-TcpkTargetLoaderUnion {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root)
@@ -160,7 +163,9 @@ function Get-TcpkTargetLoaderUnion {
     $sdl = 'not-evaluated'; $com = 'not-evaluated'
     if ($idx.PSObject.Properties['ServiceDlls'] -and "$($idx.ServiceDlls)") { $sdl = "$($idx.ServiceDlls)" }
     if ($idx.PSObject.Properties['Com'] -and "$($idx.Com)") { $com = "$($idx.Com)" }
-    New-TcpkLoaderSummary -Contexts $all.ToArray() -HostToken "services:$($idx.Services),tasks:$($idx.Tasks),service-dlls:$sdl,com:$com"
+    $more = ''
+    if ($idx.PSObject.Properties['Wrappers'] -and "$($idx.Wrappers)" -and "$($idx.Wrappers)" -ne 'evaluated') { $more = ",wrappers:$($idx.Wrappers)" }
+    New-TcpkLoaderSummary -Contexts $all.ToArray() -HostToken "services:$($idx.Services),tasks:$($idx.Tasks),service-dlls:$sdl,com:$com$more"
 }
 
 # Keep one record per key (rule, question, place): the strongest grade wins, the Names and
