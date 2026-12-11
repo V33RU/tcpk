@@ -21,18 +21,17 @@
 # with a new dated URL, and the registration leaf then points at it. So the fields read from a
 # catalog leaf are cached by its URL, and the registration leaf is fetched live on every run.
 #
-# Every response of a '-gz-' hive is gzip, whatever the request asked for. Whether Windows
-# PowerShell 5.1 unpacks it by itself is not verified, so the body is checked for the gzip
-# magic bytes and unpacked here when needed.
+# Every response of a '-gz-' hive is gzip, whatever the request asked for. The HTTP call below
+# never unpacks anything, so the body is checked for the gzip magic bytes and unpacked here.
 #
 # Only the package id and version go to api.nuget.org. An id read from a DLL is its assembly
 # name, which can be the vendor's own. Registry text is untrusted: it is stripped of control
 # and format characters and capped before it reaches a finding.
 #
-# Time: each request has its own timeout (8 s by default; on pwsh 7.4+ it also bounds a body
-# that stops arriving), registration and catalog requests are tracked as two hosts ('nuget' and
-# 'nugetcat') so an answer from one does not hide timeouts of the other, and the whole run has
-# a wall-clock limit (Invoke-TcpkNuGetDeprecationCheck -TimeBudgetSec).
+# Time: each request has its own deadline for headers and body together (8 s by default),
+# registration and catalog requests are tracked as two hosts ('nuget' and 'nugetcat') so an
+# answer from one does not hide timeouts of the other, and the whole run has a wall-clock limit
+# (Invoke-TcpkNuGetDeprecationCheck -TimeBudgetSec).
 
 $script:TcpkNuGetRegBase = 'https://api.nuget.org/v3/registration5-gz-semver2/'
 # A package id TCPK builds a URL from. \z, not $: '$' also matches before a final line feed.
@@ -40,11 +39,9 @@ $script:TcpkNuGetIdRx = '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z'
 # 2: each entry also holds the package id and version it was read for.
 $script:TcpkNuGetCacheSchema = 2
 $script:TcpkNuGetCacheMax = 20000
-# Largest body read after unpacking. A catalog leaf is under 20 KB.
+# Largest body read, as received and again after unpacking. A catalog leaf is under 20 KB.
 $script:TcpkNuGetBodyMax = 8388608
 $script:TcpkNuGetDeprecationResult = $null
-# $true when this Invoke-WebRequest has -OperationTimeoutSeconds (pwsh 7.4+); set on first use.
-$script:TcpkNuGetIwrOpTimeout = $null
 
 # $true when $Id is a NuGet package id TCPK will put in a URL.
 function Test-TcpkNuGetId {
@@ -182,17 +179,80 @@ function ConvertFrom-TcpkNuGetBody {
     return $obj
 }
 
-# The only network call of this file: GET $Uri, unpack gzip when needed, return the parsed
-# JSON object. Throws on any failure (the callers classify it with Register-TcpkCveHostFailure
-# and Get-TcpkHttpStatusCode, _Osv.ps1). Redirects are not followed.
-# -TimeoutSec bounds the wait for the response headers. On pwsh 7.4 and later it is also given
-# as -OperationTimeoutSeconds, which bounds each wait for more of the body (measured on 7.7.1:
-# without it, a body that stalls after the headers holds the call for as long as it stalls).
-# Windows PowerShell 5.1 has no such parameter; how long it waits on a stalled body is not
-# verified.
-function Invoke-TcpkNuGetJson {
+# $true when $Task finished (or failed) before $Clock reached $LimitMs milliseconds. Waits in
+# slices of at most 200 ms: PowerShell sees a stop (Ctrl+C, PowerShell.Stop()) only between
+# statements, and the caller's finally block then aborts the request.
+function Wait-TcpkNuGetTask {
+    [CmdletBinding()] param([Parameter(Mandatory)]$Task, [Parameter(Mandatory)]$Clock, [long]$LimitMs)
+    while (-not $Task.IsCompleted) {
+        $left = $LimitMs - $Clock.ElapsedMilliseconds
+        if ($left -le 0) { return $false }
+        if ($left -gt 200) { $left = 200 }
+        $null = [System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]@($Task), [int]$left)
+    }
+    return $true
+}
+
+function New-TcpkNuGetTimeout {
+    [CmdletBinding()] param([string]$Uri, [int]$TimeoutSec)
+    New-Object System.TimeoutException ("api.nuget.org did not send the whole answer within $TimeoutSec s; request stopped: " +
+                                         (ConvertTo-TcpkNuGetText -Value $Uri -Max 200))
+}
+
+# Reads $Stream to its end, at most $Max bytes and only until $Clock reaches $LimitMs. Returns
+# the bytes. Throws when there are more than $Max bytes, and a TimeoutException when time runs
+# out (the caller then aborts the request, which ends the pending read).
+function Read-TcpkNuGetStream {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Stream, [long]$Max, [Parameter(Mandatory)]$Clock, [long]$LimitMs, [string]$Uri, [int]$TimeoutSec)
+    $buf = New-Object byte[] 65536
+    $ms = New-Object System.IO.MemoryStream
+    try {
+        while ($true) {
+            $rt = $Stream.ReadAsync($buf, 0, $buf.Length)
+            if (-not (Wait-TcpkNuGetTask -Task $rt -Clock $Clock -LimitMs $LimitMs)) { throw (New-TcpkNuGetTimeout -Uri $Uri -TimeoutSec $TimeoutSec) }
+            if ($rt.IsFaulted) { throw $rt.Exception.InnerException }
+            if ($rt.IsCanceled) { throw (New-TcpkNuGetTimeout -Uri $Uri -TimeoutSec $TimeoutSec) }
+            $n = [int]$rt.Result
+            if ($n -le 0) { break }
+            if ($ms.Length + $n -gt $Max) { throw "api.nuget.org body is larger than $Max bytes; not read" }
+            $ms.Write($buf, 0, $n)
+        }
+        return , $ms.ToArray()
+    } finally {
+        $ms.Dispose()
+    }
+}
+
+# The only network call of this file and of _NuGetMeta.ps1: GET $Uri and return the body of an
+# HTTP 200 answer as bytes, gzip not unpacked. Throws on any failure; the callers classify it
+# with Register-TcpkCveHostFailure, Get-TcpkConnectionFailureKind and Get-TcpkHttpStatusCode
+# (_Osv.ps1). Windows PowerShell 5.1 and pwsh 7 run the same code:
+#   HttpWebRequest, not Invoke-WebRequest. pwsh 7's Invoke-WebRequest unpacks gzip and reads the
+#     whole body into memory before TCPK sees it (measured on 7.7.1: a 261 KB gzip body that
+#     unpacks to 256 MB took the process from 332 to 3722 MB). Here nothing is unpacked, a
+#     Content-Length over TcpkNuGetBodyMax is refused unread, and the body is read in 64 KB
+#     steps up to that cap.
+#   -TimeoutSec is one deadline for headers and body together (8 s when 0 or less). Each wait
+#     gets only the time left, then the request is aborted. Invoke-WebRequest on 5.1 has no
+#     -OperationTimeoutSeconds, and HttpWebRequest.ReadWriteTimeout does not apply to the
+#     asynchronous reads used here, so this deadline is what bounds a stalled body on both.
+#   No redirects. The proxy is the default one (WebRequest.DefaultWebProxy: system settings,
+#     or the http_proxy / https_proxy variables on pwsh 7), as for Invoke-WebRequest. TLS 1.2
+#     is added to the allowed protocols when missing.
+#   Any status other than 200 (404, 500, a 3xx) throws a WebException (ProtocolError) with the
+#     response left open: a disposed response reads as status 0 (seen on pwsh 7.7.1), and
+#     Get-TcpkHttpStatusCode needs the status. Its body is read first, up to 64 KB, so the
+#     connection is released.
+#   A pipeline stop (Ctrl+C) is seen within 200 ms (Wait-TcpkNuGetTask) and aborts the request.
+function Invoke-TcpkNuGetHttpGet {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Uri, [int]$TimeoutSec = 8)
+    if ($TimeoutSec -le 0) { $TimeoutSec = 8 }
+    $u = $null
+    if (-not [Uri]::TryCreate($Uri, [UriKind]::Absolute, [ref]$u) -or ($u.Scheme -ne 'https' -and $u.Scheme -ne 'http')) {
+        throw "not an http or https URL, not requested: $(ConvertTo-TcpkNuGetText -Value $Uri -Max 200)"
+    }
     # api.nuget.org needs TLS 1.2. Windows PowerShell 5.1 on an older .NET Framework may not
     # offer it, so it is added to what is already allowed. The value is never replaced, and a
     # value of 0 (SystemDefault: the OS decides, TLS 1.3 included) is left alone.
@@ -204,27 +264,72 @@ function Invoke-TcpkNuGetJson {
     } catch {
         Write-Verbose "TLS 1.2 could not be added to the allowed protocols: $($_.Exception.Message)"
     }
-    if ($null -eq $script:TcpkNuGetIwrOpTimeout) {
-        $script:TcpkNuGetIwrOpTimeout = $false
-        try {
-            $iwr = Get-Command -Name 'Invoke-WebRequest' -CommandType Cmdlet -ErrorAction Stop
-            $script:TcpkNuGetIwrOpTimeout = [bool]$iwr.Parameters.ContainsKey('OperationTimeoutSeconds')
-        } catch { $script:TcpkNuGetIwrOpTimeout = $false }
-    }
-    $iwrArgs = @{ Uri = $Uri; UseBasicParsing = $true; TimeoutSec = $TimeoutSec; MaximumRedirection = 0; ErrorAction = 'Stop' }
-    if ($script:TcpkNuGetIwrOpTimeout -and $TimeoutSec -gt 0) { $iwrArgs['OperationTimeoutSeconds'] = $TimeoutSec }
-    $old = $ProgressPreference
-    $ProgressPreference = 'SilentlyContinue'
+    $limit = [long]$TimeoutSec * 1000
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $req = [System.Net.WebRequest]::CreateHttp($u)
+    $req.Method = 'GET'
+    $req.AllowAutoRedirect = $false
+    $req.AutomaticDecompression = [System.Net.DecompressionMethods]::None
+    $req.Timeout = [int]$limit
+    $req.ReadWriteTimeout = [int]$limit
+    $resp = $null; $stream = $null; $whole = $false
     try {
-        $resp = Invoke-WebRequest @iwrArgs
+        $t = $req.GetResponseAsync()
+        if (-not (Wait-TcpkNuGetTask -Task $t -Clock $clock -LimitMs $limit)) { throw (New-TcpkNuGetTimeout -Uri $Uri -TimeoutSec $TimeoutSec) }
+        if ($t.IsCanceled) { throw (New-TcpkNuGetTimeout -Uri $Uri -TimeoutSec $TimeoutSec) }
+        if ($t.IsFaulted) {
+            $e = $t.Exception.InnerException
+            if ($e -is [System.Net.WebException] -and $null -ne $e.Response) {
+                $es = $null
+                try {
+                    $es = $e.Response.GetResponseStream()
+                    $null = Read-TcpkNuGetStream -Stream $es -Max 65536 -Clock $clock -LimitMs $limit -Uri $Uri -TimeoutSec $TimeoutSec
+                    $whole = $true
+                } catch {
+                    Write-Verbose "error body of $Uri not read: $($_.Exception.Message)"
+                } finally {
+                    if ($null -ne $es) { try { $es.Dispose() } catch { Write-Verbose "error body not closed: $($_.Exception.Message)" } }
+                }
+            }
+            throw $e
+        }
+        $resp = $t.Result
+        $code = 0
+        try { $code = [int]$resp.StatusCode } catch { $code = 0 }
+        if ($code -ne 200) {
+            # Any other status (a 3xx: redirects are not followed) is an HTTP answer as well, so
+            # it throws the same WebException shape as a 404, with the response left open.
+            $stream = $resp.GetResponseStream()
+            try {
+                $null = Read-TcpkNuGetStream -Stream $stream -Max 65536 -Clock $clock -LimitMs $limit -Uri $Uri -TimeoutSec $TimeoutSec
+                $whole = $true
+            } catch {
+                Write-Verbose "body of HTTP $code from $Uri not read: $($_.Exception.Message)"
+            }
+            $open = $resp; $resp = $null
+            throw (New-Object System.Net.WebException ("api.nuget.org answered HTTP $code instead of 200 for $Uri", $null,
+                                                       [System.Net.WebExceptionStatus]::ProtocolError, $open))
+        }
+        if ($resp.ContentLength -gt $script:TcpkNuGetBodyMax) { throw "api.nuget.org body is larger than $script:TcpkNuGetBodyMax bytes; not read" }
+        $stream = $resp.GetResponseStream()
+        $bytes = Read-TcpkNuGetStream -Stream $stream -Max $script:TcpkNuGetBodyMax -Clock $clock -LimitMs $limit -Uri $Uri -TimeoutSec $TimeoutSec
+        $whole = $true
+        return , $bytes
     } finally {
-        $ProgressPreference = $old
+        # A body not read to its end: abort first, so closing the response does not wait to
+        # drain it and the connection is not reused.
+        if (-not $whole) { try { $req.Abort() } catch { Write-Verbose "request not aborted: $($_.Exception.Message)" } }
+        if ($null -ne $stream) { try { $stream.Dispose() } catch { Write-Verbose "body not closed: $($_.Exception.Message)" } }
+        if ($null -ne $resp) { try { $resp.Dispose() } catch { Write-Verbose "response not closed: $($_.Exception.Message)" } }
     }
-    $code = 0
-    try { $code = [int]$resp.StatusCode } catch { $code = 0 }
-    if ($code -ne 200) { throw "api.nuget.org answered HTTP $code instead of 200 for $Uri" }
-    $bytes = $null
-    if ($null -ne $resp.RawContentStream) { $bytes = $resp.RawContentStream.ToArray() }
+}
+
+# GET $Uri on api.nuget.org (Invoke-TcpkNuGetHttpGet) and return the parsed JSON object. Throws
+# on any failure, as Invoke-TcpkNuGetHttpGet and ConvertFrom-TcpkNuGetBody do.
+function Invoke-TcpkNuGetJson {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Uri, [int]$TimeoutSec = 8)
+    $bytes = Invoke-TcpkNuGetHttpGet -Uri $Uri -TimeoutSec $TimeoutSec
     return (ConvertFrom-TcpkNuGetBody -Bytes $bytes)
 }
 

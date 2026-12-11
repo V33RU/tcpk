@@ -11,8 +11,9 @@
 # flat-container version indexes api.nuget.org returned on 2026-12-11
 # (https://api.nuget.org/v3-flatcontainer/<id>/index.json, version lists only). Every version
 # below is a real one from those indexes, in their order; the newest release of each major a
-# test reads is kept. Invoke-WebRequest and Invoke-RestMethod are mocked to throw, so nothing
-# here can reach the network. Each test gets its own work root (Set-TcpkWorkRoot) under the
+# test reads is kept. Invoke-TcpkNuGetHttpGet (the HTTP call under Invoke-TcpkNuGetJson),
+# Invoke-WebRequest and Invoke-RestMethod are mocked to throw, so nothing here can reach the
+# network. Each test gets its own work root (Set-TcpkWorkRoot) under the
 # temp folder.
 
 BeforeAll {
@@ -20,6 +21,7 @@ BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
 
+    Mock Invoke-TcpkNuGetHttpGet -ModuleName TCPK { throw 'network must not be used (test)' }
     Mock Invoke-WebRequest -ModuleName TCPK { throw 'network must not be used (test)' }
     Mock Invoke-RestMethod -ModuleName TCPK { throw 'network must not be used (test)' }
 
@@ -656,6 +658,45 @@ Describe 'the run over all packages (Invoke-TcpkNuGetOutdatedCheck)' {
         $r.Line.Text | Should -Be ('NuGet version check: checked 1 of 1 package id(s): 1 outdated package version(s), 0 not on nuget.org, 0 not answered, ' +
                                    '0 not checked (cap 30), 2 prerelease version(s) not compared, 2 skipped (no NuGet id or version)')
     }
+    It 'stops at the time limit, counts the ids not reached as TimeLimited, gives no request more than the time left, and the line says so' {
+        $r = InModuleScope TCPK {
+            $script:TcpkTestTo = New-Object 'System.Collections.Generic.List[int]'
+            Mock Invoke-TcpkNuGetJson { $script:TcpkTestTo.Add($TimeoutSec); Start-Sleep -Milliseconds 1100; Invoke-TcpkTestFlatFake -Uri $Uri }
+            Invoke-TcpkNuGetOutdatedCheck -Components @(
+                @{ Name = 'Newtonsoft.Json'; Version = '9.0.1'; File = 'App.deps.json' }
+                @{ Name = 'Dapper'; Version = '1.50.2'; File = 'App.deps.json' }
+                @{ Name = 'Serilog'; Version = '2.12.0'; File = 'App.deps.json' }
+            ) -TimeBudgetSec 1
+            $res = Get-TcpkNuGetOutdatedResult
+            @{ Res = $res; To = $script:TcpkTestTo.ToArray(); Calls = Get-TcpkTestFlatCalls; Line = Format-TcpkNuGetOutdatedSummary -Result $res }
+        }
+        $r.Calls | Should -Be @('https://api.nuget.org/v3-flatcontainer/dapper/index.json')
+        $r.To | Should -Be @(1)
+        $r.Res.Candidates | Should -Be 3
+        $r.Res.Checked | Should -Be 1
+        $r.Res.TimeLimited | Should -Be 2
+        $r.Res.TimeBudgetSec | Should -Be 1
+        $r.Line.Level | Should -Be 'WARN'
+        $r.Line.Text | Should -Be ('NuGet version check: checked 1 of 3 package id(s): 0 outdated package version(s), 0 not on nuget.org, 0 not answered, ' +
+                                   '0 not checked (cap 30), 2 not checked (time limit 1 s)')
+    }
+    It 'the default time limit is 2 s per allowed request, at least 60 s, and a request gets the per-request timeout when that is less' {
+        $r = InModuleScope TCPK {
+            $script:TcpkTestTo = New-Object 'System.Collections.Generic.List[int]'
+            Mock Invoke-TcpkNuGetJson { $script:TcpkTestTo.Add($TimeoutSec); Invoke-TcpkTestFlatFake -Uri $Uri }
+            $c = @(@{ Name = 'Newtonsoft.Json'; Version = '13.0.3'; File = 'App.deps.json' })
+            Invoke-TcpkNuGetOutdatedCheck -Components $c
+            $a = (Get-TcpkNuGetOutdatedResult).TimeBudgetSec
+            Invoke-TcpkNuGetOutdatedCheck -Components $c -MaxChecks 45
+            $b = (Get-TcpkNuGetOutdatedResult).TimeBudgetSec
+            Invoke-TcpkNuGetOutdatedCheck -Components $c -MaxChecks 0
+            $z = (Get-TcpkNuGetOutdatedResult).TimeBudgetSec
+            @{ Budgets = @($a, $b, $z); To = $script:TcpkTestTo.ToArray(); Line = (Format-TcpkNuGetOutdatedSummary -Result (Get-TcpkNuGetOutdatedResult)).Text }
+        }
+        $r.Budgets | Should -Be @(60, 90, 60)
+        $r.To | Should -Be @(8, 8)
+        $r.Line | Should -Not -Match 'time limit'
+    }
     It 'the summary line for a skipped, a stopped and a never-run check' {
         $r = InModuleScope TCPK {
             @{ Skip = Format-TcpkNuGetOutdatedSummary -Result (New-TcpkNuGetOutdatedResultObject -Reason '-SkipOutdatedCheck was set')
@@ -700,7 +741,7 @@ Describe 'Get-TcpkCveMatches' {
         @($on.Calls | ForEach-Object { ($_ -split '/')[-2] }) | Should -Be @(
             'azure.identity', 'microsoft.aspnetcore.authentication.jwtbearer', 'microsoft.identitymodel.tokens',
             'microsoft.web.webview2', 'system.security.cryptography.protecteddata', 'newtonsoft.json')
-        ($on.Info -join ' | ') | Should -Match ([regex]::Escape('[TCPK] NuGet version check (api.nuget.org): 6 package id(s), at most 30 looked up. Only the package id is sent to api.nuget.org'))
+        ($on.Info -join ' | ') | Should -Match ([regex]::Escape('[TCPK] NuGet version check (api.nuget.org): 6 package id(s) to look up, at most 30. Only the package id is sent to api.nuget.org'))
 
         $off.Calls.Count | Should -Be 0
         $off.Old.Ran | Should -BeFalse
@@ -755,6 +796,43 @@ Describe 'Get-TcpkCveMatches' {
         $f.Confidence | Should -Be 'Inferred'
         $f.Description | Should -Match 'This is a lead: the package id was inferred from Shared\.Tokens\.dll'
         $f.Fix | Should -Match '^Only if Shared\.Tokens\.dll comes from the nuget\.org package Microsoft\.IdentityModel\.Tokens 7\.1\.2 \(see the description\): Move to Microsoft\.IdentityModel\.Tokens 8\.25\.0'
+    }
+    It 'the version check line counts only the ids it looks up, and names the ones it skips and why' {
+        $d = New-TcpkTestDir 'skips'
+        # Synthetic app: two release ids, two ids shipped only as prerelease, a name that is not a
+        # NuGet id and a version that is not a NuGet version.
+        Set-TcpkTestFile $d 'App.deps.json' ('{"libraries":{"App/1.0.0":{"type":"project"},' +
+            '"Newtonsoft.Json/13.0.3":{"type":"package"},"Dapper/2.1.89":{"type":"package"},' +
+            '"Foo.Preview/1.0.0-beta1":{"type":"package"},"Bar.Preview/2.0.0-rc.1":{"type":"package"},' +
+            '"Bad Id/1.0.0":{"type":"package"},"Baz/1.0.0.0.0":{"type":"package"}}}')
+        $r = Invoke-TcpkTestCve $d @{ SkipDeprecation = $true }
+        @($r.Calls | ForEach-Object { ($_ -split '/')[-2] }) | Should -Be @('dapper', 'newtonsoft.json')
+        $line = @($r.Info | Where-Object { $_ -like '*NuGet version check*' })
+        $line.Count | Should -Be 1
+        $line[0] | Should -Be ('[TCPK] NuGet version check (api.nuget.org): 2 package id(s) to look up, at most 30; not looked up: ' +
+                               '2 id(s) shipped only as prerelease versions (never compared); 2 component(s) with no NuGet id or version to send. ' +
+                               'Only the package id is sent to api.nuget.org; an id read from a DLL is its assembly name.')
+        $r.Old.Candidates | Should -Be 2
+        $r.Old.Prerelease | Should -Be 2
+        $r.Old.Unusable | Should -Be 2
+    }
+    It 'Get-TcpkNuGetOutdatedPlan is what the check requests: the same ids in the same order' {
+        $r = InModuleScope TCPK {
+            Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestFlatFake -Uri $Uri }
+            $c = @(
+                @{ Name = 'Newtonsoft.Json'; Version = '9.0.1'; File = 'App.deps.json' }
+                @{ Name = 'Azure.Identity'; Version = '1.10.0'; File = 'Azure.Identity.dll' }
+                @{ Name = 'Dapper'; Version = '2.1.89-preview'; File = 'App.deps.json' }
+                @{ Name = 'System.Security.Cryptography.ProtectedData'; Version = '4.5.0'; File = 'App.deps.json' }
+            )
+            $plan = Get-TcpkNuGetOutdatedPlan -Components $c
+            Invoke-TcpkNuGetOutdatedCheck -Components $c
+            @{ Plan = @($plan.Order | ForEach-Object { $_.Id.ToLowerInvariant() }); Pre = $plan.PrereleaseOnly
+               Calls = @(Get-TcpkTestFlatCalls | ForEach-Object { ($_ -split '/')[-2] }) }
+        }
+        $r.Plan | Should -Be @('system.security.cryptography.protecteddata', 'azure.identity', 'newtonsoft.json')
+        $r.Calls | Should -Be $r.Plan
+        $r.Pre | Should -Be 1
     }
     It 'never throws when the version step fails' {
         $d = New-TcpkTestDir 'boom'
