@@ -1331,3 +1331,151 @@ Describe 'Idunno.AntiCsrf config-chain pins' {
         $f[0].Description | Should -Not -Match 'No web\.config was found'
     }
 }
+
+Describe 'Idunno.AntiCsrf round-5 pins' {
+    BeforeAll {
+        if ($script:cecil) {
+            # the registration names a renamed patched assembly; the stale vulnerable DLL stays in bin
+            $script:r5Asm = New-Site -Name 'r5-asm' -WebConfig (Cfg -Modules '<add name="AntiCSRF" type="Idunno.AntiCsrf.AntiCsrfModule, Idunno.AntiCsrf.Fixed" />')
+            New-Fixture -OutPath (Join-Path $script:r5Asm 'bin/Idunno.AntiCsrf.Fixed.dll') -AsmName 'Idunno.AntiCsrf.Fixed' -Shape 'serializeonly'
+            # a merged application assembly that carries the module type next to the real library
+            $script:r5Merged = New-Site -Name 'r5-merged' -WebConfig (Cfg -Modules $script:add)
+            New-Fixture -OutPath (Join-Path $script:r5Merged 'bin/MyApp.dll') -AsmName 'MyApp'
+            # a type string with no assembly name
+            $script:r5NoAsm = New-Site -Name 'r5-noasm' -WebConfig (Cfg -Modules '<add name="AntiCSRF" type="Idunno.AntiCsrf.AntiCsrfModule" />')
+
+            # applicationHost.config that maps SiteB to an app pool
+            $script:r5Pool = {
+                param([string]$Name, [string]$Pools, [string]$AppAttr, [string]$Own)
+                $r = Join-Path $script:work $Name
+                Write-File (Join-Path $r 'inetsrv/config/applicationHost.config') ("<?xml version=`"1.0`"?><configuration><system.applicationHost>" +
+                    "<applicationPools>$Pools</applicationPools><sites><site name=`"SiteB`" id=`"2`"><application path=`"/`" $AppAttr>" +
+                    "<virtualDirectory path=`"/`" physicalPath=`"$r/inetpub/siteB`" /></application></site></sites></system.applicationHost></configuration>")
+                Write-File (Join-Path $r 'inetpub/siteB/web.config') $Own
+                New-Fixture -OutPath (Join-Path $r 'inetpub/siteB/bin/Idunno.AntiCsrf.dll')
+                return $r
+            }
+            $script:r5ClassicMods = & $script:r5Pool 'r5-classic-mods' '<add name="Legacy" managedPipelineMode="Classic" />' 'applicationPool="Legacy"' (Cfg -Modules $script:add)
+            $script:r5IntegHttp   = & $script:r5Pool 'r5-integ-http' '<add name="Web" />' 'applicationPool="Web"' (Cfg -HttpModules $script:add)
+            $script:r5IntegMods   = & $script:r5Pool 'r5-integ-mods' '<add name="Web" managedPipelineMode="Integrated" />' 'applicationPool="Web"' (Cfg -Modules $script:add)
+            $script:r5ClassicHttp = & $script:r5Pool 'r5-classic-http' '<add name="Legacy" managedPipelineMode="Classic" />' 'applicationPool="Legacy"' (Cfg -HttpModules $script:add)
+            $script:r5PoolMissing = & $script:r5Pool 'r5-pool-missing' '<add name="Other" managedPipelineMode="Classic" />' 'applicationPool="Legacy"' (Cfg -Modules $script:add)
+
+            # applicationHost.config <location> for a site whose folder is in the scan, with no DLL in its bin
+            $script:r5InScan = Join-Path $script:work 'r5-inscan'
+            Write-File (Join-Path $script:r5InScan 'inetsrv/config/applicationHost.config') ("<?xml version=`"1.0`"?><configuration><system.applicationHost><sites>" +
+                "<site name=`"SiteB`" id=`"2`"><application path=`"/`"><virtualDirectory path=`"/`" physicalPath=`"$($script:r5InScan)/inetpub/siteB`" /></application></site>" +
+                "</sites></system.applicationHost><location path=`"SiteB`"><system.webServer><modules>$($script:add)</modules></system.webServer></location></configuration>")
+            Write-File (Join-Path $script:r5InScan 'inetpub/siteB/web.config') (Cfg -Body '<appSettings />')
+            New-Item -ItemType Directory -Path (Join-Path $script:r5InScan 'inetpub/siteB/bin') -Force | Out-Null
+        }
+    }
+    BeforeEach {
+        if (-not $script:cecil) { Set-ItResult -Skipped -Because 'Mono.Cecil not available' }
+    }
+
+    It 'a registration that names another assembly is not this DLL''s: the stale library in the same bin is a lead, not CRITICAL' {
+        $f = @(Get-Idunno -Path $script:r5Asm)
+        @($f | Where-Object { $_.Severity -eq 'CRITICAL' }).Count | Should -Be 0
+        $stale = @($f | Where-Object { (Split-Path -Leaf $_.File) -eq 'Idunno.AntiCsrf.dll' })
+        $stale.Count            | Should -Be 1
+        $stale[0].RuleId        | Should -Be 'deser.idunno-anticsrf-dll'
+        $stale[0].Confidence    | Should -Be 'Inferred'
+        $stale[0].Title         | Should -Match 'names another assembly'
+        $stale[0].Evidence      | Should -Match "names another assembly \(this DLL is assembly 'Idunno\.AntiCsrf'\)"
+        $stale[0].Evidence      | Should -Match 'type="Idunno\.AntiCsrf\.AntiCsrfModule, Idunno\.AntiCsrf\.Fixed"'
+        $stale[0].Description   | Should -Not -Match 'registers Idunno\.AntiCsrf\.AntiCsrfModule\. '
+        $fixed = @($f | Where-Object { (Split-Path -Leaf $_.File) -eq 'Idunno.AntiCsrf.Fixed.dll' })
+        $fixed.Count       | Should -Be 1
+        $fixed[0].Severity | Should -Be 'INFO'
+        $fixed[0].Evidence | Should -Match 'registered: '
+    }
+
+    It 'a merged assembly with the module type is not CRITICAL when the registration names Idunno.AntiCsrf' {
+        $f = @(Get-Idunno -Path $script:r5Merged)
+        $crit = @($f | Where-Object { $_.Severity -eq 'CRITICAL' })
+        $crit.Count | Should -Be 1
+        (Split-Path -Leaf $crit[0].File) | Should -Be 'Idunno.AntiCsrf.dll'
+        $merged = @($f | Where-Object { (Split-Path -Leaf $_.File) -eq 'MyApp.dll' })
+        $merged.Count         | Should -Be 1
+        $merged[0].Confidence | Should -Be 'Inferred'
+        $merged[0].Evidence   | Should -Match "this DLL is assembly 'MyApp'"
+    }
+
+    It 'a type string with no assembly name still counts for the library' {
+        $f = @(Get-Idunno -Path $script:r5NoAsm)
+        $f.Count | Should -Be 1
+        $f[0].Severity   | Should -Be 'CRITICAL'
+        $f[0].Confidence | Should -Be 'Confirmed (IL)'
+    }
+
+    It 'a modules-only registration in a Classic-pipeline pool read from applicationHost.config is a lead' {
+        $f = @(Get-Idunno -Path $script:r5ClassicMods)
+        $f.Count | Should -Be 1
+        $f[0].RuleId     | Should -Be 'deser.idunno-anticsrf-module'
+        $f[0].Severity   | Should -Be 'HIGH'
+        $f[0].Confidence | Should -Be 'Inferred'
+        $f[0].Title      | Should -Match 'Classic-pipeline app pool'
+        $f[0].Evidence   | Should -Match "app pool: [^|]*pool 'Legacy' managedPipelineMode Classic"
+        (Get-Cvss $f[0]).Source | Should -Be 'unscored'
+    }
+
+    It 'an httpModules-only registration in an Integrated pool (attribute absent) is a lead that names HTTP 500.22' {
+        $f = @(Get-Idunno -Path $script:r5IntegHttp)
+        $f.Count | Should -Be 1
+        $f[0].Severity    | Should -Be 'HIGH'
+        $f[0].Confidence  | Should -Be 'Inferred'
+        $f[0].Title       | Should -Match 'Integrated-pipeline app pool'
+        $f[0].Evidence    | Should -Match 'managedPipelineMode Integrated \(attribute absent, IIS default\)'
+        $f[0].Description | Should -Match '500\.22'
+    }
+
+    It 'a pool whose pipeline loads the registered section stays CRITICAL and drops the pool mode from Not checked' {
+        foreach ($site in $script:r5IntegMods, $script:r5ClassicHttp) {
+            $f = @(Get-Idunno -Path $site)
+            $f.Count | Should -Be 1
+            $f[0].Severity    | Should -Be 'CRITICAL'
+            $f[0].Confidence  | Should -Be 'Confirmed (IL)'
+            $f[0].Evidence    | Should -Match "app pool: [^|]*pool '(Web|Legacy)' managedPipelineMode (Integrated|Classic)"
+            $f[0].Description | Should -Not -Match 'the app pool pipeline mode'
+        }
+    }
+
+    It 'a pool TCPK cannot resolve keeps today''s result and says the mode was not read' {
+        $f = @(Get-Idunno -Path $script:r5PoolMissing)
+        $f.Count | Should -Be 1
+        $f[0].Severity    | Should -Be 'CRITICAL'
+        $f[0].Evidence    | Should -Match "app pool: [^|]*not read \(pool 'Legacy' is not in <applicationPools>\)"
+        $f[0].Description | Should -Match 'the app pool pipeline mode'
+    }
+
+    It 'with no applicationHost.config in the scan the Evidence says the pool was not read' {
+        $f = @(Get-Idunno -Path $script:siteA)
+        $f[0].Evidence | Should -Match 'app pool: not read \(no applicationHost\.config in the scan maps this application\)'
+    }
+
+    It 'an applicationHost.config location that maps into the scan is not titled as not found in the scan' {
+        $f = @(Get-Idunno -Path $script:r5InScan)
+        $f.Count | Should -Be 1
+        $f[0].RuleId | Should -Be 'deser.idunno-anticsrf-config'
+        $f[0].Title  | Should -Not -Match 'not found in the scan'
+        $f[0].Title  | Should -Match 'for an application in the scan with no Idunno\.AntiCsrf\.dll in its bin folder'
+    }
+
+    It 'every function _IdunnoAntiCsrf.ps1 defines is called from the module' {
+        $root = Split-Path (Split-Path $PSCommandPath -Parent) -Parent
+        $P = [System.Management.Automation.Language.Parser]
+        $own = $P::ParseFile((Join-Path $root 'Private/_IdunnoAntiCsrf.ps1'), [ref]$null, [ref]$null)
+        $defs = @($own.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+        $called = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($f in Get-ChildItem (Join-Path $root 'Private'), (Join-Path $root 'Public') -Recurse -Filter *.ps1) {
+            $ast = $P::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            foreach ($c in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+                $n = $c.GetCommandName()
+                if ($n) { [void]$called.Add($n) }
+            }
+        }
+        $defs.Count | Should -BeGreaterThan 0
+        @($defs | Where-Object { -not $called.Contains($_) }) | Should -BeNullOrEmpty
+    }
+}

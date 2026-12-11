@@ -18,7 +18,10 @@
 #             unknown call, another entry shape) keeps a recompiled build a lead.
 #   loaded    the module's registration for the DLL's application: applicationHost.config,
 #             then the in-scan parent web.configs, then the application's own web.config,
-#             applying add / remove / clear in that order, following configSource
+#             applying add / remove / clear in that order, following configSource. A
+#             registration whose type names an assembly counts only for a DLL of that
+#             assembly name. The app pool's pipeline mode is read when an
+#             applicationHost.config in the scan maps the application.
 #
 # Rules:
 #   deser.idunno-anticsrf-module  CRITICAL Confirmed / Confirmed (IL): identity or sink
@@ -28,10 +31,13 @@
 #                                 unproven (sink not proven, the folder is not an application
 #                                 per applicationHost.config, registration only inherited or
 #                                 from applicationHost.config, only below the application
-#                                 level, or httpModules-only with Integrated validation off
-#                                 or unreadable at the level that applies).
+#                                 level, httpModules-only with Integrated validation off
+#                                 or unreadable at the level that applies, or the app pool
+#                                 read from applicationHost.config runs a pipeline that does
+#                                 not load the registered section).
 #   deser.idunno-anticsrf-dll     HIGH Inferred: sink proven or unverified, no registration
-#                                 for its application, or the DLL is not in a bin\ folder.
+#                                 for its application (or only ones that name another
+#                                 assembly), or the DLL is not in a bin\ folder.
 #                                 INFO Likely-FP (IL): IL read, no Deserialize on a state
 #                                 formatter at all.
 #   deser.idunno-anticsrf-config  HIGH Inferred: a config registers the module and no
@@ -742,6 +748,7 @@ function Get-TcpkIdunnoConfig {
     $m = [pscustomobject]@{
         File = $Path; Key = $key; Ok = $false; Error = ''; IsAppHost = ((Split-Path -Leaf $Path) -ieq 'applicationHost.config')
         Collections = @(); Csrf = $null; NoIntegratedValidation = $false; Validations = @(); Sites = @{}; Vdirs = @{}
+        AppPools = @{}; PoolModes = @{}
     }
     $Cache[$key] = $m
     $x = Read-TcpkIdunnoXml -Path $Path
@@ -774,9 +781,13 @@ function Get-TcpkIdunnoConfig {
                 $ln = $n.LocalName
                 if ($ln -ne 'add' -and $ln -ne 'remove' -and $ln -ne 'clear') { continue }
                 $type = "$($n.GetAttribute('type'))"
+                # Asm: the assembly the type string names (text after the first comma), '' when
+                # it names none. ASP.NET loads the module from that assembly only.
+                $tp = $type.Split(',')
                 $ops.Add([pscustomobject]@{
                     Op = $ln; Name = "$($n.GetAttribute('name'))"; Type = $type.Trim()
                     IsIdunno = ($ln -eq 'add' -and $type -match '^\s*Idunno\.AntiCsrf\.AntiCsrfModule\s*(,|$)')
+                    Asm = $(if ($tp.Count -gt 1) { $tp[1].Trim() } else { '' })
                 })
             }
         }
@@ -817,14 +828,38 @@ function Get-TcpkIdunnoConfig {
     $m.Validations = $vals.ToArray()
 
     if ($m.IsAppHost) {
+        # App pools: lower-case name -> Mode 'Integrated' / 'Classic' ('' for a value TCPK does
+        # not know) and From. managedPipelineMode falls back to <applicationPoolDefaults>, then
+        # to Integrated (the IIS default).
+        $normMode = { param($v) if ($v -ieq 'Integrated') { 'Integrated' } elseif ($v -ieq 'Classic') { 'Classic' } else { '' } }
+        $def = [pscustomobject]@{ Mode = 'Integrated'; From = 'attribute absent, IIS default' }
+        $pd = $doc.SelectSingleNode("//*[local-name()='applicationPools']/*[local-name()='applicationPoolDefaults']")
+        if ($pd -and $pd.HasAttribute('managedPipelineMode')) {
+            $def = [pscustomobject]@{ Mode = (& $normMode "$($pd.GetAttribute('managedPipelineMode'))"); From = 'from <applicationPoolDefaults>' }
+        }
+        foreach ($pool in @($doc.SelectNodes("//*[local-name()='applicationPools']/*[local-name()='add']"))) {
+            $pn = "$($pool.GetAttribute('name'))".ToLowerInvariant()
+            if (-not $pn) { continue }
+            if ($pool.HasAttribute('managedPipelineMode')) {
+                $m.PoolModes[$pn] = [pscustomobject]@{ Mode = (& $normMode "$($pool.GetAttribute('managedPipelineMode'))"); From = 'set on the pool' }
+            } else { $m.PoolModes[$pn] = $def }
+        }
+        # An application's pool falls back to the site's, then the server's <applicationDefaults>.
+        $srvPool = ''
+        $sd = $doc.SelectSingleNode("//*[local-name()='sites']/*[local-name()='applicationDefaults']")
+        if ($sd) { $srvPool = "$($sd.GetAttribute('applicationPool'))" }
         foreach ($site in @($doc.SelectNodes("//*[local-name()='sites']/*[local-name()='site']"))) {
             $sn = "$($site.GetAttribute('name'))"
+            $sitePool = $srvPool
+            $sad = $site.SelectSingleNode("*[local-name()='applicationDefaults']")
+            if ($sad -and $sad.HasAttribute('applicationPool')) { $sitePool = "$($sad.GetAttribute('applicationPool'))" }
             foreach ($app in @($site.SelectNodes("*[local-name()='application']"))) {
                 $ap = "$($app.GetAttribute('path'))".TrimEnd('/')
                 $vd = $app.SelectSingleNode("*[local-name()='virtualDirectory'][@path='/']")
                 if (-not $vd) { continue }
                 $phys = [Environment]::ExpandEnvironmentVariables("$($vd.GetAttribute('physicalPath'))")
                 if ($phys) { $m.Sites[("$sn$ap").ToLowerInvariant()] = $phys }
+                $m.AppPools[("$sn$ap").ToLowerInvariant()] = if ($app.HasAttribute('applicationPool')) { "$($app.GetAttribute('applicationPool'))" } else { $sitePool }
                 # Other virtual directories of the application: content of that application, not one of their own.
                 foreach ($ov in @($app.SelectNodes("*[local-name()='virtualDirectory']"))) {
                     $vp = "$($ov.GetAttribute('path'))".TrimEnd('/')
@@ -860,14 +895,6 @@ function Get-TcpkIdunnoNestedAppDir {
 function Test-TcpkIdunnoNestedApp {
     param([string]$TargetDir, [string]$RootKey)
     return [bool](Get-TcpkIdunnoNestedAppDir -TargetDir $TargetDir -RootKey $RootKey)
-}
-
-# Merge order inside one config file: root-level and <location path="" / "."> first, then
-# deeper <location> paths (IIS merges by config path depth, not document order).
-function Get-TcpkIdunnoLocDepth {
-    param($Location)
-    if ($null -eq $Location -or $Location -eq '' -or $Location -eq '.') { return 0 }
-    return (1 + @($Location.Trim('/', '\') -split '[\\/]').Count)
 }
 
 function New-TcpkIdunnoScope {
@@ -950,7 +977,7 @@ function Add-TcpkIdunnoOps {
         switch ($op.Op) {
             'add' {
                 if ($op.IsIdunno) {
-                    $set[$op.Name] = [pscustomobject]@{ Section = $sec; Name = $op.Name; File = $Config.File; Source = $Coll.Source; Via = $Via; Scope = $Scope; Location = $Coll.Location }
+                    $set[$op.Name] = [pscustomobject]@{ Section = $sec; Name = $op.Name; Type = $op.Type; Asm = $op.Asm; File = $Config.File; Source = $Coll.Source; Via = $Via; Scope = $Scope; Location = $Coll.Location }
                     [void]$Used.Add($Config.Key)
                 }
             }
@@ -988,6 +1015,7 @@ function Get-TcpkIdunnoAppRegistrations {
     $unread = New-Object 'System.Collections.Generic.List[string]'
     $notes = New-Object 'System.Collections.Generic.List[string]'
     $items = New-Object 'System.Collections.Generic.List[object]'
+    $pools = New-Object 'System.Collections.Generic.List[object]'
     $noVal = $false
     $valUnknown = $false
     $notAnApp = ''
@@ -1026,6 +1054,19 @@ function Get-TcpkIdunnoAppRegistrations {
                 if (@($col.Ops | Where-Object { $_.IsIdunno }).Count -eq 0) { continue }
                 $notes.Add("$($ah.File) <location path=`"$($col.Location)`"> not related to $AppRoot (no <application> in its <sites> maps to this folder)")
             }
+        }
+        # The app pool each mapping runs in and its pipeline mode ('' when not read).
+        foreach ($u in $appUrls) {
+            $pn = "$($ah.AppPools[$u])"
+            $md = ''; $why = ''
+            if (-not $pn) { $why = 'no applicationPool for the application or in <applicationDefaults>' }
+            elseif (-not $ah.PoolModes.ContainsKey($pn.ToLowerInvariant())) { $why = "pool '$pn' is not in <applicationPools>" }
+            else {
+                $pm = $ah.PoolModes[$pn.ToLowerInvariant()]
+                $md = $pm.Mode; $why = $pm.From
+                if (-not $md) { $why = "pool '$pn' has a managedPipelineMode TCPK does not know" }
+            }
+            $pools.Add([pscustomobject]@{ File = $ah.File; App = $u; Pool = $pn; Mode = $md; Why = $why })
         }
         & $collect $ah { param($x) Get-TcpkIdunnoAppHostScope -Config $ah -Item $x -AppUrls $appUrls } 'apphost'
         $rank++
@@ -1134,6 +1175,7 @@ function Get-TcpkIdunnoAppRegistrations {
         Effective = $effective.ToArray(); Scoped = $scoped.ToArray(); Removed = $removed.ToArray()
         Read = @($read | Select-Object -Unique); Unread = @($unread | Select-Object -Unique); Notes = $notes.ToArray()
         App = $app; Csrf = $csrf; NoIntegratedValidation = $noVal; IntegratedValidationUnknown = $valUnknown; NotAnApp = $notAnApp
+        Pools = $pools.ToArray()
     }
 }
 
@@ -1159,10 +1201,30 @@ function Format-TcpkIdunnoReg {
     # Other Via values already name the <location> or the sub-folder; the config-only pass uses Via 'app'.
     if ($Reg.Via -eq 'app' -and $Reg.Location) { $where += " <location path=`"$($Reg.Location)`">" }
     if ($Reg.Source -and $Reg.Source -ne $Reg.File) { $where += " (configSource $($Reg.Source))" }
-    return "$where $($Reg.Section) name=`"$($Reg.Name)`""
+    return "$where $($Reg.Section) name=`"$($Reg.Name)`" type=`"$($Reg.Type)`""
 }
 
-# What the registered sections mean for the IIS pipeline. TCPK does not read the app pool.
+# The app pool pipeline mode for the application, from the applicationHost.config files in
+# the scan that map it. Known only when every mapping's mode was read.
+function Get-TcpkIdunnoPoolState {
+    param([object[]]$Pools)
+    $p = @($Pools | Where-Object { $_ })
+    if ($p.Count -eq 0) {
+        return [pscustomobject]@{ Known = $false; Modes = @(); Text = 'not read (no applicationHost.config in the scan maps this application)' }
+    }
+    $parts = @(foreach ($x in $p) {
+        if ($x.Mode) { "$($x.File) application '$($x.App)' pool '$($x.Pool)' managedPipelineMode $($x.Mode) ($($x.Why))" }
+        else { "$($x.File) application '$($x.App)' not read ($($x.Why))" }
+    })
+    return [pscustomobject]@{
+        Known = (@($p | Where-Object { -not $_.Mode }).Count -eq 0)
+        Modes = @($p | ForEach-Object { $_.Mode } | Where-Object { $_ } | Select-Object -Unique)
+        Text  = ($parts -join '; ')
+    }
+}
+
+# What the registered sections mean for the IIS pipeline. The app pool's mode is read only
+# from an applicationHost.config in the scan (Get-TcpkIdunnoPoolState).
 function Format-TcpkIdunnoPipeline {
     param([object[]]$Regs)
     $secs = @($Regs | ForEach-Object { $_.Section } | Select-Object -Unique)
@@ -1270,18 +1332,27 @@ function Get-TcpkIdunnoAntiCsrfFindings {
                 $reg = Get-TcpkIdunnoAppRegistrations -AppRoot $appRoot -ScanRootKey $scanRootKey -ByDir $byDir -AppHosts $appHosts -Cache $cache -Used $used
             }
 
-            $regs = @(); $ownRegs = @()
+            $regs = @(); $ownRegs = @(); $effRegs = @(); $otherAsm = @()
+            # A registration whose type string names an assembly loads the module from that
+            # assembly only, so it is this DLL's registration only when the name matches.
+            $asmOwn = if ($il.AssemblyName) { "$($il.AssemblyName)" } else { [IO.Path]::GetFileNameWithoutExtension($dll) }
             if ($reg) {
-                $regs = @($reg.Effective) + @($reg.Scoped)
-                $ownRegs = @($reg.Effective | Where-Object { $_.Via -eq 'app' })
+                $mine = { param($e) (-not $e.Asm) -or ($e.Asm -ieq $asmOwn) }
+                $effRegs = @($reg.Effective | Where-Object { & $mine $_ })
+                $otherAsm = @(@($reg.Effective) + @($reg.Scoped) | Where-Object { $_ -and -not (& $mine $_) })
+                $regs = $effRegs + @($reg.Scoped | Where-Object { & $mine $_ })
+                $ownRegs = @($effRegs | Where-Object { $_.Via -eq 'app' })
+                if ($otherAsm.Count) { $proof.Add("registration names another assembly (this DLL is assembly '$asmOwn'): $(@($otherAsm | ForEach-Object { Format-TcpkIdunnoReg $_ }) -join ' | ')") }
                 if (@($reg.Removed).Count) { $proof.Add("removed: $(@($reg.Removed) -join '; ')") }
                 if (@($reg.Unread).Count)  { $proof.Add("not read: $(@($reg.Unread) -join '; ')") }
                 if (@($reg.Notes).Count)   { $proof.Add("not related: $(@($reg.Notes) -join '; ')") }
                 if ($reg.NotAnApp)         { $proof.Add("not an application: $($reg.NotAnApp)") }
             }
+            $pool = Get-TcpkIdunnoPoolState -Pools $(if ($reg) { $reg.Pools } else { @() })
             if ($regs.Count) {
                 $proof.Add("registered: $(@($regs | ForEach-Object { Format-TcpkIdunnoReg $_ }) -join ' | ')")
                 $proof.Add("trigger: $(Format-TcpkIdunnoAntiCsrfTrigger -Csrf $reg.Csrf -App $reg.App -AppRoot $appRoot)")
+                $proof.Add("app pool: $($pool.Text)")
             }
             $ev = $proof -join ' | '
 
@@ -1305,7 +1376,9 @@ function Get-TcpkIdunnoAntiCsrfFindings {
                 'partial' { "$dll is an Idunno.AntiCsrf build that is not one of the published hashes. Its IL calls Deserialize on a state formatter, but TCPK could not prove the unkeyed sink on the module's request path (Evidence says what was not traced). $($script:TcpkIdunnoAntiCsrfScope)" }
                 default   { "$dll is named Idunno.AntiCsrf, its SHA-256 is not one of the published builds and its IL could not be read. $($script:TcpkIdunnoAntiCsrfScope)" }
             }
-            $nc = @('whether IIS serves this application', 'the app pool pipeline mode', 'which .aspx pages are reachable without authentication')
+            $nc = @('whether IIS serves this application')
+            if (-not $pool.Known) { $nc += 'the app pool pipeline mode' }
+            $nc += 'which .aspx pages are reachable without authentication'
             if ($state -eq 'il') { $nc += 'whether this build checks the field some other way before the call' }
             $notChecked = "Not checked by TCPK: $(@($nc[0..($nc.Count - 2)]) -join ', '), and $($nc[-1])."
             $conf = if ($state -eq 'hash') { 'Confirmed' } elseif ($state -eq 'il') { 'Confirmed (IL)' } else { 'Inferred' }
@@ -1326,9 +1399,12 @@ function Get-TcpkIdunnoAntiCsrfFindings {
                 if (@($reg.Read).Count)   { $parts += "Read: $(@($reg.Read) -join ', ')." }
                 if (@($reg.Unread).Count) { $parts += "Not read: $(@($reg.Unread) -join '; '). A registration in a config TCPK could not read would load the module." }
                 if (@($reg.Notes).Count)  { $parts += "TCPK could not relate $(@($reg.Notes).Count) applicationHost.config <location> registration(s) to this folder (Evidence lists them)." }
+                if ($otherAsm.Count)      { $parts += "$($otherAsm.Count) registration(s) that apply here name another assembly in their type (Evidence lists them). ASP.NET loads the module from the assembly the type names, not from this copy." }
                 if (-not $parts.Count)    { $parts += "No web.config was found for $appRoot." }
-                $gap = if (@($reg.Unread).Count) { 'registration unknown, a config could not be read' } elseif (@($reg.Notes).Count) { 'no registration TCPK could relate to its application' } else { 'no registration found for its application' }
-                $opener = if (@($reg.Notes).Count) { "TCPK related no registration of AntiCsrfModule to the application at $appRoot." } else { "No registration of AntiCsrfModule that TCPK read applies to the application at $appRoot." }
+                $gap = if (@($reg.Unread).Count) { 'registration unknown, a config could not be read' } elseif ($otherAsm.Count) { 'its registration names another assembly' } elseif (@($reg.Notes).Count) { 'no registration TCPK could relate to its application' } else { 'no registration found for its application' }
+                $opener = if ($otherAsm.Count) { "No registration of AntiCsrfModule that TCPK read applies to the application at $appRoot with this copy's assembly name '$asmOwn'." }
+                          elseif (@($reg.Notes).Count) { "TCPK related no registration of AntiCsrfModule to the application at $appRoot." }
+                          else { "No registration of AntiCsrfModule that TCPK read applies to the application at $appRoot." }
                 $out.Add((New-TcpkFinding -Module 'static' -RuleId 'deser.idunno-anticsrf-dll' `
                     -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title $(if ($proven) { "Idunno.AntiCsrf with the unkeyed ObjectStateFormatter sink ships, $gap ($cve)" } else { "Idunno.AntiCsrf.dll ships, sink not proven, $gap ($cve)" }) `
@@ -1340,15 +1416,23 @@ function Get-TcpkIdunnoAntiCsrfFindings {
             }
 
             $pipe = Format-TcpkIdunnoPipeline -Regs $(if ($ownRegs.Count) { $ownRegs } else { $regs })
+            if ($pool.Known) { $pipe += " The applicationHost.config in the scan runs the application in an app pool with managedPipelineMode $(@($pool.Modes) -join ' / ') (Evidence names the pool)." }
             $weak = ''; $tag = ''
             $httpOnly = (@($ownRegs | Where-Object { $_.Section -eq 'system.webServer/modules' }).Count -eq 0)
+            # Whether a pool mode read from applicationHost.config loads the application's own
+            # registration: Classic loads system.web/httpModules, Integrated system.webServer/modules.
+            $poolRuns = $true
+            if ($pool.Known -and $ownRegs.Count) {
+                $hasWebOwn = (@($ownRegs | Where-Object { $_.Section -eq 'system.web/httpModules' }).Count -gt 0)
+                $poolRuns = ((@($pool.Modes) -contains 'Classic') -and $hasWebOwn) -or ((@($pool.Modes) -contains 'Integrated') -and -not $httpOnly)
+            }
             if (-not $proven) {
                 $weak = 'The sink in this copy is not proven (Evidence says why), so this is a lead until its hash or IL is checked.'
             } elseif ($reg.NotAnApp) {
                 $tag = 'folder not an IIS application'
                 $weak = ("$($reg.NotAnApp). ASP.NET loads an HTTP module from its application's own bin\ folder, not from a folder inside " +
                     'that application. Whether the running host maps this folder differently is not measured, so this is a lead.')
-            } elseif (@($reg.Effective).Count -eq 0) {
+            } elseif ($effRegs.Count -eq 0) {
                 $tag = 'registered only below the application level'
 
                 $weak = ('Every registration found applies only below the application level (a <location path> inside it or a sub-folder ' +
@@ -1369,6 +1453,17 @@ function Get-TcpkIdunnoAntiCsrfFindings {
                 $weak = ('The application registers it only in system.web/httpModules, and the configuration that applies to it sets ' +
                     'validateIntegratedModeConfiguration="false", which lets the application run on the Integrated pipeline, where that entry ' +
                     'is not loaded. Which pipeline the app pool uses is not measured, so this is a lead.')
+            } elseif (-not $poolRuns -and -not $httpOnly) {
+                $tag = 'modules-only registration in a Classic-pipeline app pool'
+                $weak = ('The application registers it only in system.webServer/modules, and the applicationHost.config in the scan runs ' +
+                    'the application in a Classic-pipeline app pool, where IIS does not load managed modules from that section. Whether the ' +
+                    'running host uses the same pool settings is not measured, so this is a lead.')
+            } elseif (-not $poolRuns) {
+                $tag = 'httpModules-only registration in an Integrated-pipeline app pool'
+                $weak = ('The application registers it only in system.web/httpModules, and the applicationHost.config in the scan runs ' +
+                    'the application in an Integrated-pipeline app pool, where IIS does not load that section (with ' +
+                    'validateIntegratedModeConfiguration not false the application answers HTTP 500.22). Whether the running host uses the ' +
+                    'same pool settings is not measured, so this is a lead.')
             }
 
             if ($weak) {
@@ -1376,7 +1471,7 @@ function Get-TcpkIdunnoAntiCsrfFindings {
                     -Severity 'HIGH' -Confidence 'Inferred' `
                     -Title $(if ($proven) { "Idunno.AntiCsrf with the unkeyed ObjectStateFormatter sink, $tag ($cve)" } else { "Idunno.AntiCsrf module registered, sink not proven in this copy ($cve)" }) `
                     -File $dll -Evidence $ev `
-                    -Description "$what $(if ($reg.NotAnApp) { if (@($reg.Effective).Count) { "A config TCPK read registers AntiCsrfModule for the folder $appRoot." } else { "A config TCPK read registers AntiCsrfModule only for paths below the folder $appRoot." } } elseif (@($reg.Effective).Count) { "A registration of AntiCsrfModule applies to the application at $appRoot." } else { "Registrations of AntiCsrfModule sit below the application at $appRoot." }) $pipe $weak $flow" `
+                    -Description "$what $(if ($reg.NotAnApp) { if ($effRegs.Count) { "A config TCPK read registers AntiCsrfModule for the folder $appRoot." } else { "A config TCPK read registers AntiCsrfModule only for paths below the folder $appRoot." } } elseif ($effRegs.Count) { "A registration of AntiCsrfModule applies to the application at $appRoot." } else { "Registrations of AntiCsrfModule sit below the application at $appRoot." }) $pipe $weak $flow" `
                     -Cwe @('CWE-502') -Cvss $cvss -Fix $fix -AttributionBasis 'established-footprint'))
                 continue
             }
@@ -1431,9 +1526,10 @@ function Get-TcpkIdunnoAntiCsrfFindings {
             $cfgDir = Split-Path -Parent $cfg.File
             if ($cfg.IsAppHost) {
                 # Where each registration's <location> lands, as far as this file's <sites> says.
-                $unmapped = $false; $unsure = $false
+                $unmapped = $false; $unsure = $false; $serverWide = $false
                 $maps = foreach ($e in $adds) {
                     if ([string]::IsNullOrEmpty($e.Location) -or $e.Location -eq '.') {
+                        $serverWide = $true
                         $fl = & $failedUnder ''
                         if ($fl.Count) { $unsure = $true; "server-wide; TCPK collected candidates it could not analyse ($($fl -join '; '); see the scan skips)" }
                         elseif ($walkCut) { $unsure = $true; 'server-wide; the scan stopped at its time budget before it read every file (see the scan skips)' }
@@ -1456,6 +1552,7 @@ function Get-TcpkIdunnoAntiCsrfFindings {
                 }
                 $title = if ($unmapped) { "applicationHost.config registers Idunno.AntiCsrf.AntiCsrfModule for a location TCPK could not map to a scanned folder ($cve)" }
                          elseif ($unsure) { "applicationHost.config registers Idunno.AntiCsrf.AntiCsrfModule, the copy it loads was not fully analysed ($cve)" }
+                         elseif (-not $serverWide) { "applicationHost.config registers Idunno.AntiCsrf.AntiCsrfModule for an application in the scan with no Idunno.AntiCsrf.dll in its bin folder ($cve)" }
                          else { "applicationHost.config registers Idunno.AntiCsrf.AntiCsrfModule for an application not found in the scan ($cve)" }
                 $desc  = ("$($cfg.File) registers Idunno.AntiCsrf.AntiCsrfModule ($(@($maps) -join '; ')). Find the applications it covers and check " +
                     "the copy each one loads (bin\ or the GAC) by hash or IL. The cookie and form field names are set in each application's web.config. $flow")
