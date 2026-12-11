@@ -54,11 +54,13 @@ function ConvertFrom-TcpkOsvVuln {
     if ($null -eq $fixed) { $fixNote = " TCPK could not place $ShippedVersion in any OSV range for $Package, so no fixed version is shown." }
     elseif (-not $fixed)  { $fixNote = ' OSV lists no fixed version for this release line.' }
 
-    # Severity band: GHSA records carry database_specific.severity (CRITICAL/HIGH/...). CVSS
-    # vectors are present too but we do not recompute a v3 score here -> leave UNKNOWN if absent.
+    # Severity band: GHSA records carry database_specific.severity (CRITICAL/HIGH/MODERATE/LOW).
+    # MODERATE is GitHub's name for the 4.0-6.9 band, so it is read as MEDIUM. CVSS vectors are
+    # present too but we do not recompute a score here -> leave UNKNOWN if absent.
     $sev = 'UNKNOWN'
     if ($Vuln.database_specific -and $Vuln.database_specific.severity) {
-        $sev = ("$($Vuln.database_specific.severity)").ToUpperInvariant()
+        $sev = ("$($Vuln.database_specific.severity)").Trim().ToUpperInvariant()
+        if ($sev -eq 'MODERATE') { $sev = 'MEDIUM' }
     }
     if ($sev -notin 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW') { $sev = 'UNKNOWN' }
 
