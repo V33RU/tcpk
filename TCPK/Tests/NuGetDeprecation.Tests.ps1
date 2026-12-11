@@ -120,7 +120,9 @@ BeforeAll {
                 $script:TcpkTestManaged = $managed
                 Mock Get-TcpkManagedNugetComponents { $script:TcpkTestManaged }
             }
-            $a = @{ Path = $dir }
+            # The version check (its own suite, NuGetOutdated.Tests.ps1) also asks api.nuget.org:
+            # off here, so the calls below are the deprecation check's only.
+            $a = @{ Path = $dir; SkipOutdatedCheck = $true }
             if ($skip) { $a['SkipDeprecation'] = $true }
             $rows = @(Get-TcpkCveMatches @a)
             @{ Rows = $rows; Dep = Get-TcpkNuGetDeprecationResult; Calls = $script:TcpkTestNuGet.Calls.ToArray() }
@@ -848,7 +850,9 @@ Describe 'Get-TcpkCveMatches' {
             Mock Get-TcpkNvdMatches { @() }
             Mock Get-TcpkKevSet { , (New-Object 'System.Collections.Generic.HashSet[string]') }
             Mock Invoke-TcpkNuGetDeprecationCheck { throw 'boom (test)' }
-            $w = @(Get-TcpkCveMatches -Path $dir 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+            # -SkipOutdatedCheck: Invoke-TcpkNuGetJson is not mocked here, and the version check
+            # would send real requests.
+            $w = @(Get-TcpkCveMatches -Path $dir -SkipOutdatedCheck 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
             @{ Warn = @($w | ForEach-Object { "$_" }); Res = Get-TcpkNuGetDeprecationResult }
         }
         ($r.Warn -join ' | ') | Should -Match 'NuGet deprecation check stopped \(boom \(test\)\)'
@@ -1093,7 +1097,9 @@ Describe 'labels and the hosts each front end declares' {
         $i = $mcp.IndexOf("'tcpk_cve_match' = {"); $j = $mcp.IndexOf("'tcpk_list_modules' = {")
         $i | Should -BeGreaterThan 0
         $body = $mcp.Substring($i, $j - $i)
-        ([regex]::Matches($body, 'Get-TcpkCveMatches ')).Count | Should -Be ([regex]::Matches($body, '-SkipDeprecation ')).Count
+        $calls = @($body -split "`n" | Where-Object { $_ -match '^[^#]*Get-TcpkCveMatches -Path' })
+        $calls.Count | Should -BeGreaterThan 0
+        foreach ($c in $calls) { $c | Should -Match '-SkipDeprecation\b' }
         $mcp | Should -Match "name = 'tcpk_audit'; description = '[^']*api\.nuget\.org"
     }
 

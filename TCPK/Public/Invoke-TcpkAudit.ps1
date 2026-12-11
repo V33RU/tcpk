@@ -50,13 +50,14 @@ function Invoke-TcpkAudit {
 .PARAMETER Offline
     Skip the online CVE lookup. By default the audit matches the shipped components against
     OSV (package ecosystems), NVD (native libraries and runtimes, by CPE) and the CISA KEV
-    list, and checks NuGet packages for an owner deprecation on api.nuget.org, sending only
-    package and CPE identifiers (name + version), never findings, secrets, file contents or
-    the target name. A NuGet id read from a DLL with no manifest is its assembly name, which
-    can be the vendor's own. Use -Offline on a host without internet access. TCPK ships no
-    offline CVE data, so an -Offline run performs no CVE matching and no deprecation check at
-    all, and the console, the HTML report and the SBOM say it was skipped because -Offline
-    was set.
+    list, and checks NuGet packages on api.nuget.org for an owner deprecation and against their
+    latest stable version, sending only package and CPE identifiers (name + version; the
+    version check sends the NuGet id alone), never findings, secrets, file contents or the
+    target name. A NuGet id read from a DLL with no manifest is its assembly name, which can be
+    the vendor's own. Use -Offline on a host without internet access. TCPK ships no offline CVE
+    data, so an -Offline run performs no CVE matching, no deprecation check and no version
+    check at all, and the console, the HTML report and the SBOM say it was skipped because
+    -Offline was set.
 
 .PARAMETER OnlineCve
     Accepted for scripts written before CVE matching became the default. -OnlineCve (true)
@@ -75,6 +76,17 @@ function Invoke-TcpkAudit {
     Passed to Get-TcpkCveMatches -MaxDeprecationChecks. The console line 'NuGet deprecation:'
     and an INFO deps.nuget-deprecation-incomplete finding say how many were not checked;
     raise this for an app with more NuGet packages. No effect with -Offline.
+
+.PARAMETER MaxOutdatedChecks
+    Most NuGet package ids looked up on api.nuget.org for their latest stable version (default
+    30, one request per id, only the id is sent). Passed to Get-TcpkCveMatches
+    -MaxOutdatedChecks, whose help has the rules. A package version behind the latest stable is
+    an INFO deps.nuget-outdated finding: a security package (Cryptography, Security, Identity,
+    Auth, Ssl, Tls or WebView in the id) one major or more behind, any other package two or
+    more. Security packages whose major follows the .NET release (a heuristic) are reported two
+    majors behind or when behind the newest release of their own major. The console line
+    'NuGet version check:' says how many ids were not checked and why; raise this for an app
+    with more NuGet packages. No effect with -Offline.
 
 .EXAMPLE
     Invoke-TcpkAudit -Target 'C:\Path\To\App.msix' -OutDir .\out\App -Acknowledge
@@ -125,6 +137,8 @@ function Invoke-TcpkAudit {
         [switch]$RefreshCve,
         # Most NuGet package versions checked for a deprecation on api.nuget.org (Get-TcpkCveMatches).
         [ValidateRange(0, 100000)][int]$MaxDeprecationChecks = 60,
+        # Most NuGet package ids looked up on api.nuget.org for their latest stable version (Get-TcpkCveMatches).
+        [ValidateRange(0, 100000)][int]$MaxOutdatedChecks = 30,
         # Auto-attach: when -ProcessName is NOT supplied, TCPK tries to find the target's own
         # running process (install-dir exe intersected with the running process list, kept only
         # when the process image is under the target) so the
@@ -1189,7 +1203,9 @@ function Invoke-TcpkAudit {
         $leadCount = 0
         $cveDropped = 0
         try {
-            $cveArgs = @{ Path = $expanded; MaxDeprecationChecks = $MaxDeprecationChecks }
+            $cveArgs = @{ Path = $expanded; MaxDeprecationChecks = $MaxDeprecationChecks; MaxOutdatedChecks = $MaxOutdatedChecks }
+            # No NuGet version result of an earlier run in this session is reported for this one.
+            try { Reset-TcpkNuGetOutdatedResult } catch { }
             if ($RefreshCve) { $cveArgs['RefreshCve'] = $true }
             # The bundles carved above hold components the install folder does not show (a
             # single-file app's deps.json and runtime pack, a frozen app's python3NN.dll). Hand
@@ -1361,6 +1377,28 @@ function Invoke-TcpkAudit {
         } catch {
             Write-Warning "Could not report the NuGet deprecation check: $($_.Exception.Message)"
             Write-TcpkLog -Level WARN -Component 'nuget.deprecation' -Message "not reported: $($_.Exception.Message)" | Out-Null
+        }
+
+        # NuGet version check: Get-TcpkCveMatches compared the NuGet packages with their latest
+        # stable version on api.nuget.org. One INFO finding per reported package version, and one
+        # console and log line that names the ids not checked (cap, no answer). Not a CVE: no CVE
+        # count, CVE state line or CVE lookup state reads it.
+        try {
+            $nugetOld = Get-TcpkNuGetOutdatedResult
+            if ($nugetOld.Ran) {
+                foreach ($no in @($nugetOld.Outdated)) {
+                    try { $all.Add((New-TcpkNuGetOutdatedFinding -Entry $no)) }
+                    catch { Write-TcpkLog -Level WARN -Component 'nuget.outdated' -Message "dropped $($no.Id) $($no.Version): $($_.Exception.Message)" | Out-Null }
+                }
+            }
+            $oldLine = Format-TcpkNuGetOutdatedSummary -Result $nugetOld
+            if ($oldLine) {
+                Write-Information -MessageData "  $($oldLine.Text)" -InformationAction Continue
+                Write-TcpkLog -Level $oldLine.Level -Component 'nuget.outdated' -Message $oldLine.Text | Out-Null
+            }
+        } catch {
+            Write-Warning "Could not report the NuGet version check: $($_.Exception.Message)"
+            Write-TcpkLog -Level WARN -Component 'nuget.outdated' -Message "not reported: $($_.Exception.Message)" | Out-Null
         }
 
         # Test-TcpkScanCoverage ran before this step, so a CVE gap registered here (OSV batch,

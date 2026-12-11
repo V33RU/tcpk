@@ -119,6 +119,9 @@ $script:TcpkCategoryMap = @(
     # and the record of packages the check did not reach. Area only: a deprecation is not a
     # known vulnerability, so the 'known vulnerabilities' class of the CVE line does not apply.
     @{ rx='^deps\.nuget-deprecat(?:ed|ion-incomplete)$';                                    area=@('Dependencies'); da=@() }
+    # NuGet version check (_NuGetMeta.ps1): a package behind its latest stable version. Area
+    # only, for the same reason: newer releases existing is not a known vulnerability.
+    @{ rx='^deps\.nuget-outdated$';                                                         area=@('Dependencies'); da=@() }
 )
 
 function Get-TcpkCategoryList {

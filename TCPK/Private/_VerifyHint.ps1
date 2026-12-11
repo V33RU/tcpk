@@ -418,6 +418,29 @@ function Get-TcpkVerifyHint {
                 -Note "an HTTP 404 means this version is not in the SemVer 1.0 hive. Manual alternative: open $page in a web browser; a deprecated version shows a banner with the reason and the alternative package." `
                 -Tool "PowerShell (Windows PowerShell 5.1 or 7), or a web browser"
         }
+        '^deps\.nuget-outdated' {
+            # Id and version come from the Evidence ('nuget.org: <id> <version> shipped; ...'),
+            # which comes from the target. Only an id that passes the NuGet id rule reaches the
+            # command, and only a release version reaches the text; anything else is a placeholder.
+            $nid = '<id>'; $nver = '<version>'
+            $em = [regex]::Match("$Evidence", '^nuget\.org: (\S+) (\S+) shipped;')
+            if ($em.Success) {
+                if ($em.Groups[1].Value -cmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z') { $nid = $em.Groups[1].Value }
+                if ($em.Groups[2].Value -cmatch '^\d+\.\d+\.\d+(?:\.\d+)?\z') { $nver = $em.Groups[2].Value }
+            }
+            # The flat-container index answers plain JSON (measured 2026-12-11), which
+            # Invoke-RestMethod reads on Windows PowerShell 5.1 and 7. [version] sorts the release
+            # versions as numbers; a release version has 3 or 4 numeric parts.
+            $idxq = ConvertTo-TcpkHintLiteral -Value "https://api.nuget.org/v3-flatcontainer/$($nid.ToLowerInvariant())/index.json"
+            Format-TcpkVerifyHint `
+                -What "Lists the release versions nuget.org has for $nid (its version index), to compare with the shipped $nver." `
+                -Run ('if ([int][Net.ServicePointManager]::SecurityProtocol -ne 0) { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 }; ' +
+                      '$v = @((Invoke-RestMethod -Uri ' + $idxq + ').versions | Where-Object { $_ -notlike ''*-*'' } | Sort-Object { [version]$_ }); ' +
+                      '''latest stable: '' + $v[-1]; ''newest of each major: '' + (@($v | Group-Object { ([version]$_).Major } | ForEach-Object { $_.Group[-1] }) -join '', '')') `
+                -Info "'latest stable' is the highest release version nuget.org has for the package, and 'newest of each major' the highest of each major version. The finding still holds when they are as far ahead of the shipped version as the finding says. The index does not mark unlisted versions, so one of them can be unlisted. Newer releases are not a CVE result." `
+                -Note "an HTTP 404 means nuget.org has no package of that id. Manual alternative: open https://www.nuget.org/packages/$nid in a web browser; its version list shows the listed versions." `
+                -Tool "PowerShell (Windows PowerShell 5.1 or 7), or a web browser"
+        }
         '^cve\.' {
             if ($Evidence -match 'framework-dependent \.NET runtime') {
                 # runtimeconfig.json names the lowest runtime the app accepts; the machine's newest
