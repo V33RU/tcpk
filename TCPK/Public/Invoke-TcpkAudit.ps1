@@ -594,6 +594,8 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkCwdDllHijack'        { Test-TcpkCwdDllHijack        -Path $expanded }
     _RunCheck 'Test-TcpkNativeLoadLibrary'   { Test-TcpkNativeLoadLibrary   -Path $expanded }
     _RunCheck 'Test-TcpkOpenSslPaths'        { Test-TcpkOpenSslPaths        -Path $expanded }
+    _RunCheck 'Test-TcpkInterpreterNativePaths' { Test-TcpkInterpreterNativePaths -Path $expanded }
+    _RunCheck 'Test-TcpkConfigDllPaths'      { Test-TcpkConfigDllPaths      -Path $expanded }
     _RunCheck 'Test-TcpkDiagConfig'          { Test-TcpkDiagConfig          -Path $expanded }
     _RunCheck 'Test-TcpkUnsafeNativeApis'    { Test-TcpkUnsafeNativeApis    -Path $expanded }
     _RunCheck 'Test-TcpkRpcSurface'          { Test-TcpkRpcSurface          -Path $expanded }
@@ -729,6 +731,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkKernelDrivers'       { Test-TcpkKernelDrivers       -Path $expanded -NameLike $idTerms }
     _RunCheck 'Test-TcpkVendorDriverAcl'     { Test-TcpkVendorDriverAcl     -Path $expanded -NameLike $idTerms }
     _RunCheck 'Test-TcpkPwshProfileAcl'      { Test-TcpkPwshProfileAcl      -Path $expanded }
+    _RunCheck 'Test-TcpkPwshModulePath'      { Test-TcpkPwshModulePath      -Path $expanded }
     _RunCheck 'Test-TcpkHostNameResolution'  { Test-TcpkHostNameResolution -Path $expanded }
     _RunCheck 'Test-TcpkPersistenceLoadPoints' { Test-TcpkPersistenceLoadPoints -Path $expanded }
     _RunCheck 'Test-TcpkComMachineDefaults'  { Test-TcpkComMachineDefaults }

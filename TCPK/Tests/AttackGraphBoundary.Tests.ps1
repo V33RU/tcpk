@@ -312,7 +312,7 @@ Describe 'The part a rule has in the graph' {
     It '<_> is a writable privileged binary' -ForEach @(
         'comhost.wmi-provider-plantable', 'comhost.complus-plantable', 'scheduled-task.dll-target-plantable', 'service.dllarg-plantable', 'service.wrapper-config-writable'
         'service.env-path-plant', 'service.startdir-plant', 'dllsearch.bundled-replaceable', 'dllsearch.cwd-plant'
-        'dllsearch.loadlibrary-plantable', 'msi.repair-elevated-writable-binary', 'msi.repair-workdir-plant', 'msi.repair-source-writable', 'pinvoke.dynamic-load-path-writable', 'jni.loadlibrary-path-plant', 'jni.jvm-plantable'
+        'dllsearch.loadlibrary-plantable', 'msi.repair-elevated-writable-binary', 'msi.repair-workdir-plant', 'msi.repair-source-writable', 'pinvoke.dynamic-load-path-writable', 'jni.loadlibrary-path-plant', 'jni.jvm-plantable', 'pwsh.module-path-plant', 'pwsh.module-file-replaceable'
     ) {
         Get-Part $_ | Should -Be 'prim.privbin'
     }
@@ -337,6 +337,7 @@ Describe 'The part a rule has in the graph' {
         'dllsearch.forwarder-phantom', 'dllsearch.forwarder-not-evaluated', 'jni.embedded-native', 'jni.loadlibrary-unevaluated', 'jni.jvm-selection-unevaluated'
         'acl.updater-staging-writable', 'acl.updater-staging-not-evaluated'
         'avexclusion.path', 'avexclusion.process', 'avexclusion.extension', 'avexclusion.writable-path', 'avexclusion.writable-process-dir', 'avexclusion.not-readable', 'avexclusion.not-evaluated'
+        'pwsh.module-not-evaluated', 'dllconfig.path-plantable', 'dllconfig.assemblyfile-writable', 'dllconfig.not-evaluated', 'interp.native-path-plant', 'interp.not-evaluated'
     ) {
         Get-Part $_ | Should -BeNullOrEmpty
         # Also beside the findings that complete a path with a writable directory or a DLL name.
@@ -900,5 +901,15 @@ Describe 'Rules of the security and system provider and Python load path checks'
         @(Get-GoalList @(New-Pb -Rule $r -Conf 'Inferred' -Ev 'loader=service:AcmeAgent:LocalSystem; loader-class=system')) | Should -Not -Contain $script:SysGoal
         @(Get-GoalList @((New-Pb -Rule $r -Sev 'MEDIUM' -Ev 'loader=none-found; loader-class=none-found'), (New-Pb -Rule 'update.no-signature-verification'))) | Should -Be 'CRITICAL Code execution in the app'
         @(Get-GoalList @((New-Pb -Rule $r -Sev 'INFO' -Ev 'loader=none-found; loader-class=none-found'), (New-Pb -Rule 'update.no-signature-verification'))).Count | Should -Be 0
+    }
+}
+
+Describe 'Rules of the PowerShell module path check' {
+
+    It '<_> reaches SYSTEM only when Confirmed with a measured boundary' -ForEach @('pwsh.module-path-plant', 'pwsh.module-file-replaceable') {
+        @(Get-GoalList @(New-Pb -Rule $_ -Ev 'loader=task:\Acme\Sync:LocalSystem; loader-class=system; plant-dir=C:\AcmeModules; boundary=true')) | Should -Be $script:SysGoal
+        # What the check writes for a lead: Inferred and no boundary.
+        @(Get-GoalList @(New-Pb -Rule $_ -Conf 'Inferred' -Ev 'loader=task:\Acme\Sync:LocalSystem; loader-class=system; plant-dir=C:\AcmeModules')).Count | Should -Be 0
+        @(Get-NoteList @(@(New-Pb -Rule $_ -Conf 'Inferred' -Ev 'loader=task:\Acme\Sync:LocalSystem; loader-class=system; plant-dir=C:\AcmeModules') | Get-TcpkAttackGraph)).Count | Should -Be 0
     }
 }

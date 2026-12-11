@@ -508,6 +508,8 @@ $script:TcpkCvssRuleArchetype = @(
     @{ Rx = '^dllsearch\.openssl-not-evaluated$';                                                                                                                  A = 'hardening' }
     @{ Rx = '^dllsearch\.(python-path|pyinstaller-extract)-plantable$';                                                                                        A = 'local-privesc' }
     @{ Rx = '^dllsearch\.(python-path-(ambient|not-evaluated)|pyinstaller-(extract-base|not-evaluated))$';                                                       A = 'hardening' }
+    @{ Rx = '^(pwsh\.module-(path-plant|file-replaceable)|dllconfig\.(path-plantable|assemblyfile-writable)|interp\.native-path-plant)$';                                A = 'local-privesc' }
+    @{ Rx = '^(pwsh\.module-|dllconfig\.|interp\.)not-evaluated$';                                                                                          A = 'hardening' }
     @{ Rx = '^comhost\.(wmi-provider|complus|snapin)-plantable$';                                                                                                    A = 'local-privesc' }
     @{ Rx = '^comhost\.not-evaluated$';                                                                                                                              A = 'hardening' }
     @{ Rx = '^logon\.(target-plantable|startin-plant)$';                                                                                                             A = 'local-privesc' }
