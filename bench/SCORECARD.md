@@ -6,7 +6,7 @@ Every expected rule-id is verified against the live check (see `bench/expectatio
 - **Precision: 1**  (TP / (TP + FP) -- of what it flagged, how much was real)
 - **Recall: 1**  (TP / (TP + FN) -- of the planted bugs, how many it caught)
 - Tallies: TP=36  FP=0  FN=0  TN=10
-- **Coverage: 5 of 228 detection checks (2.2%)** have a benchmark case. The score above says nothing about the checks that have none.
+- **Coverage: 5 of 253 detection checks (2%)** have a benchmark case. The score above says nothing about the checks that have none.
 
 | Case | Check | TP | FP | FN | TN | Notes |
 |------|-------|----|----|----|----|-------|
