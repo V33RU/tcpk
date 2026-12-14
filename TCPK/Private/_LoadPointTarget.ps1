@@ -352,8 +352,11 @@ function Resolve-TcpkLoadPointBasis {
 # Free text (a registry value, a path) made safe for a 'name=value; name=value' Evidence string:
 # separators replaced, length bounded.
 function ConvertTo-TcpkEvidenceText {
-    param([AllowEmptyString()][AllowNull()][string]$Text, [int]$Max = 300)
+    param([AllowEmptyString()][AllowNull()][string]$Text, [int]$Max = 300, [switch]$KeepEnd)
     $t = ("$Text" -replace '[;|]', '_').Trim()
-    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max) + '...(cut)' }
+    if ($t.Length -gt $Max) {
+        $tail = if ($KeepEnd) { $Max -shr 1 } else { 0 }
+        $t = $t.Substring(0, $Max - $tail) + '...(cut)' + $t.Substring($t.Length - $tail)
+    }
     return $t
 }
