@@ -470,6 +470,7 @@ function Start-HybridScan {
     $params = New-HybridAuditParams -Target $Target -OutDir $outDir -PauseFlag $flag -ScanProfile $ScanProfile -OnlineCve $OnlineCve -ProcessName $ProcessName -PackageName $PackageName
     $total = Get-HybridCheckTotal -AuditFile $layout.AuditFile -HasProcessName ([bool]$ProcessName)
     $scan = New-HybridScanState -Run $run -OutDir $outDir -Target $Target -Total $total -Now $Now
+    $scan['Root'] = $layout.Root
     $scan['PauseFlag'] = $flag
     $scan['Params'] = $params
 
@@ -613,6 +614,26 @@ function Get-HybridSeverityCounts {
 }
 
 # Final events for a job that ended (or whose worker was killed on cancel).
+# The source-based progress estimate includes mutually exclusive checks. Use the
+# engine's completed manifest for the final counts, never the number of log lines.
+function Get-HybridFinalCoverage {
+    param([hashtable]$Scan)
+    if (-not $Scan['Root']) { return }
+    try {
+        $data = Read-HybridRunData -Root $Scan.Root -Run $Scan.Run -Section runtime
+        $manifest = ConvertFrom-HybridJsonText -Json $data.text
+        $counts = [ordered]@{}
+        $sum = 0L
+        foreach ($key in 'ran','gated','needsElevation','skippedQuick','notImplemented','failed','total') {
+            $n = $manifest.totals.$key
+            if (($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0 -or $n -gt [int]::MaxValue) { return }
+            $counts[$key] = [int]$n
+            if ($key -ne 'total') { $sum += $n }
+        }
+        if ($sum -eq $counts.total -and $sum -eq @($manifest.checks).Count) { return $counts }
+    } catch { return }
+}
+
 function Complete-HybridScan {
     param(
         [Parameter(Mandatory)][hashtable]$Scan,
@@ -653,6 +674,7 @@ function Complete-HybridScan {
     $d = [ordered]@{ state = $final; run = $Scan.Run; outDir = $Scan.OutDir; findingsCount = $count }
     $d['counts'] = $counts
     $d['error'] = $err
+    if ($final -eq 'done') { $d['coverage'] = Get-HybridFinalCoverage -Scan $Scan }
     $out.Add((New-HybridEvent -Type 'done' -Data $d))
     return $out.ToArray()
 }

@@ -1667,7 +1667,9 @@ async function testReviewFixes() {
   await tick();
 
   // done, but loading the new run fails: no Open in Triage for the old run.
-  P.event('done', { state: 'done', run: RUN2, outDir: 'C:\\o2', findingsCount: 7, counts: { CRITICAL: 0, HIGH: 7, MEDIUM: 0, LOW: 0, INFO: 0 }, error: null });
+  P.event('done', { state: 'done', run: RUN2, outDir: 'C:\\o2', findingsCount: 7, coverage: {ran:221,total:242,gated:20,needsElevation:1,failed:0}, counts: { CRITICAL: 0, HIGH: 7, MEDIUM: 0, LOW: 0, INFO: 0 }, error: null });
+  check('scan: manifest replaces estimate', $('scan-count').textContent === '221 of 242 ran / 20 gated / 1 elevation required / 0 failed');
+  check('scan: completed check cleared', $('scan-current').textContent === '-' && $('scan-slow').textContent === '-');
   var g = P.last('getFindings');
   check('fix: done loads the finished run', g.args.run === RUN2);
   P.replyErr(g, 'No reply from the host for getFindings after 10 min.');

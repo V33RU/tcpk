@@ -448,6 +448,26 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             }
         }
 
+        It 'uses final coverage instead of treating the estimated check count as exact' {
+            $root = & $script:NewTool 'coverage'
+            $run = 'sample_2026-12-11_10-00-01'
+            $dir = & $script:NewRun $root $run @([pscustomobject]@{ Severity='INFO'; Title='sample' })
+            $path = Join-Path $dir 'coverage.json'
+            $scan = New-HybridScanState -Run $run -OutDir $dir -Total 9
+            $scan['Root'] = $root
+            $scan['Done'] = 2
+            $json = '{"totals":{"ran":1,"gated":1,"gatedNoCecil":1,"skippedQuick":0,"needsElevation":1,"notImplemented":0,"failed":0,"total":3},"checks":[{},{},{}]}'
+            [IO.File]::WriteAllText($path, $json)
+            $events = @(Complete-HybridScan -Scan $scan -JobState Completed)
+            $events[-1].data.coverage.total | Should -Be 3
+            $events[-1].data.coverage.ran | Should -Be 1
+            $events[-1].data.coverage.needsElevation | Should -Be 1
+            foreach ($bad in @('{', $json.Replace('"total":3','"total":6'), $json.Replace('"ran":1','"ran":-1'), $json.Replace('[{},{},{}]','[]'))) {
+                [IO.File]::WriteAllText($path, $bad)
+                Get-HybridFinalCoverage $scan | Should -BeNullOrEmpty
+            }
+        }
+
         It 'lists runs that hold a findings.json, newest first, valid names only' {
             # The function returns the array as one object (comma operator), so no @() here.
             $runs = Get-HybridRecentRuns -Root $script:FRoot
