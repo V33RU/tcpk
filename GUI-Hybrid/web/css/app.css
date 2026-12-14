@@ -680,6 +680,8 @@ html[data-ui-size="18"] { font-size: 18px; }
 .hex-query { flex: 1 1 16ch; }
 #status-hex:empty { margin: 14px 0; }
 #output-hex {
+  --hex-columns: 16;
+  scrollbar-gutter: stable;
   background: var(--input-bg);
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -693,9 +695,11 @@ html[data-ui-size="18"] { font-size: 18px; }
   font: 1rem/1.7 Consolas, "Cascadia Mono", monospace;
   user-select: none;
 }
+#output-hex[data-columns="8"] { --hex-columns: 8; }
+#output-hex[data-columns="4"] { --hex-columns: 4; }
 .hex-line {
   display: grid;
-  grid-template-columns: 16ch repeat(16, 3ch) 19ch;
+  grid-template-columns: 14ch repeat(var(--hex-columns), 3ch) minmax(calc((var(--hex-columns) + 2) * 1ch), 1fr);
   width: max-content;
   min-width: 100%;
   text-align: center;
@@ -704,8 +708,8 @@ html[data-ui-size="18"] { font-size: 18px; }
 .hex-line:nth-child(even) { background: var(--panel); }
 #hex-head { position: sticky; top: 0; background: var(--panel-2); color: var(--muted); font-weight: 600; }
 .hex-address { color: var(--accent-text); text-align: left; padding-left: 1ch; }
-.hex-line > :nth-child(10) { border-left: 1px solid var(--border); }
-.hex-ascii { grid-column: 18; text-align: left; padding-left: 1ch; border-left: 1px solid var(--border); }
+#output-hex[data-columns="16"] .hex-line > :nth-child(10) { border-left: 1px solid var(--border); }
+.hex-ascii { grid-column: -2; text-align: left; padding-left: 1ch; border-left: 1px solid var(--border); }
 .hex-ascii > span { display: inline-block; width: 1ch; }
 [data-byte] { cursor: pointer; }
 [data-byte]:hover { outline: 1px solid var(--accent); outline-offset: -1px; }
