@@ -280,7 +280,8 @@ function Get-TcpkOpenItemFields {
     param([Parameter(Mandatory)][AllowEmptyCollection()]$Open, [Parameter(Mandatory)][string]$Caller)
     $items = @($Open | Where-Object { $_ } | Select-Object -Unique)
     if (-not $items.Count) { return $null }
-    $txt = @($items | Select-Object -First 20 | ForEach-Object { ConvertTo-TcpkEvidenceText $_ }) -join '; '
+    # Long paths often precede the reason for skipping an item. Keep both visible.
+    $txt = @($items | Select-Object -First 20 | ForEach-Object { ConvertTo-TcpkEvidenceText $_ -KeepEnd }) -join '; '
     if ($items.Count -gt 20) { $txt = "$txt; (+$($items.Count - 20) more)"; foreach ($x in $items) { Write-Verbose "${Caller}: not evaluated: $x" } }
     return @{ Severity = 'INFO'; Confidence = 'Skipped'; Evidence = "not evaluated ($($items.Count)): $txt"; ObsValue = 'not-evaluated' }
 }
