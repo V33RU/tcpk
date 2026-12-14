@@ -30,6 +30,84 @@ the selection. Enter a decimal offset or a hexadecimal offset prefixed with
 wraps at the end of the file. Stop cancels a search. The slider moves the cursor
 across the file, and the lower edge of the grid adjusts its height.
 
+### Hex workspace
+
+Use **Open files** (Ctrl+O) or drop files onto the Hex view. Numbered tabs
+distinguish files with the same name. Switching tabs keeps each selection, search
+text, draft note and completed comparison. It stops unfinished reads and searches.
+Restart a partial comparison with **Compare again**.
+
+Ctrl+W closes the current tab. **Recently closed** keeps the last eight closed
+tabs in memory, including their file references and drafts. Ctrl+Shift+T reopens
+the latest. **Clear history** releases these tabs. After restarting, reopen the
+file and calculate its SHA-256 to restore a saved review and selection.
+
+**Display settings** remembers the font, text size, byte and selection colors,
+and automatic or fixed row width (8, 16 or 32). Fixed rows can scroll horizontally.
+F11 expands Hex within the app window. Escape restores the normal layout.
+
+Ctrl+G focuses the offset. Ctrl+F focuses single-file search. Ctrl+C in the grid
+copies uppercase hex pairs. **Copy ASCII** substitutes a dot for nonprintable
+bytes. Choose A or B when comparing. A copy must contain at most 65,536 bytes
+and every selected byte must exist on that side. Clipboard contents can include
+sensitive data. If clipboard access fails, use Ctrl+C on the selected fallback text.
+
+### Comparing two files
+
+In **Hex**, choose a local file (A), then **Compare with file B**. Both panes
+share a scroll position, byte offset and selection. Amber marks changed bytes.
+Purple marks bytes present on only one side. A missing byte is shown as `--`,
+distinct from a zero byte. The grid compares the same offsets in both files.
+An insertion can therefore cause many subsequent differences.
+
+The viewer reads both files in 256 KiB chunks, calculating SHA-256 as it goes.
+When the comparison finishes it selects the first difference. **Previous
+difference** and **Next difference** move one differing byte at a time and wrap.
+Use the offset box, slider or arrow keys to explore either side. **Stop**
+cancels an operation. A stopped comparison has no exportable result.
+**Close comparison** returns to the original selection, search and evidence
+controls for file A. Choosing a new A resets the comparison.
+
+**Export comparison** rechecks both digests before opening the desktop save
+dialog. Choose a new local JSON filename. The report includes both names,
+sizes and SHA-256 digests, comparison and verification times, matching and
+changed byte counts, extra bytes on each side, and the first and last
+difference offsets. All offsets are zero-based and inclusive. The summary
+counts all contiguous difference ranges. To bound memory and message size,
+the report lists the first 128 ranges and sets `rangesTruncated` when more
+exist. Navigation covers all ranges. Reports contain no file contents.
+
+### Hex evidence reviews
+
+1. Select a file and choose **Calculate SHA-256** below the grid. The viewer
+   hashes the file in 1 MiB chunks. You can stop hashing without closing the file.
+2. Select bytes, optionally type a note, then choose **Bookmark range**. Select
+   a bookmark to return to it. Each review supports 32 bookmarks with notes of
+   up to 240 characters. Offsets start at zero and include both endpoints.
+3. To resume after restarting, select the file and calculate its hash again.
+   Identical copies share a review. Different contents get a separate review.
+   The viewer saves the last selection and bookmarked notes in plain text in
+   WebView2 local storage under the digest. Use **Clear saved review** to remove
+   that record. Avoid putting secrets in notes.
+4. **Verify again** compares the current file read with the initial digest.
+   **Verify and export JSON** repeats that check before asking where to save a
+   new file. Export includes the name, size, modification and verification times
+   in UTC, digest, selection and timestamped bookmarks. It excludes the full
+   source path and raw bytes. Existing destination files are never overwritten.
+
+The viewer checks on reads and verification, without a continuous filesystem
+watcher. Failed reads and digest mismatches invalidate the view. Reselect the
+file to continue. A match identifies the contents read at verification time.
+The exported JSON is unsigned, and local storage can be changed or cleared.
+
+The offline SHA-256 bundle in `web/js/sha256.js` uses `@noble/hashes` 1.8.0
+([MIT license](LICENSE-noble-hashes.txt)). To reproduce it in a scratch folder,
+install that exact package and esbuild 0.25.12. Save
+`export { sha256 } from "@noble/hashes/sha2";` as `entry.js` and run
+`esbuild entry.js --bundle --platform=browser --format=iife --global-name=TcpkDigest --legal-comments=none --charset=ascii --outfile=sha256.js`.
+
+### Other file previews
+
 Asar lists archive entries and
 Pcap reads the capture header. Live Edit validates and formats a JSON draft in
 memory. These tools do not write files or attach to running applications.
@@ -129,6 +207,7 @@ The page sends `{ id, cmd, args }` with `window.chrome.webview.postMessage`; the
 | `getFinding` | `index`, `run` (optional) | `{ finding }` |
 | `openOutputFolder` | `run` (optional) | `{ opened: true }` |
 | `exportReport` | `format`: html/intel/markdown/excel/sarif/json, `run` (optional) | `{ saved }` (null when cancelled) |
+| `exportEvidence` | `report` containing a serialized `tcpk.hex.v1` review or `tcpk.hex.diff.v1` comparison | `{ saved }` (null when cancelled) |
 
 `reports` in the `getFindings` result maps each export format to true or false (is the file
 in the run folder).

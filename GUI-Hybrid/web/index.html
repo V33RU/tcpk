@@ -331,27 +331,65 @@
       <h2 id="h-hex" tabindex="-1">Hex viewer</h2>
       <div class="panel hex-panel">
         <div class="hex-tools">
-          <label class="field">Local file
-            <input id="file-hex" type="file">
-          </label>
+          <input id="file-hex" type="file" aria-label="Local file" multiple hidden>
+          <button class="btn primary" id="hex-open" type="button" title="Ctrl+O">Open files</button>
+          <button class="btn" id="hex-close" type="button" disabled>Close file</button>
+          <details id="hex-history">
+            <summary>Recently closed</summary>
+            <div id="hex-recent"></div>
+            <button class="btn" id="hex-clear" type="button">Clear history</button>
+          </details>
+          <button class="btn" type="button" id="hex-expand" aria-pressed="false" title="F11">Expand view</button>
           <span class="hex-badge">Read only</span>
           <span id="hex-size" class="muted"></span>
+          <label class="field" id="diff-picker" hidden>Compare with file B
+            <input id="diff-file" type="file">
+          </label>
         </div>
+        <div id="hex-tabs" role="group" aria-label="Open files"></div>
+        <details id="hex-options">
+          <summary>Display settings</summary>
+          <div class="hex-tools">
+            <label class="field">Bytes per row<select id="hex-columns"><option value="auto">Auto</option><option>8</option><option>16</option><option>32</option></select></label>
+            <label class="field">Font<select id="hex-font"><option>Consolas</option><option>Cascadia Mono</option><option>Courier New</option></select></label>
+            <label class="field">Text size<select id="hex-scale"><option>85%</option><option>100%</option><option>115%</option><option>135%</option></select></label>
+            <label class="field">Bytes<select id="hex-ink"><option>Default</option><option>Teal</option><option>Blue</option></select></label>
+            <label class="field">Selection<select id="hex-tint"><option>Default</option><option>Gold</option><option>Pink</option></select></label>
+            <button type="button" class="btn" id="hex-defaults">Reset display</button>
+          </div>
+        </details>
+        <section id="diff-panel" aria-label="File comparison" hidden>
+          <div class="diff-files">
+            <strong id="diff-a" class="wrap-any"></strong>
+            <strong id="diff-b" class="wrap-any"></strong>
+          </div>
+          <p class="muted">Same offsets, without realigning insertions. <span class="diff-change">Changed</span> <span class="diff-tail">One file only</span> &nbsp; -- means no byte.</p>
+          <p id="diff-summary" role="status"></p>
+          <div class="hex-tools">
+            <button class="btn" type="button" id="diff-prev">Previous difference</button>
+            <button class="btn" type="button" id="diff-next">Next difference</button>
+            <button class="btn primary" type="button" id="diff-export">Export comparison</button>
+            <button class="btn" type="button" id="diff-stop">Stop</button>
+            <button class="btn" type="button" id="diff-retry" hidden>Compare again</button>
+            <button class="btn" type="button" id="diff-close">Close comparison</button>
+          </div>
+          <p id="diff-message" class="wrap-any" role="status"></p>
+        </section>
         <div class="hex-tools" id="hex-tools" hidden>
           <label class="field">Byte offset
             <input type="text" id="hex-offset" class="mono" placeholder="0x10 or 16" maxlength="20" autocomplete="off">
           </label>
           <button type="button" class="btn" id="hex-go">Go</button>
-          <label class="field">Find as
+          <label class="field" id="hex-mode-field">Find as
             <select id="hex-mode"><option value="hex">Hex bytes</option><option value="text">UTF-8 text</option></select>
           </label>
-          <label class="field hex-query">Search file
+          <label class="field hex-query" id="hex-query-field">Search file
             <input type="search" id="hex-query" maxlength="512" placeholder="4D 5A" autocomplete="off">
           </label>
           <button type="button" class="btn primary" id="hex-find">Find next</button>
           <button type="button" class="btn" id="hex-stop" hidden>Stop</button>
         </div>
-        <p id="status-hex" role="status" class="wrap-any">Choose a local file to inspect its bytes.</p>
+        <p id="status-hex" role="status" class="wrap-any">Open files or drop them here to inspect their bytes.</p>
         <div id="hex-workspace" hidden>
           <div id="output-hex" class="mono" tabindex="0" role="region" aria-label="File bytes" aria-describedby="hex-help">
             <div id="hex-head" class="hex-line" aria-hidden="true"></div>
@@ -364,8 +402,42 @@
             <span id="hex-range" class="mono"></span>
           </div>
           <p id="hex-selection" class="mono wrap-any" role="status"></p>
-          <p id="hex-help" class="muted">Click a byte or use the arrow keys. Hold Shift to extend a selection. Home and End jump to the first and last bytes. Drag the lower edge to resize.</p>
+          <div class="hex-tools">
+            <label class="field" id="hex-source-field" hidden>Copy from<select id="hex-source"><option>A</option><option>B</option></select></label>
+            <button class="btn" type="button" id="hex-copy">Copy hex</button>
+            <button class="btn" type="button" id="hex-ascii">Copy ASCII</button>
+            <span id="hex-feedback" role="status"></span>
+          </div>
+          <textarea id="hex-manual" aria-label="Selected bytes for manual copy" readonly hidden></textarea>
+          <p id="hex-help" class="muted">Click a byte or use the arrow keys. Hold Shift to extend a selection. Home and End jump to the first and last bytes. Drag the lower edge to resize. Ctrl+O opens files, Ctrl+G jumps, Ctrl+F finds in one file, Ctrl+C copies hex. F11 expands the view.</p>
         </div>
+        <section id="review-panel" aria-labelledby="review-title" hidden>
+          <div class="hex-tools">
+            <h3 id="review-title">Evidence</h3>
+            <button type="button" class="btn" id="review-verify">Calculate SHA-256</button>
+            <button type="button" class="btn" id="review-stop" hidden>Stop hashing</button>
+          </div>
+          <p id="review-status" class="wrap-any" role="status"></p>
+          <p id="review-digest" class="mono wrap-any"></p>
+          <div id="review-actions" hidden>
+            <div class="hex-tools">
+              <label class="field hex-query">Note for selected bytes
+                <input type="text" id="review-note" maxlength="240" autocomplete="off" placeholder="Optional note">
+              </label>
+              <button type="button" class="btn primary" id="review-add">Bookmark range</button>
+              <button type="button" class="btn" id="review-export">Verify and export JSON</button>
+            </div>
+            <p class="muted" id="review-storage"></p>
+            <ol id="review-marks"></ol>
+            <button type="button" class="btn" id="review-forget">Clear saved review</button>
+            <dialog id="review-dialog" aria-labelledby="review-question">
+              <h3 id="review-question">Clear this saved review?</h3>
+              <p>This removes all local notes, bookmarks and the saved selection for every copy of this file with the same SHA-256.</p>
+              <button type="button" class="btn" id="review-keep" autofocus>Keep review</button>
+              <button type="button" class="btn" id="review-clear">Clear review</button>
+            </dialog>
+          </div>
+        </section>
       </div>
     </section>
     <section id="view-asar" class="view" role="tabpanel" aria-labelledby="h-asar" hidden>
@@ -408,6 +480,10 @@
 
 <script src="js/render.js"></script>
 <script src="js/bridge.js"></script>
+<script src="js/sha256.js"></script>
+<script src="js/evidence.js"></script>
+<script src="js/compare.js"></script>
+<script src="js/workspace.js"></script>
 <script src="js/hex.js"></script>
 <script src="js/app.js"></script>
 </body>

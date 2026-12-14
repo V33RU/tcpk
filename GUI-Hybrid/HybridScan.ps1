@@ -1417,6 +1417,53 @@ function Read-HybridRunData {
     } finally { $stream.Dispose() }
 }
 
+function Assert-HybridComparison {
+    param($Report)
+    foreach ($item in @($Report.a, $Report.b)) {
+        if (-not (Test-HybridIsJsonObject $item) -or $item.name -isnot [string] -or
+            $item.sha256 -isnot [string] -or $item.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+            -not (Test-HybridIsInteger $item.size) -or $item.size -lt 0 -or $item.size -gt 9007199254740991L) {
+            throw 'invalid comparison file identity'
+        }
+    }
+    $common = [Math]::Min([long]$Report.a.size, [long]$Report.b.size)
+    $length = [Math]::Max([long]$Report.a.size, [long]$Report.b.size)
+    foreach ($field in 'equal','changed','onlyA','onlyB','differences','rangeCount') {
+        if (-not (Test-HybridIsInteger $Report.$field) -or $Report.$field -lt 0 -or $Report.$field -gt $length) {
+            throw 'invalid comparison count'
+        }
+    }
+    if ($Report.changed + $Report.equal -ne $common -or $Report.onlyA -ne $Report.a.size - $common -or
+        $Report.onlyB -ne $Report.b.size - $common -or $Report.differences -ne $length - $Report.equal -or
+        $Report.rangeCount -gt $Report.differences -or $Report.ranges -isnot [array] -or
+        $Report.ranges.Count -ne [Math]::Min(128L, [long]$Report.rangeCount) -or
+        $Report.rangesTruncated -isnot [bool] -or $Report.rangesTruncated -ne ($Report.rangeCount -gt 128)) {
+        throw 'inconsistent comparison summary'
+    }
+    if ($Report.differences -eq 0) {
+        if ($null -ne $Report.first -or $null -ne $Report.last) { throw 'unexpected difference offsets' }
+        return
+    }
+    if ($Report.ranges.Count -eq 0 -or -not (Test-HybridIsInteger $Report.first) -or
+        -not (Test-HybridIsInteger $Report.last) -or $Report.first -ne $Report.ranges[0].start -or
+        $Report.last -ge $length) { throw 'invalid difference offsets' }
+    $previous = -2L
+    $shown = 0L
+    foreach ($range in $Report.ranges) {
+        if (-not (Test-HybridIsInteger $range.start) -or -not (Test-HybridIsInteger $range.end) -or
+            $range.start -le ($previous + 1) -or $range.end -lt $range.start -or $range.end -gt $Report.last) {
+            throw 'invalid comparison range'
+        }
+        $previous = $range.end
+        $shown += $range.end - $range.start + 1
+    }
+    if ($shown -gt $Report.differences -or
+        (-not $Report.rangesTruncated -and ($shown -ne $Report.differences -or $previous -ne $Report.last)) -or
+        ($Report.rangesTruncated -and ($shown -ge $Report.differences -or $previous -ge $Report.last))) {
+        throw 'comparison ranges do not match totals'
+    }
+}
+
 function Get-HybridHandlerTable {
     $h = @{}
     $h['pickTarget'] = {
@@ -1499,6 +1546,41 @@ function Get-HybridHandlerTable {
         if ($null -eq $t) { throw 'no run to open' }
         & $ctx.OpenFolder $t.Dir
         return [ordered]@{ opened = $true }
+    }
+    $h['exportEvidence'] = {
+        param($a, $ctx)
+        try { $review = ConvertFrom-HybridJsonText -Json $a['report'] }
+        catch { throw 'invalid evidence JSON' }
+        if ((Test-HybridIsJsonObject $review) -and $review.schema -ceq 'tcpk.hex.diff.v1') {
+            Assert-HybridComparison $review
+            $name = 'hex-diff-' + $review.a.sha256.Substring(0,8) + '-' + $review.b.sha256.Substring(0,8) + '.json'
+        } else {
+            if (-not (Test-HybridIsJsonObject $review) -or $review.schema -cne 'tcpk.hex.v1' -or
+                $review.sha256 -isnot [string] -or $review.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+                -not (Test-HybridIsInteger $review.size) -or $review.size -lt 0 -or
+                $review.fileName -isnot [string] -or $review.bookmarks -isnot [array] -or
+                $review.bookmarks.Count -gt 32) { throw 'invalid evidence record' }
+            $ranges = @($review.bookmarks)
+            if ($null -ne $review.selection) { $ranges += $review.selection }
+            foreach ($range in $ranges) {
+                if (-not (Test-HybridIsInteger $range.start) -or -not (Test-HybridIsInteger $range.end) -or
+                    $range.start -lt 0 -or $range.end -lt $range.start -or $range.end -ge $review.size) {
+                    throw 'invalid evidence range'
+                }
+            }
+            $name = 'hex-review-' + $review.sha256.Substring(0,12) + '.json'
+        }
+        $dest = & $ctx.SaveFile ([Environment]::GetFolderPath('MyDocuments')) $name 'JSON'
+        if (-not $dest) { return [ordered]@{ saved = $null } }
+        $dst = [IO.Path]::GetFullPath([string]$dest)
+        if ((Test-HybridUncOrDevice $dst) -or [IO.Path]::GetExtension($dst) -ine '.json' -or
+            $dst.Substring([IO.Path]::GetPathRoot($dst).Length).Contains(':')) { throw 'Choose a local .json file.' }
+        # The browser never supplies a destination. Never overwrite an existing file,
+        # including a JSON file currently under review.
+        $bytes = [Text.Encoding]::UTF8.GetBytes($a['report'])
+        $stream = [IO.File]::Open($dst, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        return [ordered]@{ saved = $dst }
     }
     $h['exportReport'] = {
         param($a, $ctx)

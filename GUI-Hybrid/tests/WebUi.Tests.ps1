@@ -22,7 +22,7 @@ BeforeAll {
     $script:IndexText = [System.IO.File]::ReadAllText($script:IndexPath)
     $script:WebFiles = @(Get-ChildItem -LiteralPath $script:WebRoot -Recurse -File)
     $script:Csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
-    $script:Commands = @('pickTarget', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'openOutputFolder', 'exportReport', 'getRunData')
+    $script:Commands = @('pickTarget', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence')
     $script:Events = @('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched')
 
     # Case-sensitive patterns, matched line by line.
@@ -71,16 +71,16 @@ Describe 'index.html' {
         $open = [regex]::Matches($script:IndexText, '(?i)<script\b')
         $full = [regex]::Matches($script:IndexText, '(?is)<script\b([^>]*)>(.*?)</script>')
         $open.Count | Should -Be $full.Count
-        $full.Count | Should -Be 4
+        $full.Count | Should -Be 8
         foreach ($m in $full) {
-            $m.Groups[1].Value | Should -Match '^\s+src="js/[a-z]+\.js"\s*$'
+            $m.Groups[1].Value | Should -Match '^\s+src="js/[a-z0-9]+\.js"\s*$'
             $m.Groups[2].Value.Trim() | Should -BeNullOrEmpty
         }
     }
 
-    It 'loads render.js, bridge.js, hex.js and app.js in that order at the end of body' {
+    It 'loads render.js, bridge.js, sha256.js, evidence.js, compare.js, workspace.js, hex.js and app.js in that order at the end of body' {
         $srcs = @([regex]::Matches($script:IndexText, '(?i)<script\s+src="([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
-        ($srcs -join ',') | Should -Be 'js/render.js,js/bridge.js,js/hex.js,js/app.js'
+        ($srcs -join ',') | Should -Be 'js/render.js,js/bridge.js,js/sha256.js,js/evidence.js,js/compare.js,js/workspace.js,js/hex.js,js/app.js'
         $tail = $script:IndexText.Substring($script:IndexText.LastIndexOf('</script>') + 9)
         $tail.Trim() | Should -Match '^</body>\s*</html>$'
     }
@@ -96,7 +96,7 @@ Describe 'index.html' {
 
     It 'refers only to local css and js files' {
         $refs = @([regex]::Matches($script:IndexText, '(?i)\s(?:src|href)\s*=\s*"([^"]*)"') | ForEach-Object { $_.Groups[1].Value })
-        $refs.Count | Should -Be 5
+        $refs.Count | Should -Be 9
         foreach ($r in $refs) { $r | Should -Match '^(css|js)/[A-Za-z0-9._-]+$' }
         $script:IndexText | Should -Not -Match '(?i)<(iframe|object|embed|base|form|img|a)\b'
     }
@@ -170,7 +170,7 @@ Describe 'web/js sink scan' {
 
 Describe 'host contract on the page side' {
 
-    It 'bridge.js allowlists exactly the nine commands and seven events' {
+    It 'bridge.js allowlists exactly the ten commands and seven events' {
         $t = [System.IO.File]::ReadAllText((Join-Path (Join-Path $script:WebRoot 'js') 'bridge.js'))
         $cmdBlock = [regex]::Match($t, '(?s)var COMMANDS = \[(.*?)\];').Groups[1].Value
         $cmds = @([regex]::Matches($cmdBlock, "'([A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value })
@@ -180,8 +180,10 @@ Describe 'host contract on the page side' {
         ($evs -join ',') | Should -Be ($script:Events -join ',')
     }
 
-    It 'app.js only sends allowlisted commands and only listens to known events' {
-        $t = [System.IO.File]::ReadAllText((Join-Path (Join-Path $script:WebRoot 'js') 'app.js'))
+    It 'the viewer and app only send allowlisted commands and listen to known events' {
+        $t = (@('app.js','hex.js','evidence.js','compare.js','workspace.js') | ForEach-Object {
+            [System.IO.File]::ReadAllText((Join-Path (Join-Path $script:WebRoot 'js') $_))
+        }) -join [Environment]::NewLine
         $sent = @([regex]::Matches($t, "request\('([A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
         $sent.Count | Should -BeGreaterThan 0
         foreach ($c in $sent) { $script:Commands | Should -Contain $c }

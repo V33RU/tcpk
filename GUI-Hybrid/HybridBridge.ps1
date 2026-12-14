@@ -177,6 +177,9 @@ function Get-HybridCommandSpec {
         openOutputFolder = @{
             run = $run
         }
+        exportEvidence = @{
+            report = @{ Type = 'string'; Required = $true; Validator = { param($v) $v.Length -ge 2 -and $v.Length -le 30000 }; Problem = 'invalid evidence size' }
+        }
         exportReport = @{
             format = @{ Type = 'enum'; Required = $true; Values = @('html', 'intel', 'markdown', 'excel', 'sarif', 'json') }
             run    = $run

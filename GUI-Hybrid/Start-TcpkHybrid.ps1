@@ -436,7 +436,7 @@ $props.UserDataFolder = $script:Layout.DataDir
 $props.AdditionalBrowserArguments = '--disable-background-networking --disable-component-update --disable-domain-reliability --no-pings --disable-sync --disable-features=msSmartScreenProtection,AutofillServerCommunication'
 $script:WebView.CreationProperties = $props
 $script:WebView.Dock = [System.Windows.Forms.DockStyle]::Fill
-$script:WebView.AllowExternalDrop = $false
+$script:WebView.AllowExternalDrop = $true  # workspace.js cancels default drops and accepts files in Hex only.
 if ($script:WebView.PSObject.Properties['DefaultBackgroundColor']) {
     try { $script:WebView.DefaultBackgroundColor = [System.Drawing.Color]::FromArgb(37, 37, 38) } catch { }
 }

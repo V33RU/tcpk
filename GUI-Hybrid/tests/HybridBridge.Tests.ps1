@@ -108,7 +108,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('cancelScan', 'exportReport', 'getFinding', 'getFindings', 'getRunData', 'openOutputFolder', 'pauseScan', 'pickTarget', 'startScan')
+            $names | Should -Be @('cancelScan', 'exportEvidence', 'exportReport', 'getFinding', 'getFindings', 'getRunData', 'openOutputFolder', 'pauseScan', 'pickTarget', 'startScan')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 
@@ -550,6 +550,76 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'refuses an index past the end' {
             { Get-HybridFindingDetail -RunDir $script:FDir -Index 3 -Module $null -Cache @{} } | Should -Throw '*no finding*'
+        }
+
+        It 'exports a comparison with 64-bit offsets and rejects inconsistent totals' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['SaveFile'] = { param($dir,$name,$format) Join-Path $TestDrive $name }
+            $diff = @{schema='tcpk.hex.diff.v1'
+                a=@{name='a';size=4294967296L;sha256=('a' * 64)}
+                b=@{name='b';size=4294967297L;sha256=('b' * 64)}
+                equal=4294967296L;changed=0;onlyA=0;onlyB=1;differences=1;rangeCount=1
+                first=4294967296L;last=4294967296L;rangesTruncated=$false
+                ranges=@(@{start=4294967296L;end=4294967296L})}
+            $handler = (Get-HybridHandlerTable)['exportEvidence']
+            $record = ConvertTo-Json $diff -Depth 5
+            $reply = & $handler @{report=$record} $ctx
+            $reply.saved | Should -Match 'hex-diff-aaaaaaaa-bbbbbbbb.json$'
+            [IO.File]::ReadAllText($reply.saved) | Should -BeExactly $record
+            { & $handler @{report=$record} $ctx } | Should -Throw
+            $diff.onlyB = 0
+            { Assert-HybridComparison (ConvertFrom-HybridJsonText (ConvertTo-Json $diff -Depth 5)) } | Should -Throw '*summary*'
+            $diff.onlyB = 1
+            $diff.ranges[0].end = 4294967297L
+            { Assert-HybridComparison (ConvertFrom-HybridJsonText (ConvertTo-Json $diff -Depth 5)) } | Should -Throw '*range*'
+        }
+
+        It 'accepts empty and truncated comparisons and handles cancellation' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['SaveFile'] = { return $null }
+            $diff = @{schema='tcpk.hex.diff.v1'
+                a=@{name='a';size=0;sha256=('a' * 64)}
+                b=@{name='b';size=0;sha256=('a' * 64)}
+                equal=0;changed=0;onlyA=0;onlyB=0;differences=0;rangeCount=0
+                first=$null;last=$null;rangesTruncated=$false;ranges=@()}
+            $handler = (Get-HybridHandlerTable)['exportEvidence']
+            (& $handler @{report=(ConvertTo-Json $diff -Depth 5)} $ctx).saved | Should -BeNullOrEmpty
+            $diff.a.size = $diff.b.size = 300
+            $diff.b.sha256 = 'b' * 64
+            $diff.equal = $diff.changed = $diff.differences = $diff.rangeCount = 150
+            $diff.first = 0
+            $diff.last = 298
+            $diff.rangesTruncated = $true
+            $diff.ranges = @(0..127 | ForEach-Object { @{start=$_ * 2;end=$_ * 2} })
+            (& $handler @{report=(ConvertTo-Json $diff -Depth 5)} $ctx).saved | Should -BeNullOrEmpty
+        }
+
+        It 'saves a verified range to a new JSON file and refuses overwrite' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['SaveFile'] = { param($dir, $name, $format) Join-Path $TestDrive 'review.json' }
+            $review = @{schema='tcpk.hex.v1'; sha256=('a' * 64); size=4294967303L; fileName='test.bin'
+                selection=@{start=4294967296L; end=4294967302L}; bookmarks=@(@{start=1; end=2; note='sample'})}
+            $record = ConvertTo-Json $review -Depth 5
+            $msg = ConvertTo-Json @{id='e1';cmd='exportEvidence';args=@{report=$record}}
+            $reply = & $script:Send $msg (Get-HybridHandlerTable) $ctx
+            $reply.type | Should -BeExactly 'result'
+            [IO.File]::ReadAllText($reply.data.saved) | Should -BeExactly $record
+            $again = & $script:Send $msg (Get-HybridHandlerTable) $ctx
+            $again.type | Should -BeExactly 'error'
+        }
+
+        It 'supports cancelled evidence exports and rejects out-of-file bookmarks and non-JSON paths' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['SaveFile'] = { return $null }
+            $review = @{schema='tcpk.hex.v1'; sha256=('b' * 64); size=1; fileName='test.bin'
+                selection=@{start=0; end=0}; bookmarks=@()}
+            $args1 = @{report=(ConvertTo-Json $review -Depth 5)}
+            $handler = (Get-HybridHandlerTable)['exportEvidence']
+            (& $handler $args1 $ctx).saved | Should -BeNullOrEmpty
+            $ctx['SaveFile'] = { Join-Path $TestDrive 'review.txt' }
+            { & $handler $args1 $ctx } | Should -Throw '*.json*'
+            $review.bookmarks = @(@{start=0;end=1})
+            { & $handler @{report=(ConvertTo-Json $review -Depth 5)} $ctx } | Should -Throw '*range*'
         }
 
         It 'exports a generated report through the save dialog and refuses a missing one' {
