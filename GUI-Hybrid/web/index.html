@@ -329,12 +329,43 @@
     </section>
     <section id="view-hex" class="view" role="tabpanel" aria-labelledby="h-hex" hidden>
       <h2 id="h-hex" tabindex="-1">Hex viewer</h2>
-      <div class="panel">
-        <label class="field">Local file (first 4 KiB)
-          <input id="file-hex" type="file">
-        </label>
-        <p class="muted wrap-any" id="status-hex" role="status"></p>
-        <pre id="output-hex" class="pre" hidden></pre>
+      <div class="panel hex-panel">
+        <div class="hex-tools">
+          <label class="field">Local file
+            <input id="file-hex" type="file">
+          </label>
+          <span class="hex-badge">Read only</span>
+          <span id="hex-size" class="muted"></span>
+        </div>
+        <div class="hex-tools" id="hex-tools" hidden>
+          <label class="field">Byte offset
+            <input type="text" id="hex-offset" class="mono" placeholder="0x10 or 16" maxlength="20" autocomplete="off">
+          </label>
+          <button type="button" class="btn" id="hex-go">Go</button>
+          <label class="field">Find as
+            <select id="hex-mode"><option value="hex">Hex bytes</option><option value="text">UTF-8 text</option></select>
+          </label>
+          <label class="field hex-query">Search file
+            <input type="search" id="hex-query" maxlength="512" placeholder="4D 5A" autocomplete="off">
+          </label>
+          <button type="button" class="btn primary" id="hex-find">Find next</button>
+          <button type="button" class="btn" id="hex-stop" hidden>Stop</button>
+        </div>
+        <p id="status-hex" role="status" class="wrap-any">Choose a local file to inspect its bytes.</p>
+        <div id="hex-workspace" hidden>
+          <div id="output-hex" class="mono" tabindex="0" role="region" aria-label="File bytes" aria-describedby="hex-help">
+            <div id="hex-head" class="hex-line" aria-hidden="true"></div>
+            <div id="hex-rows"></div>
+          </div>
+          <div class="hex-tools hex-footer">
+            <button type="button" class="btn" id="hex-first">First</button>
+            <input type="range" min="0" max="0" value="0" id="hex-position" aria-label="Selected byte offset">
+            <button type="button" class="btn" id="hex-last">Last</button>
+            <span id="hex-range" class="mono"></span>
+          </div>
+          <p id="hex-selection" class="mono wrap-any" role="status"></p>
+          <p id="hex-help" class="muted">Click a byte or use the arrow keys. Hold Shift to extend a selection. Home and End jump to the first and last bytes. Drag the lower edge to resize.</p>
+        </div>
       </div>
     </section>
     <section id="view-asar" class="view" role="tabpanel" aria-labelledby="h-asar" hidden>
@@ -377,6 +408,7 @@
 
 <script src="js/render.js"></script>
 <script src="js/bridge.js"></script>
+<script src="js/hex.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
