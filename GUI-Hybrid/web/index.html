@@ -43,8 +43,19 @@
       <button type="button" role="tab" id="nav-report" aria-controls="view-report" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h6"></path></svg>Report<kbd aria-hidden="true">5</kbd></button>
       <button type="button" role="tab" id="nav-dashboard" aria-controls="view-dashboard" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v10H3zM14 3h7v6h-7zM3 17h7v4H3zM14 13h7v8h-7z"></path></svg>Dashboard<kbd aria-hidden="true">6</kbd></button>
       <button type="button" role="tab" id="nav-logs" aria-controls="view-logs" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 4h20v16H2zM6 9l3 3-3 3m6 0h6"></path></svg>Logs<kbd aria-hidden="true">7</kbd></button>
+      <button type="button" role="tab" id="nav-recon" aria-controls="view-recon" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM7 9h4m-4 5h10"></path></svg>Recon</button>
+      <button type="button" role="tab" id="nav-sbom" aria-controls="view-sbom" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10"></path></svg>SBOM</button>
+      <button type="button" role="tab" id="nav-hardening" aria-controls="view-hardening" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12h6m-3-3v6"></path></svg>Hardening</button>
+      <button type="button" role="tab" id="nav-signing" aria-controls="view-signing" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9a6 6 0 1 1-12 0 6 6 0 1 1 12 0M8 14v8l4-3 4 3v-8"></path></svg>Signing</button>
+      <button type="button" role="tab" id="nav-runtime" aria-controls="view-runtime" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"></path></svg>Runtime</button>
+      <button type="button" role="tab" id="nav-graph" aria-controls="view-graph" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v16h17M8 15v-4m5 4V6m5 9v-7"></path></svg>Graph</button>
+      <button type="button" role="tab" id="nav-dependencies" aria-controls="view-dependencies" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 2h6v5H9zM12 7v5M5 17v-5h14v5M2 17h6v5H2zM16 17h6v5h-6z"></path></svg>Dependencies</button>
+      <button type="button" role="tab" id="nav-hex" aria-controls="view-hex" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3 5 21m14-18-4 18M3 9h18M2 15h18"></path></svg>Hex</button>
+      <button type="button" role="tab" id="nav-asar" aria-controls="view-asar" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9m-9 4h4"></path></svg>Asar</button>
+      <button type="button" role="tab" id="nav-pcap" aria-controls="view-pcap" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6h20v12H2zM5 12h3l2-3 4 6 2-3h3"></path></svg>Pcap</button>
+      <button type="button" role="tab" id="nav-edit" aria-controls="view-edit" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20l1-5L17 3l4 4-12 12zM14 6l4 4"></path></svg>Live Edit</button>
     </div>
-    <p class="nav-hint">Switch views with Alt + 1&ndash;7</p>
+    <p class="nav-hint">Alt + 1&ndash;7 for workspace views</p>
   </nav>
 
   <main id="main">
@@ -94,9 +105,17 @@
             </select>
           </div>
           <div class="field">
+            <label for="package-name">Package name <span class="muted">(optional)</span></label>
+            <input id="package-name" type="text" class="mono" maxlength="128" placeholder="Application name" autocomplete="off">
+          </div>
+          <div class="field">
             <label for="process-name">Process name <span class="muted">(optional)</span></label>
             <input type="text" id="process-name" class="mono" spellcheck="false" autocomplete="off" maxlength="128" placeholder="app.exe">
           </div>
+        </div>
+        <div class="row wrap identity-row">
+          <button type="button" class="btn" id="detect-name">Auto-detect</button>
+          <span id="identity-note" class="hint wrap-any" role="status">Suggest names from the target path. See Recon for the saved application identity.</span>
         </div>
         <div class="setup-actions">
           <div class="field check">
@@ -278,6 +297,79 @@
         <p class="muted wrap-any" id="log-source">Start a scan to see log messages.</p>
         <p id="log-more" class="muted" hidden></p>
         <div id="scan-log" class="log mono" aria-live="off" tabindex="0" aria-label="Scan messages"></div>
+      </div>
+    </section>
+    <section id="view-recon" class="view" role="tabpanel" aria-labelledby="h-recon" hidden>
+      <h2 id="h-recon" tabindex="-1">Application identity</h2>
+      <div class="panel inventory" id="data-recon"></div>
+    </section>
+    <section id="view-sbom" class="view" role="tabpanel" aria-labelledby="h-sbom" hidden>
+      <h2 id="h-sbom" tabindex="-1">Software bill of materials</h2>
+      <div class="panel inventory" id="data-sbom"></div>
+    </section>
+    <section id="view-hardening" class="view" role="tabpanel" aria-labelledby="h-hardening" hidden>
+      <h2 id="h-hardening" tabindex="-1">Binary hardening</h2>
+      <div class="panel inventory" id="data-hardening"></div>
+    </section>
+    <section id="view-signing" class="view" role="tabpanel" aria-labelledby="h-signing" hidden>
+      <h2 id="h-signing" tabindex="-1">Digital signatures</h2>
+      <div class="panel inventory" id="data-signing"></div>
+    </section>
+    <section id="view-runtime" class="view" role="tabpanel" aria-labelledby="h-runtime" hidden>
+      <h2 id="h-runtime" tabindex="-1">Runtime and check coverage</h2>
+      <div class="panel inventory" id="data-runtime"></div>
+    </section>
+    <section id="view-graph" class="view" role="tabpanel" aria-labelledby="h-graph" hidden>
+      <h2 id="h-graph" tabindex="-1">Finding distribution</h2>
+      <div class="panel inventory" id="data-graph"></div>
+    </section>
+    <section id="view-dependencies" class="view" role="tabpanel" aria-labelledby="h-dependencies" hidden>
+      <h2 id="h-dependencies" tabindex="-1">Dependency relationships</h2>
+      <div class="panel inventory" id="data-dependencies"></div>
+    </section>
+    <section id="view-hex" class="view" role="tabpanel" aria-labelledby="h-hex" hidden>
+      <h2 id="h-hex" tabindex="-1">Hex viewer</h2>
+      <div class="panel">
+        <label class="field">Local file (first 4 KiB)
+          <input id="file-hex" type="file">
+        </label>
+        <p class="muted wrap-any" id="status-hex" role="status"></p>
+        <pre id="output-hex" class="pre" hidden></pre>
+      </div>
+    </section>
+    <section id="view-asar" class="view" role="tabpanel" aria-labelledby="h-asar" hidden>
+      <h2 id="h-asar" tabindex="-1">ASAR file index</h2>
+      <div class="panel">
+        <label class="field">Local ASAR archive (index only)
+          <input id="file-asar" type="file">
+        </label>
+        <p class="muted wrap-any" id="status-asar" role="status"></p>
+        <pre id="output-asar" class="pre" hidden></pre>
+      </div>
+    </section>
+    <section id="view-pcap" class="view" role="tabpanel" aria-labelledby="h-pcap" hidden>
+      <h2 id="h-pcap" tabindex="-1">Capture file summary</h2>
+      <div class="panel">
+        <label class="field">Local PCAP or PCAPNG file (header only)
+          <input id="file-pcap" type="file">
+        </label>
+        <p class="muted wrap-any" id="status-pcap" role="status"></p>
+        <pre id="output-pcap" class="pre" hidden></pre>
+      </div>
+    </section>
+    <section id="view-edit" class="view" role="tabpanel" aria-labelledby="h-edit" hidden>
+      <h2 id="h-edit" tabindex="-1">JSON draft editor</h2>
+      <div class="panel">
+        <label class="field">Open a local JSON file (up to 1 MiB)
+          <input id="file-edit" type="file">
+        </label>
+        <p class="muted wrap-any" id="status-edit" role="status"></p>
+        <textarea id="json-draft" class="mono" aria-label="JSON draft" spellcheck="false" placeholder="Paste JSON or open a file"></textarea>
+        <div class="row wrap">
+          <button type="button" id="format-json" class="btn">Validate and format</button>
+          <button type="button" id="select-json" class="btn">Select all</button>
+        </div>
+        <p class="hint">Draft only. Copy your changes to save them. The original file stays unchanged.</p>
       </div>
     </section>
   </main>

@@ -14,6 +14,18 @@ Dashboard for the current scan and loaded results. Alt+7 opens Logs for
 the latest scan in this window. Font, size and theme are saved locally when
 storage is available. Target search remembers up to 20 paths in this window only.
 
+Auto-detect suggests names from the target path. Check the package and process
+fields before starting a scan. Open Recon for identity data recorded during a run.
+
+Use the scrollable sidebar to review a loaded run. SBOM, Hardening and Signing
+show searchable tables. Runtime shows recorded coverage. Graph groups findings
+by severity. Dependencies shows links from the SBOM when available and explains
+when only a component list is available.
+
+Hex previews the first 4 KiB of a selected file. Asar lists archive entries and
+Pcap reads the capture header. Live Edit validates and formats a JSON draft in
+memory. These tools do not write files or attach to running applications.
+
 ## Starting it
 
 | Command | Runs with |
@@ -101,7 +113,8 @@ The page sends `{ id, cmd, args }` with `window.chrome.webview.postMessage`; the
 | cmd | args | result |
 |---|---|---|
 | `pickTarget` | `kind`: `folder` or `file` | `{ path }` (null when cancelled) |
-| `startScan` | `target`, `profile` (Quick/Standard/Full), `onlineCve` (bool), `processName` (optional) | `{ run, outDir, total }` |
+| `startScan` | `target`, `profile` (Quick/Standard/Full), `onlineCve` (bool), optional `processName` and `packageName` | `{ run, outDir, total }` |
+| `getRunData` | `run`, `section` (recon, sbom, hardening, signing, runtime) | Saved report data, up to 8 MiB per file |
 | `pauseScan` | `paused` (bool) | `{ paused }`; a pause is refused once the checks are done |
 | `cancelScan` | none | `{ cancelled: true }` |
 | `getFindings` | `run` (optional) | `{ run, outDir, complete, findings, recentRuns, reports }` |

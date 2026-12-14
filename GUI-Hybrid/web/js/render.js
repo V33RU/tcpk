@@ -34,7 +34,7 @@
 
   // Properties set directly on the element.
   var PROPS = {
-    className: 1, id: 1, title: 1, type: 1, value: 1,
+    className: 1, id: 1, title: 1, type: 1, value: 1, placeholder: 1,
     disabled: 1, checked: 1, htmlFor: 1, tabIndex: 1
   };
 

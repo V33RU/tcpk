@@ -153,6 +153,7 @@ function Get-HybridCommandSpec {
             kind = @{ Type = 'enum'; Required = $true; Values = @('folder', 'file') }
         }
         startScan = @{
+            packageName = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v -match (Get-HybridConstant 'ProcessNamePattern')) }; Problem = 'invalid package name' }
             target      = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'target must be 1 to 4096 characters' }
             profile     = @{ Type = 'enum'; Required = $false; Values = @('Quick', 'Standard', 'Full'); Default = 'Standard' }
             onlineCve   = @{ Type = 'bool'; Required = $false; Default = $true }
@@ -162,6 +163,10 @@ function Get-HybridCommandSpec {
             paused = @{ Type = 'bool'; Required = $true }
         }
         cancelScan = @{}
+        getRunData = @{
+            run = @{ Type = 'string'; Required = $true; Validator = { param($v) Test-HybridRunArg $v }; Problem = 'invalid run name' }
+            section = @{ Type = 'enum'; Required = $true; Values = @('recon','sbom','hardening','signing','runtime') }
+        }
         getFindings = @{
             run = $run
         }

@@ -23,7 +23,7 @@
 
   var COMMANDS = [
     'pickTarget', 'startScan', 'pauseScan', 'cancelScan',
-    'getFindings', 'getFinding', 'openOutputFolder', 'exportReport'
+    'getFindings', 'getFinding', 'openOutputFolder', 'exportReport', 'getRunData'
   ];
   var EVENTS = ['state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched'];
   // Modal dialogs on the host: wait as long as the user needs.

@@ -351,7 +351,7 @@ input.mono { font-family: Consolas, "Cascadia Mono", monospace; }
 .setup .btn, .setup input[type="text"], .setup select { min-height: 42px; }
 .settings {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
   gap: 20px;
   margin: 12px 0 22px;
 }
@@ -650,6 +650,52 @@ html[data-ui-size="18"] { font-size: 18px; }
 #view-logs .log { min-height: 180px; max-height: 60vh; }
 #dashboard-source, #log-source { font-size: .93rem; }
 .nav [role="tab"] { padding-inline: 10px; gap: 8px; }
+#nav { min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 3px; }
+#nav [role="tab"] { padding-block: 8px; margin-bottom: 2px; }
+#nav-recon, #nav-hex { margin-top: 14px; }
+.identity-row { padding-bottom: 18px; }
+.identity-row .hint { flex: 1 1 220px; }
+.inventory .row { margin-block: 16px; }
+.inventory input { flex: 1 1 180px; }
+.matrix { overflow: auto; max-height: 60vh; }
+.matrix th { padding: 10px 8px; }
+.matrix td { min-width: 90px; max-width: 360px; overflow-wrap: anywhere; }
+.matrix td:first-child { min-width: 160px; }
+.graph-row { display: grid; grid-template-columns: 7em 1fr 4em; gap: 10px; align-items: center; padding: 12px 0; }
+.graph-row strong { text-align: right; }
+.graph-row progress { margin: 0; }
+.graph-row progress[aria-label="HIGH"] { accent-color: var(--sev-high); }
+.graph-row progress[aria-label="CRITICAL"] { accent-color: var(--sev-critical); }
+.graph-row progress[aria-label="MEDIUM"] { accent-color: var(--sev-medium); }
+.graph-row progress[aria-label="LOW"] { accent-color: var(--sev-low); }
+.graph-row progress[aria-label="INFO"] { accent-color: var(--sev-info); }
+#output-hex { white-space: pre; }
+#json-draft {
+  display: block;
+  width: 100%;
+  height: 42vh;
+  resize: vertical;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 1rem;
+  color: var(--text);
+}
+input[type="file"] { max-width: 100%; font: inherit; margin: 12px 0; }
+input::file-selector-button {
+  padding: 8px 14px;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-right: 12px;
+  cursor: pointer;
+}
+#nav [role="tab"] { overflow-wrap: anywhere; }
+@media (min-width: 801px) and (max-width: 1100px) {
+  .nav { width: 186px; }
+}
 @media (max-width: 1100px) {
   .topbar .sub, .nav kbd { display: none; }
   .nav [role="tab"] { font-size: .9rem; }
