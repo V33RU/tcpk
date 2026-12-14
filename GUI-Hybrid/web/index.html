@@ -12,40 +12,81 @@
 <div id="bridge-banner" class="banner" role="alert" hidden>The host bridge is not available. Start the GUI with TCPK-Hybrid.bat.</div>
 
 <header class="topbar">
-  <h1 id="app-title">TCPK <span class="sub">Hybrid GUI (preview)</span></h1>
+  <h1 id="app-title"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v5m0 10v5M2 12h5m10 0h5M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 12h.1"></path></svg>TCPK <span class="sub">Hybrid workbench</span></h1>
   <span id="header-status" class="header-status" role="status">Idle</span>
+  <div class="display-settings">
+    <label for="ui-font">Font</label>
+    <select id="ui-font">
+      <option value="system">Segoe UI</option>
+      <option value="cascadia">Cascadia Code</option>
+      <option value="consolas">Consolas</option>
+    </select>
+    <label for="ui-size">Size</label>
+    <select id="ui-size">
+      <option value="13">13</option>
+      <option value="14" selected>14</option>
+      <option value="16">16</option>
+      <option value="18">18</option>
+    </select>
+  </div>
   <button type="button" id="theme-toggle" class="btn">Light theme</button>
 </header>
 
 <div class="layout">
   <nav class="nav" aria-label="Views">
+    <div class="nav-label">Workspace</div>
     <div id="nav" role="tablist" aria-orientation="vertical" aria-label="Views">
-      <button type="button" role="tab" id="nav-target" aria-controls="view-target" aria-selected="true" tabindex="0"><kbd>1</kbd> Target</button>
-      <button type="button" role="tab" id="nav-scan" aria-controls="view-scan" aria-selected="false" tabindex="-1"><kbd>2</kbd> Scan</button>
-      <button type="button" role="tab" id="nav-triage" aria-controls="view-triage" aria-selected="false" tabindex="-1"><kbd>3</kbd> Triage</button>
-      <button type="button" role="tab" id="nav-prove" aria-controls="view-prove" aria-selected="false" tabindex="-1"><kbd>4</kbd> Prove</button>
-      <button type="button" role="tab" id="nav-report" aria-controls="view-report" aria-selected="false" tabindex="-1"><kbd>5</kbd> Report</button>
+      <button type="button" role="tab" id="nav-target" aria-controls="view-target" aria-selected="true" tabindex="0"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v5m0 10v5M2 12h5m10 0h5M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 12h.1"></path></svg>Target<kbd aria-hidden="true">1</kbd></button>
+      <button type="button" role="tab" id="nav-scan" aria-controls="view-scan" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4m0 8v4h-5m-8 0H3v-4M2 12h20"></path></svg>Scan<kbd aria-hidden="true">2</kbd></button>
+      <button type="button" role="tab" id="nav-triage" aria-controls="view-triage" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"></path></svg>Triage<kbd aria-hidden="true">3</kbd></button>
+      <button type="button" role="tab" id="nav-prove" aria-controls="view-prove" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 12l2.5 2.5 5-5"></path></svg>Prove<kbd aria-hidden="true">4</kbd></button>
+      <button type="button" role="tab" id="nav-report" aria-controls="view-report" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h6"></path></svg>Report<kbd aria-hidden="true">5</kbd></button>
+      <button type="button" role="tab" id="nav-dashboard" aria-controls="view-dashboard" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v10H3zM14 3h7v6h-7zM3 17h7v4H3zM14 13h7v8h-7z"></path></svg>Dashboard<kbd aria-hidden="true">6</kbd></button>
+      <button type="button" role="tab" id="nav-logs" aria-controls="view-logs" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 4h20v16H2zM6 9l3 3-3 3m6 0h6"></path></svg>Logs<kbd aria-hidden="true">7</kbd></button>
     </div>
-    <p class="nav-hint">Alt+1 to Alt+5 switch views.</p>
+    <p class="nav-hint">Switch views with Alt + 1&ndash;7</p>
   </nav>
 
   <main id="main">
 
     <!-- Target -->
     <section id="view-target" class="view" role="tabpanel" aria-labelledby="h-target">
-      <h2 id="h-target" tabindex="-1">Target</h2>
-      <div class="panel">
+      <div class="intro">
+        <div>
+          <h2 id="h-target" tabindex="-1">New scan</h2>
+          <p>Choose an application folder, executable, or package to review.</p>
+        </div>
+        <svg class="layers" viewBox="0 0 240 100" aria-hidden="true">
+          <path opacity=".38" d="M4 60h52l24-14h25m-72 32h48l22-13m120-34h-31l-18 11m-4 23 19 11h46M50 27h25l23 13"></path>
+          <path class="sheet" d="M80 56l52-28 52 28-52 28z"></path>
+          <path class="sheet" d="M80 44l52-28 52 28-52 28z"></path>
+          <path class="sheet top" d="M80 32l52-28 52 28-52 28z"></path>
+          <g transform="translate(132 32) scale(1 .55)">
+            <circle r="20"></circle><circle r="8"></circle><path d="M-30 0h17m26 0h17M0-30v17m0 26v17"></path>
+          </g>
+          <g fill="currentColor"><circle cx="4" cy="60" r="2"></circle><circle cx="33" cy="78" r="2"></circle><circle cx="223" cy="31" r="2"></circle><circle cx="235" cy="76" r="2"></circle><circle cx="50" cy="27" r="2"></circle></g>
+        </svg>
+      </div>
+      <div class="panel setup">
         <div class="field">
-          <label for="target-path">Folder or file to scan</label>
+          <label for="target-path">Target path</label>
           <div class="row">
-            <input type="text" id="target-path" class="mono grow" spellcheck="false" autocomplete="off" placeholder="C:\Program Files\Vendor\App">
-            <button type="button" id="btn-browse-folder" class="btn">Browse folder</button>
-            <button type="button" id="btn-browse-file" class="btn">Browse file</button>
+            <input type="text" id="target-path" class="mono grow" spellcheck="false" autocomplete="off" placeholder="Enter or paste a Windows path">
+            <button type="button" id="target-search" class="btn" aria-haspopup="dialog" title="Search paths used in this session"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>Search</button>
+            <button type="button" id="btn-browse-folder" class="btn"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6V4h7l2 3h9v13H3zM3 10h18"></path></svg>Folder</button>
+            <button type="button" id="btn-browse-file" class="btn"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h6"></path></svg>File</button>
           </div>
         </div>
-        <div class="row wrap">
+        <dialog id="path-dialog" aria-labelledby="path-title">
+          <h3 id="path-title">Search recent paths</h3>
+          <input type="search" id="path-query" aria-label="Search recent paths" placeholder="Search by name or path" autocomplete="off" spellcheck="false">
+          <p class="hint" id="path-message" role="status"></p>
+          <ul class="runs" id="path-results"></ul>
+          <div class="row end"><button id="path-close" type="button" class="btn">Close</button></div>
+        </dialog>
+        <div class="settings">
           <div class="field">
-            <label for="profile">Profile</label>
+            <label for="profile">Scan profile</label>
             <select id="profile">
               <option value="Quick">Quick</option>
               <option value="Standard" selected>Standard</option>
@@ -53,30 +94,30 @@
             </select>
           </div>
           <div class="field">
-            <label for="process-name">Process name (optional)</label>
+            <label for="process-name">Process name <span class="muted">(optional)</span></label>
             <input type="text" id="process-name" class="mono" spellcheck="false" autocomplete="off" maxlength="128" placeholder="app.exe">
           </div>
+        </div>
+        <div class="setup-actions">
           <div class="field check">
             <input type="checkbox" id="online-cve" checked>
-            <label for="online-cve">Look up CVEs online</label>
+            <label for="online-cve">Look up CVEs online<span class="hint">Shares component names and versions with advisory services.</span></label>
           </div>
-        </div>
-        <div class="row">
-          <button type="button" id="btn-start" class="btn primary">Start scan</button>
+          <button type="button" id="btn-start" class="btn primary"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"></path></svg>Start scan</button>
         </div>
         <p id="target-error" class="error" role="alert" hidden></p>
       </div>
 
       <h3>Recent runs</h3>
       <div class="panel">
-        <p id="recent-empty" class="empty">No runs yet. Results of finished scans show up here.</p>
+        <p id="recent-empty" class="empty"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1 7M3 4v6h6m3-3v6l4 2"></path></svg><strong>No recent runs</strong>Completed scans will appear here.</p>
         <ul id="recent-runs" class="runs"></ul>
       </div>
     </section>
 
     <!-- Scan -->
     <section id="view-scan" class="view" role="tabpanel" aria-labelledby="h-scan" hidden>
-      <h2 id="h-scan" tabindex="-1">Scan</h2>
+      <h2 id="h-scan" tabindex="-1">Scan progress</h2>
       <p id="scan-empty" class="empty">No scan has run yet. Pick a target and press Start scan.</p>
       <div id="scan-panel" hidden>
         <div class="panel">
@@ -122,11 +163,7 @@
           <p id="feed-more" class="muted" hidden></p>
         </div>
 
-        <details id="log-details" class="panel">
-          <summary>Log (<span id="log-count">0</span> lines)</summary>
-          <p id="log-more" class="muted" hidden></p>
-          <div id="scan-log" class="log mono" aria-live="off"></div>
-        </details>
+        <button type="button" class="btn" id="open-logs">View logs</button>
       </div>
 
       <dialog id="cancel-dialog" aria-labelledby="cancel-title">
@@ -141,7 +178,7 @@
 
     <!-- Triage -->
     <section id="view-triage" class="view" role="tabpanel" aria-labelledby="h-triage" hidden>
-      <h2 id="h-triage" tabindex="-1">Triage</h2>
+      <h2 id="h-triage" tabindex="-1">Triage findings</h2>
       <p class="muted">Run <span id="triage-run" class="mono">-</span></p>
       <p id="enrich-status" class="muted" role="status" hidden></p>
       <div class="filters">
@@ -180,7 +217,7 @@
 
     <!-- Prove -->
     <section id="view-prove" class="view" role="tabpanel" aria-labelledby="h-prove" hidden>
-      <h2 id="h-prove" tabindex="-1">Prove</h2>
+      <h2 id="h-prove" tabindex="-1">Review evidence</h2>
       <p class="muted">Manual verification for the selected finding. Detection only: there is no exploit or proof-of-concept action here.</p>
       <p id="prove-empty" class="empty">Select a finding in Triage first.</p>
       <div id="prove-body" class="panel" hidden></div>
@@ -188,7 +225,7 @@
 
     <!-- Report -->
     <section id="view-report" class="view" role="tabpanel" aria-labelledby="h-report" hidden>
-      <h2 id="h-report" tabindex="-1">Report</h2>
+      <h2 id="h-report" tabindex="-1">Reports</h2>
       <p id="report-empty" class="empty">No run loaded. Finish a scan, or open a recent run from Target.</p>
       <div id="report-body" hidden>
         <div class="panel">
@@ -211,6 +248,38 @@
       </div>
     </section>
 
+    <section id="view-dashboard" class="view" role="tabpanel" aria-labelledby="h-dashboard" hidden>
+      <h2 id="h-dashboard" tabindex="-1">Dashboard</h2>
+      <div class="panel">
+        <div class="row between wrap">
+          <strong id="dashboard-state">No scan started</strong>
+          <button type="button" id="dashboard-action" class="btn">Choose target</button>
+        </div>
+        <p class="muted wrap-any" id="dashboard-target"></p>
+        <progress id="dashboard-progress" max="100" value="0" aria-label="Scan progress" hidden></progress>
+      </div>
+      <h3>Findings by severity</h3>
+      <p id="dashboard-source" class="muted wrap-any"></p>
+      <div id="dashboard-counts" class="tiles"></div>
+      <h3>Recent runs</h3>
+      <div class="panel">
+        <p id="dashboard-empty" class="empty">Completed scans will appear here.</p>
+        <ul id="dashboard-runs" class="runs"></ul>
+        <p id="dashboard-error" class="error" role="alert" hidden></p>
+      </div>
+    </section>
+    <section id="view-logs" class="view" role="tabpanel" aria-labelledby="h-logs" hidden>
+      <h2 id="h-logs" tabindex="-1">Logs</h2>
+      <div class="panel">
+        <div class="row between wrap">
+          <strong>Session log (<span id="log-count">0</span> lines)</strong>
+          <button type="button" class="btn" id="back-scan">Scan progress</button>
+        </div>
+        <p class="muted wrap-any" id="log-source">Start a scan to see log messages.</p>
+        <p id="log-more" class="muted" hidden></p>
+        <div id="scan-log" class="log mono" aria-live="off" tabindex="0" aria-label="Scan messages"></div>
+      </div>
+    </section>
   </main>
 </div>
 
