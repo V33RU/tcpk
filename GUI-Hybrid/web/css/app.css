@@ -669,7 +669,51 @@ html[data-ui-size="18"] { font-size: 18px; }
 .graph-row progress[aria-label="MEDIUM"] { accent-color: var(--sev-medium); }
 .graph-row progress[aria-label="LOW"] { accent-color: var(--sev-low); }
 .graph-row progress[aria-label="INFO"] { accent-color: var(--sev-info); }
-#output-hex { white-space: pre; }
+.hex-tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+.hex-tools .field { margin: 0; min-width: 0; }
+.hex-tools input[type="file"] { margin: 6px 0 0; }
+.hex-tools .btn { min-height: 2.75rem; }
+.hex-badge { color: var(--accent-text); border: 1px solid var(--border); padding: 4px 10px; border-radius: 18px; }
+#hex-size, .hex-badge { align-self: center; }
+#hex-tools { margin-top: 16px; }
+#hex-offset { width: 15ch; }
+.hex-query { flex: 1 1 16ch; }
+#status-hex:empty { margin: 14px 0; }
+#output-hex {
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  resize: vertical;
+  height: 40vh;
+  min-height: 10rem;
+  max-height: min(80vh, 68rem);
+  font: 1rem/1.7 Consolas, "Cascadia Mono", monospace;
+  user-select: none;
+}
+.hex-line {
+  display: grid;
+  grid-template-columns: 16ch repeat(16, 3ch) 19ch;
+  width: max-content;
+  min-width: 100%;
+  text-align: center;
+  white-space: pre;
+}
+.hex-line:nth-child(even) { background: var(--panel); }
+#hex-head { position: sticky; top: 0; background: var(--panel-2); color: var(--muted); font-weight: 600; }
+.hex-address { color: var(--accent-text); text-align: left; padding-left: 1ch; }
+.hex-line > :nth-child(10) { border-left: 1px solid var(--border); }
+.hex-ascii { grid-column: 18; text-align: left; padding-left: 1ch; border-left: 1px solid var(--border); }
+.hex-ascii > span { display: inline-block; width: 1ch; }
+[data-byte] { cursor: pointer; }
+[data-byte]:hover { outline: 1px solid var(--accent); outline-offset: -1px; }
+.hex-selected { color: var(--on-accent); background: var(--accent); }
+.hex-footer { align-items: center; margin-top: 12px; }
+#hex-position { flex: 1 1 160px; accent-color: var(--accent); }
+#hex-range, #hex-help { font-size: .9rem; }
+#hex-selection { color: var(--accent-text); }
 #json-draft {
   display: block;
   width: 100%;
