@@ -8,6 +8,11 @@ BeforeDiscovery {
     $script:HasCecil = Test-Path (Join-Path (Join-Path (Join-Path $base 'lib') 'Cecil') 'Mono.Cecil.dll')
 }
 
+AfterAll {
+    # Release cached assemblies before Pester deletes TestDrive.
+    InModuleScope TCPK { Clear-TcpkCecilCache }
+}
+
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
