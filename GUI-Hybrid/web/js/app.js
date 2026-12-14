@@ -555,15 +555,6 @@
     var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     function hex(n, width) { return n.toString(16).padStart(width, '0'); }
     var out = [];
-    if (kind === 'hex') {
-      for (var i = 0; i < bytes.length; i += 16) {
-        var part = Array.from(bytes.subarray(i, i + 16));
-        var cells = part.map(function (n) { return hex(n, 2); }).join(' ');
-        out.push(hex(i, 8) + '  ' + cells.padEnd(47, ' ') + '  ' +
-          part.map(function (n) { return n >= 32 && n < 127 ? String.fromCharCode(n) : '.'; }).join(''));
-      }
-      return out.join('\n') || 'Empty file';
-    }
     if (kind === 'pcap') {
       if (bytes.length < 24) { throw new Error('Incomplete capture header.'); }
       var magic = hex(view.getUint32(0), 8);
@@ -606,11 +597,11 @@
   function wireLocalFiles(doc) {
     var draft = doc.getElementById('json-draft');
     var note = doc.getElementById('status-edit');
-    ['hex','pcap','asar','edit'].forEach(function (kind) {
+    ['pcap','asar','edit'].forEach(function (kind) {
       var field = doc.getElementById('file-' + kind);
       var status = doc.getElementById('status-' + kind);
       var output = doc.getElementById('output-' + kind);
-      var limit = { hex: 4096, pcap: 28, asar: 4194320, edit: 1048576 }[kind];
+      var limit = { pcap: 28, asar: 4194320, edit: 1048576 }[kind];
       field.addEventListener('change', function () {
         var file = field.files[0];
         if (!file) { return; }
