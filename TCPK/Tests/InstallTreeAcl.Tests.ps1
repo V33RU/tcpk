@@ -17,6 +17,8 @@ BeforeDiscovery {
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
+    # Exercise the exact SID regardless of the OS language or account lookup availability.
+    Mock Get-TcpkSidDisplayName -ModuleName TCPK { param($Sid) $Sid }
     foreach ($x in @(@('DllPlantNative', 'New-TestPe'), @('DllLoaderContext', 'Imp'))) {
         $script:FnName = $x[1]
         $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path $PSCommandPath -Parent) "$($x[0]).Tests.ps1"), [ref]$null, [ref]$null)
@@ -297,7 +299,8 @@ Describe 'A directory a standard user can add a file to' {
         $r = Run -Acl @{ 'app' = $script:Add } -Loaders @{ 'svc.exe' = (Ctx); 'app.dll' = (Ctx -Via 'svc.exe') }
         $r.Count | Should -Be 1
         Grade $r[0] | Should -Be 'HIGH Confirmed'
-        $r[0].Evidence | Should -BeLike 'item=dir; S-1-5-32-545 -> WriteData/AddFile; role=program; holds=svc.exe,*loader=service:Acme:LocalSystem; loader-class=system; *boundary=true; plant-dir=*'
+        # Both files support the same grade. Directory enumeration can put either first.
+        $r[0].Evidence | Should -Match '^item=dir; S-1-5-32-545 -> WriteData/AddFile; role=program; holds=(svc\.exe,app\.dll|app\.dll,svc\.exe),cli\.exe; loader=service:Acme:LocalSystem( via svc\.exe)?; loader-class=system; .*boundary=true; plant-dir=.+$'
         $r[0].Evidence | Should -Not -Match 'files=replaceable'
         $r[0].Description | Should -Match '^A standard user can add files to this directory\. '
     }
