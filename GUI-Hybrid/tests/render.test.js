@@ -9,7 +9,7 @@
  *    hostile text. The text must arrive as text and no script or img element
  *    may ever be created.
  * 2. bridge.js: id format, reply matching, error replies, timeouts, events.
- * 3. index.html is parsed into the fake DOM and the three scripts run in a vm
+ * 3. index.html is parsed into the fake DOM and the four scripts run in a vm
  *    context the way the page loads them. A fake host answers the bridge and
  *    sends events, so startup reference errors and the main flows are caught.
  * 4. Every file in web/js is scanned for forbidden sinks.
@@ -359,6 +359,7 @@ function makeWindow(doc, withBridge) {
   var win = {
     document: doc,
     TextDecoder: TextDecoder,
+    TextEncoder: TextEncoder,
     console: console,
     crypto: webCrypto(),
     Uint32Array: Uint32Array,
@@ -688,7 +689,7 @@ async function testPage() {
   }
   check('page: scripts load without error', true);
   var $ = P.byId;
-  check('page: script order', P.scripts.join() === 'js/render.js,js/bridge.js,js/app.js', P.scripts.join());
+  check('page: script order', P.scripts.join() === 'js/render.js,js/bridge.js,js/hex.js,js/app.js', P.scripts.join());
   check('page: globals exported', !!(P.win.TCPKRender && P.win.TCPKBridge && P.win.TCPKApp));
   check('page: banner hidden with bridge', $('bridge-banner').hidden === true);
   check('page: target view shown', visible($('view-target')) && !visible($('view-scan')));
@@ -729,7 +730,63 @@ async function testPage() {
   check('inventory: explicit links only', tools.reportTable('dependencies', {components:[], dependencies:[{ref:'a', dependsOn:['b']}]}).rows[0][1] === 'b');
   check('inventory: SHA-256 displayed', tools.reportTable('sbom', {components:[{name:'x',hashes:[{alg:'SHA-256',content:'abc'}]}]}).rows[0][4] === 'abc');
   check('inventory: runtime coverage', tools.reportTable('runtime', {checks:[{name:'Example', count:0}]}).rows[0][2] === '0');
-  check('hex: local bytes', /41 42 00.*AB\./.test(tools.previewBytes('hex', new Uint8Array([65,66,0]))));
+  var hexApi = require(path.join(JS, 'hex.js'));
+  var pickHex = function (file) {
+    $('file-hex').files = [file];
+    $('file-hex').dispatchEvent(makeEvent('change'));
+  };
+  var fixture = new Uint8Array(262153);
+  fixture.set([65,66,0]);
+  fixture.set([65,65,65,66], 262142);
+  var hexGrid = $('output-hex');
+  hexGrid.clientHeight = 360;
+  pickHex(new Blob([fixture]));
+  await tick();
+  var firstLine = $('hex-rows').firstChild;
+  check('hex: local bytes', firstLine.children[1].textContent === '41' && firstLine.lastChild.textContent.startsWith('AB.'));
+  check('hex: bounded rows', $('hex-rows').children.length === 128);
+  firstLine.lastChild.children[1].click();
+  check('hex: ASCII click highlights hex', firstLine.children[2].classList.contains('hex-selected'));
+  P.key(hexGrid, 'ArrowRight', {shiftKey:true});
+  check('hex: extend selection', $('hex-selection').textContent.includes('2 bytes'));
+  $('hex-offset').value = '0x1000';
+  $('hex-go').click();
+  await tick();
+  check('hex: beyond first 4 KiB', $('hex-selection').textContent.includes('0x00001000'));
+  $('hex-offset').value = '262153';
+  $('hex-go').click();
+  check('hex: reject EOF', $('status-hex').textContent.includes('Last byte'));
+  $('hex-query').value = '41 41 42';
+  $('hex-find').click();
+  for (var tries = 0; tries < 100 && $('hex-find').disabled; tries++) await new Promise(r => setTimeout(r, 5));
+  await tick();
+  check('hex: repeated prefix across chunks', $('status-hex').textContent.includes('0x0003FFFF'), $('status-hex').textContent);
+  $('hex-last').click();
+  await tick();
+  check('hex: final partial row', $('hex-rows').lastChild.lastChild.children.length === 9);
+  $('hex-mode').value = 'text';
+  $('hex-query').value = 'AB';
+  $('hex-query').dispatchEvent(makeEvent('input'));
+  $('hex-find').click();
+  for (var retry = 0; retry < 100 && $('hex-find').disabled; retry++) await new Promise(r => setTimeout(r, 5));
+  check('hex: text wraps', $('status-hex').textContent.includes('Wrapped to start. Match at 0x00000000'));
+  $('hex-find').click();
+  $('hex-stop').click();
+  await tick();
+  check('hex: stop search', $('status-hex').textContent === 'Search stopped.');
+  var slowResolve;
+  pickHex({size:1, slice:()=>({arrayBuffer:()=>new Promise(r=>{slowResolve=r;})})});
+  pickHex(new Blob(['Z']));
+  slowResolve(new Uint8Array([65]).buffer);
+  await tick();
+  check('hex: stale reads ignored', $('hex-rows').firstChild.lastChild.textContent === 'Z');
+  pickHex(new Blob([]));
+  check('hex: empty file', $('hex-workspace').hidden && !$('hex-rows').firstChild);
+  check('hex: 64-bit offset', hexApi.parseOffset('4294967296', 4294967297) === 4294967296);
+  check('hex: UTF-8', hexApi.pattern('\u00e9', 'text').join() === '195,169');
+  var cross = new Blob([fixture]);
+  var found = await hexApi.find(cross, hexApi.pattern('414142','hex'), 0, cross.size, () => true, () => {});
+  check('hex: chunk edge', found === 262143);
   var capture = new Uint8Array(24);
   capture.set([212,195,178,161,2,0,4,0]);
   check('pcap: version', /Version 2.4/.test(tools.previewBytes('pcap', capture)));
@@ -1114,7 +1171,7 @@ async function testPage() {
   check('page: junk events handled', true);
 
   var scripts = allElements(P.doc.body).filter(function (e) { return e.localName === 'script'; });
-  check('page: only the 3 parsed scripts exist', scripts.length === 3 && scripts.every(function (s) { return s.hasAttribute('src') && s.textContent === ''; }));
+  check('page: only the 4 parsed scripts exist', scripts.length === 4 && scripts.every(function (s) { return s.hasAttribute('src') && s.textContent === ''; }));
   check('page: no img element exists', allElements(P.doc).every(function (e) { return e.localName !== 'img'; }));
   noScriptOrImg(P.doc, 'page');
 
@@ -1449,7 +1506,7 @@ var SINKS = [
 
 function testStatic() {
   var files = fs.readdirSync(JS).filter(function (f) { return /\.js$/.test(f); });
-  check('static: web/js holds the three scripts', ['app.js', 'bridge.js', 'render.js'].every(function (f) { return files.indexOf(f) >= 0; }), files.join());
+  check('static: web/js holds the four scripts', ['app.js', 'bridge.js', 'hex.js', 'render.js'].every(function (f) { return files.indexOf(f) >= 0; }), files.join());
   files.forEach(function (f) {
     var text = fs.readFileSync(path.join(JS, f), 'utf8');
     var lines = text.split('\n');
