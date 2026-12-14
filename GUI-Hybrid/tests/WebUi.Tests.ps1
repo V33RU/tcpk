@@ -71,16 +71,16 @@ Describe 'index.html' {
         $open = [regex]::Matches($script:IndexText, '(?i)<script\b')
         $full = [regex]::Matches($script:IndexText, '(?is)<script\b([^>]*)>(.*?)</script>')
         $open.Count | Should -Be $full.Count
-        $full.Count | Should -Be 3
+        $full.Count | Should -Be 4
         foreach ($m in $full) {
             $m.Groups[1].Value | Should -Match '^\s+src="js/[a-z]+\.js"\s*$'
             $m.Groups[2].Value.Trim() | Should -BeNullOrEmpty
         }
     }
 
-    It 'loads render.js, bridge.js and app.js in that order at the end of body' {
+    It 'loads render.js, bridge.js, hex.js and app.js in that order at the end of body' {
         $srcs = @([regex]::Matches($script:IndexText, '(?i)<script\s+src="([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
-        ($srcs -join ',') | Should -Be 'js/render.js,js/bridge.js,js/app.js'
+        ($srcs -join ',') | Should -Be 'js/render.js,js/bridge.js,js/hex.js,js/app.js'
         $tail = $script:IndexText.Substring($script:IndexText.LastIndexOf('</script>') + 9)
         $tail.Trim() | Should -Match '^</body>\s*</html>$'
     }
@@ -96,7 +96,7 @@ Describe 'index.html' {
 
     It 'refers only to local css and js files' {
         $refs = @([regex]::Matches($script:IndexText, '(?i)\s(?:src|href)\s*=\s*"([^"]*)"') | ForEach-Object { $_.Groups[1].Value })
-        $refs.Count | Should -Be 4
+        $refs.Count | Should -Be 5
         foreach ($r in $refs) { $r | Should -Match '^(css|js)/[A-Za-z0-9._-]+$' }
         $script:IndexText | Should -Not -Match '(?i)<(iframe|object|embed|base|form|img|a)\b'
     }
