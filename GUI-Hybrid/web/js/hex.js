@@ -428,6 +428,7 @@
       }
     });
     panel.addEventListener('keydown', e => {
+      if (e.ctrlKey && (e.key === 'PageUp' || e.key === 'PageDown')) return;
       const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -width, ArrowDown: width,
         PageUp: -visible() * width, PageDown: visible() * width, Home: -cursor, End: size() - 1 - cursor };
       if (Object.prototype.hasOwnProperty.call(moves, e.key)) {

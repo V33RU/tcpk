@@ -517,7 +517,7 @@
     return records(list, ['DLL','Arch','ASLR','DEP','CFG','GS','Status'], ['File','Arch','ASLR','DEP','CFG','GS','Status']);
   }
 
-  function renderInventory(box, table, source) {
+  function renderInventory(box, table, source, state) {
     var search = h('input', { type: 'search', placeholder: 'Filter rows', 'aria-label': 'Filter rows' });
     var prev = h('button', { type: 'button', className: 'btn' }, 'Previous');
     var next = h('button', { type: 'button', className: 'btn' }, 'Next');
@@ -526,6 +526,8 @@
     var offset = 0;
     var rows = table.rows;
     function paint() {
+      state.query = search.value;
+      state.offset = offset;
       var end = Math.min(rows.length, offset + 50);
       R.setText(status, rows.length ? (offset + 1) + '-' + end + ' of ' + rows.length : 'No matching rows');
       prev.disabled = offset === 0;
@@ -534,12 +536,13 @@
         return h('tr', null, row.map(function (cell) { return h('td', null, cell || '-'); }));
       }));
     }
-    search.addEventListener('input', function () {
+    function filter(start) {
       var needle = search.value.trim().toLowerCase();
       rows = table.rows.filter(function (row) { return row.join(' ').toLowerCase().indexOf(needle) >= 0; });
-      offset = 0;
+      offset = start < rows.length ? start : 0;
       paint();
-    });
+    }
+    search.addEventListener('input', function () { filter(0); });
     prev.addEventListener('click', function () { offset -= 50; paint(); });
     next.addEventListener('click', function () { offset += 50; paint(); });
     R.replace(box, h('strong', { className: 'wrap-any' }, source),
@@ -547,7 +550,9 @@
       h('div', { className: 'row wrap' }, search, status, prev, next),
       h('div', { className: 'matrix' }, h('table', null,
         h('thead', null, h('tr', null, table.headers.map(function (label) { return h('th', null, label); }))), body)));
-    paint();
+    search.value = state.query || '';
+    filter(state.offset || 0);
+    return search;
   }
 
   // Local previews read bounded slices. No file contents cross the host bridge.
@@ -594,7 +599,8 @@
     throw new Error('Unknown preview type.');
   }
 
-  function wireLocalFiles(doc) {
+  function wireLocalFiles(doc, copy) {
+    var readers = {};
     var draft = doc.getElementById('json-draft');
     var note = doc.getElementById('status-edit');
     ['pcap','asar','edit'].forEach(function (kind) {
@@ -602,15 +608,27 @@
       var status = doc.getElementById('status-' + kind);
       var output = doc.getElementById('output-' + kind);
       var limit = { pcap: 28, asar: 4194320, edit: 1048576 }[kind];
-      field.addEventListener('change', function () {
-        var file = field.files[0];
-        if (!file) { return; }
-        if (output) { output.hidden = true; }
+      var version = 0;
+      var button = doc.getElementById('copy-' + kind);
+      var copied = doc.getElementById('copy-status-' + kind);
+      if (button) button.addEventListener('click', function () { copy(output.textContent, copied, output); });
+      field.addEventListener('change', function () { readers[kind](field.files); });
+      readers[kind] = function (files) {
+        var file = files[0];
+        if (!file) return;
+        var ticket = ++version;
+        field.value = '';
+        if (output) {
+          button.hidden = output.hidden = true;
+          R.clear(output);
+          R.setText(copied, '');
+        }
+        if (files.length !== 1) { R.setText(status, 'Open one file at a time.'); return; }
         if (kind === 'edit' && file.size > limit) { R.setText(status, 'File exceeds 1 MiB.'); return; }
         var before = draft.value;
         R.setText(status, 'Reading local preview...');
         file.slice(0, limit).arrayBuffer().then(function (buf) {
-          if (field.files[0] !== file) { return; }
+          if (ticket !== version) { return; }
           if (kind === 'edit') {
             var text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
             JSON.parse(text);
@@ -622,13 +640,13 @@
             draft.value = text;
           } else {
             R.setText(output, previewBytes(kind, new Uint8Array(buf)));
-            output.hidden = false;
+            button.hidden = output.hidden = false;
           }
           R.setText(status, file.name + ' / ' + file.size + ' bytes');
         }).catch(function (err) {
-          if (field.files[0] === file) { R.setText(status, 'Preview unavailable. ' + errText(err)); }
+          if (ticket === version) { R.setText(status, 'Preview unavailable. ' + errText(err)); }
         });
-      });
+      };
     });
     draft.addEventListener('input', function () { R.setText(note, 'Unsaved draft'); });
     doc.getElementById('format-json').addEventListener('click', function () {
@@ -639,6 +657,7 @@
       } catch (err) { R.setText(note, errText(err)); }
     });
     doc.getElementById('select-json').addEventListener('click', function () { draft.select(); });
+    return readers;
   }
 
   function start(doc, bridge, win) {
@@ -735,8 +754,11 @@
     // ------------------------------------------------------------ views
 
     var reportRequest = 0;
+    var reportFilters = Object.create(null);
+    var activeFilter = null;
     function renderSavedView(name) {
       var token = ++reportRequest;
+      activeFilter = null;
       if (REPORT_VIEWS.indexOf(name) < 0) { return; }
       var box = byId('data-' + name);
       var run = S.tri.run;
@@ -759,7 +781,10 @@
       R.setText(box, 'Loading ' + run + '...');
       bridge.request('getRunData', { run: run, section: name === 'dependencies' ? 'sbom' : name }).then(function (reply) {
         if (token !== reportRequest) { return; }
-        renderInventory(box, reportTable(name, JSON.parse(reply.text)), run);
+        var state = reportFilters[name];
+        if (!state || state.run !== run) state = reportFilters[name] = {run:run};
+        activeFilter = renderInventory(box, reportTable(name, JSON.parse(reply.text)), run, state);
+        if (positions[name] && !byId('main').scrollTop) byId('main').scrollTop = positions[name];
       }).catch(function (error) {
         if (token === reportRequest) { R.setText(box, 'Cannot display this report. ' + errText(error)); }
       });
@@ -788,9 +813,78 @@
       setTargetError('');
     }
 
+    var recentViews = [];
+    var positions = Object.create(null);
+    function modalOpen() {
+      return ['cancel','path','review','switch'].some(function (name) { return byId(name + '-dialog').open; });
+    }
+    function expandView(on) {
+      if (S.view === 'hex') { byId('hex-expand').click(); return; }
+      byId('main').setAttribute('data-expanded', String(on));
+      byId('exit-view').hidden = !on;
+      byId(on ? 'exit-view' : 'expand-view').focus({preventScroll:true});
+    }
+    function filterViews() {
+      var query = byId('switch-query').value.trim().toLowerCase();
+      var results = [];
+      recentViews.concat(VIEWS.filter(function (v) { return recentViews.indexOf(v) < 0; })).forEach(function (v) {
+        var title = byId('h-' + v).textContent;
+        var label = byId('nav-' + v).textContent.replace(/[1-7]$/, '').trim();
+        if ((v + ' ' + label + ' ' + title).toLowerCase().indexOf(query) < 0) return;
+        var b = h('button', {type:'button',className:'btn'}, label === title ? title : label + ' / ' + title);
+        b.addEventListener('click', function () {
+          byId('switch-dialog').close();
+          showView(v);
+        });
+        results.push(b);
+      });
+      R.replace(byId('switch-results'), results.length ? results : 'No matching views.');
+    }
+    function switchDialog() {
+      byId('switch-query').value = '';
+      filterViews();
+      byId('switch-dialog').showModal();
+      byId('switch-query').focus();
+    }
+    function wireWorkspace() {
+      byId('switch-view').addEventListener('click', switchDialog);
+      byId('switch-close').addEventListener('click', function () { byId('switch-dialog').close(); });
+      byId('switch-query').addEventListener('input', filterViews);
+      byId('switch-dialog').addEventListener('keydown', function (e) {
+        var list = Array.from(byId('switch-results').children);
+        var i = list.indexOf(e.target);
+        if (e.key === 'Enter' && e.target === byId('switch-query') && list.length) {
+          e.preventDefault();
+          list[0].click();
+        } else if (list.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+          e.preventDefault();
+          list[(i + (e.key === 'ArrowDown' ? 1 : i < 0 ? 0 : -1) + list.length) % list.length].focus();
+        }
+      });
+      byId('expand-view').addEventListener('click', function () { expandView(true); });
+      byId('exit-view').addEventListener('click', function () { expandView(false); });
+      ['dragover','drop'].forEach(function (type) {
+        doc.addEventListener(type, function (e) {
+          e.preventDefault();
+          var dt = e.dataTransfer;
+          if (!dt) return;
+          var local = S.view === 'hex' || Object.prototype.hasOwnProperty.call(localFiles, S.view);
+          var accept = local && !modalOpen() && byId('view-' + S.view).contains(e.target) &&
+            Array.from(dt.types).indexOf('Files') >= 0;
+          if (type === 'dragover') dt.dropEffect = accept ? 'copy' : 'none';
+          else if (accept && S.view === 'hex') win.TcpkHexWorkspace.open(dt.files);
+          else if (accept) localFiles[S.view](dt.files);
+        }, true);
+      });
+    }
     function showView(name, keepFocus) {
       if (VIEWS.indexOf(name) < 0) { return; }
       if (name !== 'hex' && win.TcpkHexWorkspace) win.TcpkHexWorkspace.collapse();
+      if (S.view !== name) {
+        positions[S.view] = byId('main').scrollTop;
+        if (!byId('exit-view').hidden) expandView(false);
+      }
+      recentViews = [name].concat(recentViews.filter(function (v) { return v !== name; }));
       S.view = name;
       for (var i = 0; i < VIEWS.length; i++) {
         var v = VIEWS[i];
@@ -808,7 +902,10 @@
       renderSavedView(name);
       if (name === 'dashboard') { renderDashboard(); }
       if (name === 'logs') { byId('scan-log').scrollTop = byId('scan-log').scrollHeight; }
-      if (!keepFocus) { byId('h-' + name).focus(); }
+      if (!keepFocus) {
+        byId('h-' + name).focus({preventScroll:true});
+        byId('main').scrollTop = positions[name] || 0;
+      }
     }
 
     function focusNav(j) {
@@ -851,7 +948,31 @@
     }
 
     function onGlobalKey(e) {
-      if (byId('cancel-dialog').open || byId('path-dialog').open || byId('review-dialog').open) { return; }
+      if (modalOpen() || e.defaultPrevented) return;
+      if (!e.altKey && !e.metaKey && !e.shiftKey) {
+        var key = String(e.key).toLowerCase();
+        if (e.ctrlKey && key === 'k') { e.preventDefault(); switchDialog(); return; }
+        if (e.ctrlKey && (key === 'pageup' || key === 'pagedown')) {
+          e.preventDefault();
+          showView(VIEWS[(VIEWS.indexOf(S.view) + (key === 'pageup' ? -1 : 1) + VIEWS.length) % VIEWS.length]);
+          return;
+        }
+        if (!e.ctrlKey && S.view !== 'hex' && (key === 'f11' || (key === 'escape' && !byId('exit-view').hidden && !isTyping(e.target)))) {
+          e.preventDefault(); expandView(byId('exit-view').hidden); return;
+        }
+        if (e.ctrlKey && key === 'o' && localFiles[S.view]) {
+          e.preventDefault(); byId('file-' + S.view).click(); return;
+        }
+        if (e.ctrlKey && key === 'f' && activeFilter) {
+          e.preventDefault(); activeFilter.focus(); return;
+        }
+        if (e.ctrlKey && key === 'f' && (S.view === 'target' || S.view === 'triage')) {
+          e.preventDefault();
+          if (S.view === 'target') byId('target-search').click();
+          else byId('search').focus();
+          return;
+        }
+      }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         var n = digitOf(e);
         if (n >= 1 && n <= 7) {
@@ -1714,7 +1835,7 @@
         var sel = (typeof win.getSelection === 'function') ? win.getSelection() : null;
         if (sel && preEl && typeof sel.selectAllChildren === 'function') {
           sel.selectAllChildren(preEl);
-          R.setText(statusEl, why + ' The steps are selected: press Ctrl+C.');
+          R.setText(statusEl, why + ' Press Ctrl+C to copy the selected text.');
         } else {
           R.setText(statusEl, why);
         }
@@ -1816,7 +1937,9 @@
 
     // ------------------------------------------------------------ wiring
 
-    wireLocalFiles(doc);
+    var localFiles = wireLocalFiles(doc, copyText);
+    wireWorkspace();
+    displaySetting('ui-density', ['normal','compact']);
     byId('detect-name').addEventListener('click', suggestNames);
     applyTheme(loadTheme());
     displaySetting('ui-font', ['system', 'cascadia', 'consolas']);

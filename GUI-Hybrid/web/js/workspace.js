@@ -96,7 +96,7 @@
       section.scrollTop = 0;
     }
     id('expand').addEventListener('click', () => expand(!expanded));
-    const blocked = () => section.hidden || ['cancel','path','review'].some(n => el(n + '-dialog').open);
+    const blocked = () => section.hidden || ['cancel','path','review','switch'].some(n => el(n + '-dialog').open);
     doc.addEventListener('keydown', e => {
       if (blocked() || e.altKey || e.metaKey) return;
       const k = String(e.key).toLowerCase();
@@ -111,17 +111,7 @@
       else return;
       e.preventDefault();
     });
-    for (const type of ['dragover','drop']) {
-      doc.addEventListener(type, e => {
-        e.preventDefault();
-        const dt = e.dataTransfer;
-        if (!dt) return;
-        const accept = !blocked() && section.contains(e.target) && Array.from(dt.types).includes('Files');
-        if (type === 'dragover') dt.dropEffect = accept ? 'copy' : 'none';
-        else if (accept) open(dt.files);
-      }, true);
-    }
-    return {collapse() { if (expanded) expand(false); }};
+    return {open, collapse() { if (expanded) expand(false); }};
   }
   root.TcpkWorkspace = {wire};
 }(window));

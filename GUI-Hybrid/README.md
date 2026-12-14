@@ -14,6 +14,18 @@ Dashboard for the current scan and loaded results. Alt+7 opens Logs for
 the latest scan in this window. Font, size and theme are saved locally when
 storage is available. Target search remembers up to 20 paths in this window only.
 
+Use **Find view** (Ctrl+K) to search all 18 tabs, with recently visited views
+first. Press Enter to open the first match. Ctrl+Page Up and Ctrl+Page Down
+cycle through tabs. F11 expands the current view within the app. Use F11 again
+or the exit button to return. **Spacing** saves a normal or compact layout.
+Drag the lower edge of log, table and preview panes to resize them.
+
+Ctrl+F opens Target path search or focuses the active Triage, inventory or
+single-file Hex search. Inventory filters and pages are remembered per tab for
+the loaded run. Ctrl+O or dropping a file opens local previews in Hex, ASAR,
+PCAP and Edit. Outside Hex, open one file at a time. Clear a JSON draft before
+replacing it. ASAR and PCAP provide a **Copy preview** button.
+
 Auto-detect suggests names from the target path. Check the package and process
 fields before starting a scan. Open Recon for identity data recorded during a run.
 
