@@ -101,9 +101,9 @@ Describe 'index.html' {
         $script:IndexText | Should -Not -Match '(?i)<(iframe|object|embed|base|form|img|a)\b'
     }
 
-    It 'has the five views in nav order, each with a focusable heading' {
+    It 'has the seven views in nav order, each with a focusable heading' {
         $nav = @([regex]::Matches($script:IndexText, 'id="nav-([a-z]+)"') | ForEach-Object { $_.Groups[1].Value })
-        ($nav -join ',') | Should -Be 'target,scan,triage,prove,report'
+        ($nav -join ',') | Should -Be 'target,scan,triage,prove,report,dashboard,logs'
         foreach ($v in $nav) {
             $script:IndexText | Should -Match ('<section id="view-' + $v + '"')
             $script:IndexText | Should -Match ('<h2 id="h-' + $v + '" tabindex="-1">')
