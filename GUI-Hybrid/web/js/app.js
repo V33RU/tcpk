@@ -950,6 +950,8 @@
     }
 
     function startScan() {
+      // Enter in the path field calls this directly, even when Start is disabled.
+      if (byId('btn-start').disabled) { return; }
       clearSuggestions();
       setTargetError('');
       var target = str(byId('target-path').value).trim();
