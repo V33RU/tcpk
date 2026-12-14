@@ -833,10 +833,22 @@ async function testPage() {
   check('nav: focus move does not open the view', visible($('view-target')));
   P.key($('nav-scan'), 'ArrowUp');
   P.key($('nav-target'), 'ArrowUp');
-  check('nav: ArrowUp wraps to Report', P.doc.activeElement === $('nav-report'));
+  check('nav: ArrowUp wraps to Logs', P.doc.activeElement === $('nav-logs'));
+  P.key($('nav-logs'), 'ArrowUp');
+  P.key($('nav-dashboard'), 'Enter');
+  check('dashboard: loaded totals match report', visible($('view-dashboard')) && $('dashboard-counts').textContent === $('report-counts').textContent);
+  P.key(P.doc.body, '7', { altKey: true });
+  check('logs: shortcut opens view', visible($('view-logs')));
+  $('back-scan').click();
+  check('logs: return to scan', visible($('view-scan')));
+  P.key(P.doc.body, '6', { altKey: true });
+  check('dashboard: shortcut opens view', visible($('view-dashboard')));
+  P.key($('nav-dashboard'), 'ArrowUp');
   P.key($('nav-report'), 'Enter');
   check('nav: Enter opens view and focuses heading', visible($('view-report')) && P.doc.activeElement === $('h-report') && $('nav-report').getAttribute('aria-selected') === 'true');
   P.key($('nav-report'), 'ArrowDown');
+  P.key($('nav-dashboard'), 'ArrowDown');
+  P.key($('nav-logs'), 'ArrowDown');
   P.key($('nav-target'), ' ');
   check('nav: Space opens view', visible($('view-target')));
   P.key(P.doc.body, 'x', { altKey: true, code: 'Digit2' });
@@ -849,6 +861,12 @@ async function testPage() {
   check('theme: light applied and saved', P.doc.documentElement.getAttribute('data-theme') === 'light' && P.store.get('tcpk-hybrid-theme') === 'light');
   $('theme-toggle').click();
   check('theme: back to dark', P.doc.documentElement.getAttribute('data-theme') === 'dark');
+  $('ui-font').value = 'consolas';
+  $('ui-font').dispatchEvent(makeEvent('change'));
+  $('ui-size').value = '16';
+  $('ui-size').dispatchEvent(makeEvent('change'));
+  check('display: font applied and saved', P.doc.documentElement.getAttribute('data-ui-font') === 'consolas' && P.store.get('tcpk-hybrid-ui-font') === 'consolas');
+  check('display: size applied and saved', P.doc.documentElement.getAttribute('data-ui-size') === '16' && P.store.get('tcpk-hybrid-ui-size') === '16');
 
   // target: pick, validation, start errors
   $('btn-browse-folder').click();
@@ -862,6 +880,22 @@ async function testPage() {
   await tick();
   check('target: cancelled pick keeps the path', $('target-path').value === 'C:\\Program Files\\App');
 
+  $('target-search').click();
+  check('target: picked folder in recent paths', $('path-results').firstChild.textContent === 'C:\\Program Files\\App');
+  $('path-query').value = 'missing';
+  $('path-query').dispatchEvent(makeEvent('input'));
+  check('target: no matches', !$('path-results').firstChild && /No matching/.test($('path-message').textContent));
+  $('path-query').value = 'PROGRAM';
+  $('path-query').dispatchEvent(makeEvent('input'));
+  $('target-path').value = '';
+  var beforePick = P.posted.length;
+  $('path-results').firstChild.firstChild.click();
+  check('target: restore path without starting a scan', $('target-path').value === 'C:\\Program Files\\App' && P.posted.length === beforePick);
+  $('target-path').value = 'c:\\program files\\app';
+  $('target-path').dispatchEvent(makeEvent('change'));
+  $('target-search').click();
+  check('target: case-insensitive history deduplication', $('path-results').children.length === 1);
+  $('path-close').click();
   var nPosts = P.posted.length;
   $('target-path').value = '   ';
   $('btn-start').click();
