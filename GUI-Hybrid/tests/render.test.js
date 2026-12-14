@@ -1035,6 +1035,9 @@ async function testPage() {
   check('inventory: boolean values retained', tools.reportTable('hardening', [{ DLL:'a', CFG:false }]).rows[0][4] === 'false');
   check('inventory: explicit links only', tools.reportTable('dependencies', {components:[], dependencies:[{ref:'a', dependsOn:['b']}]}).rows[0][1] === 'b');
   check('inventory: SHA-256 displayed', tools.reportTable('sbom', {components:[{name:'x',hashes:[{alg:'SHA-256',content:'abc'}]}]}).rows[0][4] === 'abc');
+  var runtimeInfo = tools.reportTable('runtime', {checks:[], processAttached:'SyntheticDesk',attachedPid:42, elevated:true, onlineCve:true}).caption;
+  check('inventory: runtime context', runtimeInfo.includes('PID 42') && runtimeInfo.includes('Elevated') && runtimeInfo.includes('Online CVE enabled'));
+  check('inventory: name alone does not establish attachment', tools.reportTable('runtime', {checks:[],processAttached:'SyntheticDesk',attachedPid:null}).caption.includes('attachment unconfirmed'));
   check('inventory: runtime coverage', tools.reportTable('runtime', {checks:[{name:'Example', count:0}]}).rows[0][2] === '0');
   var hexApi = require(path.join(JS, 'hex.js'));
   var pickHex = function (file) {

@@ -976,9 +976,17 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
         It 'adds Offline only when online CVE lookup is off, ProcessName only when given' {
             $p = New-HybridAuditParams -Target 'C:\app' -OutDir 'C:\o' -PauseFlag 'C:\f' -OnlineCve $false -ProcessName 'app.exe'
             $p['Offline'] | Should -BeTrue
-            $p['ProcessName'] | Should -BeExactly 'app.exe'
+            $p['ProcessName'] | Should -BeExactly 'app'
             $p['ScanProfile'] | Should -BeExactly 'Standard'
             foreach ($k in @('EnableLlm', 'AllowCloudLlm', 'PackageName', 'PackageFamilyName', 'EnableDeepRuntime', 'Exploit')) { $p.ContainsKey($k) | Should -BeFalse }
+        }
+
+        It 'accepts Windows image names and preserves dots in the process stem' {
+            $argsForTest = @{ Target='C:\app'; OutDir='C:\o'; PauseFlag='C:\f' }
+            foreach ($name in 'Synthetic.Desk','Synthetic.Desk.EXE',' Synthetic.Desk.exe ') {
+                (New-HybridAuditParams @argsForTest -ProcessName $name).ProcessName | Should -BeExactly 'Synthetic.Desk'
+            }
+            { New-HybridAuditParams @argsForTest -ProcessName '.exe' } | Should -Throw
         }
 
         It 'tags worker output the way the web workbench job does' {

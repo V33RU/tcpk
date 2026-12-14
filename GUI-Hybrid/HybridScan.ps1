@@ -415,7 +415,12 @@ function New-HybridAuditParams {
         ScanProfile       = $ScanProfile
     }
     if (-not $OnlineCve) { $p['Offline'] = $true }
-    if ($ProcessName) { $p['ProcessName'] = $ProcessName }
+    if ($ProcessName) {
+        # The picker suggests a filename. Windows PowerShell Get-Process expects the stem.
+        $stem = ($ProcessName.Trim() -replace '\.exe$','').Trim()
+        if (-not $stem) { throw 'Enter a process name before the .exe extension.' }
+        $p['ProcessName'] = $stem
+    }
     if ($PackageName) {
         if ($PackageName -notmatch (Get-HybridConstant 'ProcessNamePattern')) { throw 'invalid package name' }
         $p['PackageName'] = $PackageName

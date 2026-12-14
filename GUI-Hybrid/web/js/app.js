@@ -506,8 +506,15 @@
         'This report has no dependency links. Showing the component list only.');
     }
     if (view === 'runtime') {
+      var procName = value(data.processAttached);
+      var hasPid = Number.isSafeInteger(data.attachedPid) && data.attachedPid > 0;
+      var processLabel = hasPid ? (procName ? procName + ' / ' : '') + 'PID ' + data.attachedPid :
+        (procName ? procName + ' (attachment unconfirmed)' : 'none attached');
+      var elevation = data.elevated === true ? 'Elevated' : data.elevated === false ? 'Non-elevated' : 'Elevation unknown';
+      var online = data.onlineCve === true ? 'Online CVE enabled' : data.onlineCve === false ? 'Offline' : 'CVE setting unknown';
       return records(data.checks, ['name','status','count','durationMs'], ['Check','Status','Records','Time (ms)'],
-        'Recorded scan coverage. Process: ' + (value(data.processAttached) || 'none attached') + ' / Profile: ' + value(data.scanProfile));
+        'Recorded scan coverage. Process: ' + processLabel + ' / Profile: ' + value(data.scanProfile) +
+          ' / ' + elevation + ' / ' + online);
     }
     var list = Array.isArray(data) ? data : [data];
     if (list.some(function (item) { return !item || !item.DLL; })) { throw new Error('Expected a binary matrix.'); }
