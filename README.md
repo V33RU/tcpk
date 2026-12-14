@@ -1,180 +1,165 @@
-<div align="center">
-  <img src="assets/tcpk-logo.png" alt="TCPK" width="200"/>
+<p align="center">
+  <img src="assets/tcpk-mark.png" alt="TCPK" width="88">
+</p>
 
-  # TCPK -- Thick Client Pentest Kit
+<p align="center">
+  <strong>TCPK · Thick Client Pentest Kit</strong><br>
+  Security audits for Windows desktop applications
+</p>
 
-  Portable Windows thick-client / MSIX security audit tool.
-  **Find. Verify. Report.**
+<p align="center">
+  <a href="#arsenal"><img src="https://img.shields.io/badge/Black%20Hat%20Arsenal%20%7C%20India%202026%20%7C%20Asia%202027-111827" alt="Black Hat Arsenal | India 2026 | Asia 2027" height="20"></a><br>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT" height="20"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078d6" alt="Platform" height="20">
+  <img src="https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE" alt="PowerShell" height="20">
+</p>
 
-  PowerShell engine, WinForms GUI, an agentic AI workbench (loopback browser UI), and a native MCP server.
-  Authorized testing only.
-
-  [![Black Hat Arsenal India 2026](https://img.shields.io/badge/Black%20Hat%20Arsenal-India%202026-black)](https://www.blackhat-india.com/arsenal-schedule)
-  [![Black Hat Arsenal Asia 2027](https://img.shields.io/badge/Black%20Hat%20Arsenal-Asia%202027-black)](https://blackhat.com/asia/arsenal/schedule/?track%5B%5D=vulnerability-assessment#tcpk-evidence-based-vulnerability-assessment-for-windows-thick-client-applications-57826)
-  [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-  ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078d6)
-  ![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE)
-
-  [Docs](https://v33ru.github.io/tcpk/) - [Real audit report (DVTA)](docs/samples/dvta/report.md) - [Check catalogue](docs/CHECKS.md)
-</div>
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#interfaces">Interfaces</a> ·
+  <a href="#coverage">Coverage</a> ·
+  <a href="docs/samples/dvta/report.md">Sample report</a> ·
+  <a href="https://v33ru.github.io/tcpk/">Documentation</a>
+</p>
 
 ---
 
-Desktop apps ship secrets in config files, disable TLS certificate validation, and load DLLs
-from writable paths. Web scanners never see any of it. TCPK audits the binaries themselves
-(MSIX, .NET, Electron, native EXE), proves the real bugs by decompiling the IL, and writes the
-client-ready report.
+TCPK inspects Windows applications and packages, collects evidence, and produces reports for security reviewers and developers. It covers native Windows binaries, .NET, Electron, and WebView2 applications.
 
-## Quick start
+[![TCPK desktop dashboard showing audit findings and severity](assets/tcpk-gui.png)](docs/GUI-WORKBENCH.md)
 
-```powershell
+<a id="quick-start"></a>
+
+**Quick start**
+
+Use TCPK only on software you own or have explicit permission to test. The standard static audit requires Windows and PowerShell. Some runtime checks require administrator access.
+
+~~~powershell
 git clone https://github.com/V33RU/tcpk.git
 cd tcpk
 .\TCPK.bat
-```
+~~~
 
-That opens the GUI (keep the whole folder together). Accept the authorized-use prompt, pick a
-target, click **Run Audit**. Or drive the same engine from PowerShell:
+1. Keep the downloaded folder intact and accept the authorized-use prompt.
+2. Select an application folder, executable, or package.
+3. Choose **Run Audit**, then open the dashboard to review findings and supporting evidence.
 
-```powershell
+**Online lookups** are enabled by default. TCPK sends component identifiers and versions to advisory services. An identifier can include a private assembly name. Use `-Offline` in PowerShell to skip CVE, deprecation, and version lookups.
+
+<details>
+<summary><strong>Run from PowerShell</strong></summary>
+
+~~~powershell
 Import-Module .\TCPK\TCPK.psd1 -Force
-Invoke-TcpkAudit -Target 'C:\Path\To\App' -Acknowledge              # static + OS + network ...
-Invoke-TcpkAudit -Target 'C:\Path\To\App' -Acknowledge -EnableLlm   # + local AI triage
-```
+Invoke-TcpkAudit -Target 'C:\Path\To\App' -Acknowledge
+~~~
 
-Reports land in `.\out\<target>_<date>\`: `index.html`, `report.xlsx`, `findings.json`,
-`sbom.cdx.json`, `report.sarif`, `intel.html`.
+Add `-Offline` to skip online component lookups or `-EnableLlm` for optional AI review. Local review requires [Ollama](https://ollama.com) and a downloaded model. Cloud review requires explicit opt-in.
 
-Want to see the output before installing anything? Read
-[the full DVTA audit](docs/samples/dvta/report.md): 35 findings, 1 CRITICAL / 3 HIGH / 8 MEDIUM,
-with the evidence grade for every one. Nothing in it is fabricated.
-
-## The tool
-
-![TCPK GUI](assets/tcpk-gui.png)
-
-Point it at an MSIX package, an installed folder, or a single `.exe`, click **Run Audit**, and
-TCPK runs 239 checks (340 cmdlets across 19 categories, 228 of them detection scanners), streams findings live, and writes HTML + Excel
-reports. Every finding carries a confidence label, CWE, MITRE ATT&CK, and a security-category
-mapping. A proven finding also carries a **computed CVSS v4.0** base score; an unverified lead is
-not scored and shows the score it would get if confirmed. The same engine drives the CLI, a native **MCP
-server**, and an **agentic AI workbench** (`TCPK-Agentic.bat` -- loopback, token-gated,
-discovery-only) with decompile, local AI review, and an autonomous agent.
-
-MCP setup (Claude Code, Claude Desktop, Cursor): [`docs/MCP-USAGE.md`](docs/MCP-USAGE.md).
-
-![TCPK agentic AI workbench](assets/tcpk-agenticai.png)
-
-## What makes it different
-
-- **Evidence over guessing.** Regex hits are `Inferred`; a Mono.Cecil IL bridge then *proves*
-  the high-value ones (e.g. an accept-all TLS callback decompiled and proven to `return true`)
-  and promotes them to `Confirmed (IL)` via a bounded source-to-sink taint check -- deterministic,
-  no model.
-- **Real CVSS v4.0.** A faithful port of the FIRST.org algorithm scores each proven finding from its
-  own vector, so a local issue is never mislabelled as network-reachable. A lead that nothing has
-  verified gets no score, only the score it would carry if confirmed.
-- **Supply-chain CVEs.** Shipped components matched against live OSV (NuGet/npm/Maven) + NVD-by-CPE
-  (native libs), version-accurate, embedded in a CycloneDX SBOM. Online-only, fails closed.
-- **Local-first AI triage (optional).** `-EnableLlm` pipes findings through a local Ollama model;
-  cloud is gated behind an explicit opt-in (decompiled IL never leaves the box by default).
-- **Engagement-ready reports.** HTML (confidence-segregated) + multi-sheet Excel with a 55-case
-  Checklist, DLL Hardening + Signing matrices, plus JSON, SARIF, a CycloneDX SBOM, and a
-  self-contained `intel.html` dashboard.
-- **Live-process tooling.** A Runtime/Live tab of read-only process checks and a Process Monitor
-  (live watch + activity capture), plus a Hex view with a data inspector, strings, and byte
-  colouring -- in both the desktop GUI and the agentic workbench.
-- **Honest about scope.** It automates *detection*; dynamic confirmation (Burp, mimikatz,
-  modify-and-relaunch) stays manual -- and the tool says so.
-
-## Coverage
-
-`A` Static binary - `B` MSIX manifest - `C` OS integration - `D` Credentials - `E` Runtime/live -
-`F` Network - `G` WebView2 - `H` Logging - `I` Memory - `J` Anti-debug - `K` Exploit (gated) --
-plus Recon / Report.
-
-![TCPK architecture and audit pipeline](assets/tcpk-architecture.png)
-
-Full check catalogue in [`docs/CHECKS.md`](docs/CHECKS.md); the 55-case thick-client test plan is
-auto-correlated in the Excel **Checklist** sheet (31 of 55 fully automated, 23 partial, 1 gap). Full technical write-up at
-[v33ru.github.io/tcpk](https://v33ru.github.io/tcpk/).
-
-## GUI tabs
-
-Status: ✅ shipped &nbsp;|&nbsp; 🚧 in development &nbsp;|&nbsp; 📋 planned
-
-| Tab | Function | Status |
-|---|---|:---:|
-| Dashboard | Posture, proven-vs-leads split, severity + CVSS charts | ✅ |
-| Audit | Run the full audit over a target | ✅ |
-| Recon | Target profile, runtime, UI, attack-surface map | ✅ |
-| Exploits | Gated, generate-only PoC builders | ✅ |
-| SBOM | CycloneDX component inventory + hashes | ✅ |
-| Hardening | PE mitigations (ASLR/DEP/CFG/GS/...) | ✅ |
-| Signing | Authenticode signer/trust matrix | ✅ |
-| Logs | Run log / console stream | ✅ |
-| Intercept | Proxy + Frida capture review, tamper | 🚧 |
-| Pcap | Wireshark/tshark pcap analysis | 🚧 |
-| Replay | HTTP replay / IDOR / JWT crack + attack | 🚧 |
-| Creds | Stored credentials, DPAPI, vault | 🚧 |
-| Runtime | Live read-only process checks | 🚧 |
-| Asar | Electron `app.asar` unpack + browse | ✅ |
-| Hex | Byte/hex view + string extraction | ✅ |
-| Decompiler | IL (Mono.Cecil) + C# (ILSpy engine) | ✅ |
-| ProcMon | Live process watch + activity capture | ✅ |
-| Graph | Attack-path graph | 🚧 |
-| Dependencies | Dependency tree | 🚧 |
-| Live Edit | In-tool config / rule edit | 🚧 |
-
-## Hybrid GUI (preview)
-
-A second desktop GUI that draws its screens with WebView2 instead of WinForms. It sits beside
-the classic GUI, which is unchanged and is still what `TCPK.bat` opens.
-
-```powershell
-.\TCPK-Hybrid.bat        # Windows PowerShell 5.1
-.\TCPK-Hybrid.bat 7      # PowerShell 7
-```
-
-It needs a 64-bit PowerShell and the Microsoft Edge WebView2 Runtime (Windows 11 ships it; on
-Windows 10 it may need installing). Without the runtime it says so and offers the classic GUI.
-A scan runs the same engine call as the classic GUI and writes to the same `work\out\` folder,
-so both show the same results. The pages load from the tool folder through a fixed list of
-host commands: no web server, no open port. Setup, the pinned WebView2 SDK version and file
-hashes are in [GUI-Hybrid/README.md](GUI-Hybrid/README.md).
-
-## Supported targets
-
-Path-based: MSIX / AppX / `.msixbundle` / `.zip`, an installed or extracted folder, or a single
-portable `.exe` -- MSIX, MSI, ClickOnce, Squirrel, and portable apps alike (manifest checks
-auto-skip when absent). For thin clients it audits the client-side binaries; the remote API is a
-separate engagement.
-
-## Requirements
-
-Windows 10/11, PowerShell 5.1 or 7+. Admin only for some deep runtime checks. Optional local AI
-needs [Ollama](https://ollama.com) + a pulled model (e.g. `qwen2.5-coder:7b`).
-Optional tools per tab (Wireshark for pcap, mitmproxy for intercept, frida for runtime
-hooks) install separately: see [docs/INSTALL.md](docs/INSTALL.md). The static audit needs none of them.
-
-## Extending
-
-Add a detection without writing PowerShell: drop a JSON rule into `TCPK/Data/rules/`. See [docs/EXTENDING.md](docs/EXTENDING.md) for the schema and worked examples.
-
-## Resources
-
-- [Awesome Thick Client Pentesting](https://github.com/V33RU/Awesome-Thick-Client-Pentesting) - curated tooling, writeups and labs for this problem space.
-
-## Acknowledgements
-
-**Srinivas ([DVTA](https://github.com/srini0x00/dvta))** - Damn Vulnerable Thick Client Application.
-
-## Authorized use only
-
-For security testing of software you own or are explicitly authorized to test. Provided **AS IS**,
-no warranty. See `DISCLAIMER.txt`. TCPK is MIT licensed; redistributed third-party components and
-their licences are listed in `NOTICE`.
+</details>
 
 ---
 
-TCPK v2.11.0 - see [`README.txt`](README.txt) for the full manual and `docs/` for methodology.
+<a id="interfaces"></a>
+
+**Interfaces**
+
+Each interface uses the same PowerShell audit engine.
+
+| Interface | Entry point | Guide |
+| --- | --- | --- |
+| Classic desktop | `TCPK.bat` | [WinForms workbench](docs/GUI-WORKBENCH.md) |
+| Hybrid desktop · Preview | `TCPK-Hybrid.bat` | [WebView2 setup](GUI-Hybrid/README.md) |
+| AI workbench | `TCPK-Agentic.bat` | [Local browser interface](docs/AGENTIC-WORKBENCH.md) |
+| PowerShell | `TCPK/TCPK.psd1` | [Command manual](README.txt) |
+| MCP server | `Start-TcpkMcpServer.ps1` | [Client configuration](docs/MCP-USAGE.md) |
+
+<details>
+<summary><strong>Desktop tabs and availability</strong></summary>
+
+| Status | Tabs |
+| --- | --- |
+| Available · Audit | Dashboard, Audit, Recon, Logs |
+| Available · Components | SBOM, Hardening, Signing |
+| Available · Inspection | Asar, Hex, Decompiler, ProcMon |
+| Available · Restricted | Exploits |
+| In development | Intercept, Pcap, Replay, Creds, Runtime, Graph, Dependencies, Live Edit |
+
+The [installation guide](docs/INSTALL.md) lists optional tools for individual tabs.
+
+</details>
+
+<details>
+<summary><strong>Hybrid desktop requirements</strong></summary>
+
+The preview requires 64-bit PowerShell and the Microsoft Edge WebView2 Runtime. Run `TCPK-Hybrid.bat 7` to use PowerShell 7. The interface loads local files without opening a web server. If the runtime is missing, the launcher offers the classic desktop interface.
+
+</details>
+
+<details>
+<summary><strong>AI workbench preview</strong></summary>
+
+The browser workbench runs on the local machine and requires a session token. It supports code inspection, optional AI review, and discovery workflows.
+
+![TCPK AI workbench](assets/tcpk-agenticai.png)
+
+</details>
+
+---
+
+<a id="coverage"></a>
+
+**Coverage**
+
+Choose an installed or extracted application folder, a portable `.exe`, or an MSIX, AppX, MSIX bundle, or ZIP package. TCPK skips manifest checks when the target has no manifest. For thin clients, the assessment covers the local application. Remote services require a separate scope.
+
+| Area | What TCPK reviews |
+| --- | --- |
+| Application files | Binary hardening, code signing, configuration, and embedded resources |
+| Windows integration | Package permissions, file access, and operating system integration |
+| Data handling | Credential storage, logging, and sensitive data exposure |
+| Runtime | Process activity, memory, and application protections |
+| Communications | Network settings, certificate validation, and WebView2 |
+| Dependencies | Component inventory, versions, and published advisories |
+
+[Check catalogue](docs/CHECKS.md) · [Assessment methodology](docs/methodology.md) · [Custom JSON rules](docs/EXTENDING.md)
+
+<details>
+<summary><strong>Architecture and audit pipeline</strong></summary>
+
+![TCPK architecture and audit pipeline](assets/tcpk-architecture.png)
+
+</details>
+
+---
+
+<a id="reports"></a>
+
+**Reading a report**
+
+Severity describes potential impact. Confidence describes the evidence behind a finding. Review both before prioritizing a fix. TCPK can verify some .NET findings through intermediate language analysis. Other findings need manual confirmation.
+
+The [DVTA sample report](docs/samples/dvta/report.md) contains 35 findings. Its critical finding is marked **Inferred**, while three findings have direct proof. TCPK displays a computed CVSS v4.0 score for proven findings and identifies provisional scores for unverified leads.
+
+By default, reports are saved under `work\out\<target>_<timestamp>\`.
+
+| File | Contents |
+| --- | --- |
+| `index.html` | Findings, evidence, and remediation guidance |
+| `report.xlsx` | Review workbook with a 55-case checklist, hardening, and signing results |
+| `findings.json` | Structured findings for automation |
+| `report.sarif` | Results for compatible code analysis tools |
+| `sbom.cdx.json` | CycloneDX software bill of materials |
+| `intel.html` | Standalone analysis dashboard |
+
+---
+
+**Project resources**
+
+[Release notes](CHANGELOG.md) · [Installation](docs/INSTALL.md) · [Requirements](REQUIREMENTS.md) · [Full manual](README.txt) · [Thick client security resources](https://github.com/V33RU/Awesome-Thick-Client-Pentesting)
+
+<p id="arsenal">Arsenal schedules · <a href="https://www.blackhat-india.com/arsenal-schedule">India 2026</a> | <a href="https://blackhat.com/asia/arsenal/schedule/?track%5B%5D=vulnerability-assessment#tcpk-evidence-based-vulnerability-assessment-for-windows-thick-client-applications-57826">Asia 2027</a></p>
+
+Thanks to Srinivas for [Damn Vulnerable Thick Client Application](https://github.com/srini0x00/dvta), the application used in the sample report.
+
+TCPK is provided as is, without warranty. See the [disclaimer](DISCLAIMER.txt), [license](LICENSE), and [third-party notices](NOTICE).
