@@ -22,7 +22,14 @@ show searchable tables. Runtime shows recorded coverage. Graph groups findings
 by severity. Dependencies shows links from the SBOM when available and explains
 when only a component list is available.
 
-Hex previews the first 4 KiB of a selected file. Asar lists archive entries and
+Hex reads a local file in a scrolling window of up to 128 rows. Click a byte in
+either column to select it. Use Shift with a click or the arrow keys to extend
+the selection. Enter a decimal offset or a hexadecimal offset prefixed with
+`0x`. Find next searches for hex pairs or exact UTF-8 text from the cursor and
+wraps at the end of the file. Stop cancels a search. The slider moves the cursor
+across the file, and the lower edge of the grid adjusts its height.
+
+Asar lists archive entries and
 Pcap reads the capture header. Live Edit validates and formats a JSON draft in
 memory. These tools do not write files or attach to running applications.
 
