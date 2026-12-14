@@ -23,11 +23,11 @@
 
   var COMMANDS = [
     'pickTarget', 'startScan', 'pauseScan', 'cancelScan',
-    'getFindings', 'getFinding', 'openOutputFolder', 'exportReport', 'getRunData'
+    'getFindings', 'getFinding', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence'
   ];
   var EVENTS = ['state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched'];
   // Modal dialogs on the host: wait as long as the user needs.
-  var NO_TIMEOUT = { pickTarget: true, exportReport: true };
+  var NO_TIMEOUT = { pickTarget: true, exportReport: true, exportEvidence: true };
   var TIMEOUT_MS = 60000;
   // Category and CVSS are worked out in the background now ('enriched' event), but the
   // first read of a very large findings.json is still parsed before the reply, and a reply

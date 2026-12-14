@@ -9,7 +9,7 @@
  *    hostile text. The text must arrive as text and no script or img element
  *    may ever be created.
  * 2. bridge.js: id format, reply matching, error replies, timeouts, events.
- * 3. index.html is parsed into the fake DOM and the four scripts run in a vm
+ * 3. index.html is parsed into the fake DOM and the eight scripts run in a vm
  *    context the way the page loads them. A fake host answers the bridge and
  *    sends events, so startup reference errors and the main flows are caught.
  * 4. Every file in web/js is scanned for forbidden sinks.
@@ -64,6 +64,7 @@ class FNode {
     this.parentNode = null;
     this._ls = Object.create(null);
   }
+  contains(n) { return n === this || !!(n && this.contains(n.parentNode)); }
   get firstChild() { return this.childNodes[0] || null; }
   get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
   get children() { return this.childNodes.filter(function (n) { return n.nodeType === 1; }); }
@@ -683,6 +684,230 @@ function visible(el) {
   return true;
 }
 
+async function testWorkspace() {
+  const P = loadPage(true), $ = P.byId, grid = $('output-hex'), tabs = $('hex-tabs');
+  const key = (k, extra) => P.key(grid, k, {ctrlKey:true,...extra});
+  const change = (name, value) => {
+    $('hex-' + name).value = value;
+    $('hex-' + name).dispatchEvent(makeEvent('change'));
+  };
+  const file = data => Object.assign(new Blob([data]), {name:'same.bin'});
+  const first = file('ABC\x00'), second = file('XYZ');
+  const pick = (...files) => {
+    $('file-hex').files = files;
+    $('file-hex').dispatchEvent(makeEvent('change'));
+  };
+  const drop = types => {
+    const event = makeEvent('drop',{dataTransfer:{types,files:[second]}});
+    grid.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  check('workspace: inactive drop cancelled', drop(['Files']) && !tabs.children.length);
+  $('nav-hex').click();
+  check('workspace: URL blocked', drop(['text/uri-list']) && !tabs.children.length);
+  pick(first, second);
+  await tick();
+  check('workspace: multiple files', tabs.children.length === 2 && tabs.firstChild.textContent !== tabs.lastChild.textContent);
+  key('g');
+  check('workspace: go shortcut', P.doc.activeElement === $('hex-offset'));
+  key('f');
+  check('workspace: find shortcut', P.doc.activeElement === $('hex-query'));
+  $('hex-query').value = '41';
+  P.key(grid,'End',{shiftKey:true});
+  key('c');
+  await tick();
+  check('workspace: hex clipboard', P.win._clip === '41 42 43 00');
+  $('hex-ascii').click();
+  await tick();
+  check('workspace: ASCII clipboard', P.win._clip === 'ABC.');
+  $('review-verify').click();
+  await tick();
+  $('review-note').value = 'draft';
+  tabs.lastChild.click();
+  await tick();
+  check('workspace: independent bytes and query', $('hex-rows').firstChild.children[1].textContent === '58' && !$('hex-query').value);
+  tabs.firstChild.click();
+  await tick();
+  check('workspace: selection, query and draft restored', $('hex-selection').textContent.includes('4 bytes') &&
+    $('hex-query').value === '41' && $('review-note').value === 'draft');
+  for (const width of ['8','16','32']) {
+    change('columns',width);
+    await tick();
+    check('workspace: forced width ' + width, $('hex-head').children.length === Number(width)+2);
+  }
+  change('font','Courier New');
+  change('scale','135%');
+  change('ink','Teal');
+  change('tint','Gold');
+  const saved = P.win.localStorage.getItem('tcpk.hex.display.v1');
+  check('workspace: display only', saved.includes('Courier New') && saved.includes('Gold') && !saved.includes('same.bin'));
+  $('hex-defaults').click();
+  check('workspace: reset', grid.getAttribute('data-font') === 'Consolas' && grid.getAttribute('data-scale') === '100%');
+  P.key(grid,'F11');
+  check('workspace: expand', $('view-hex').getAttribute('data-expanded') === 'true');
+  P.key(grid,'Escape');
+  check('workspace: escape', $('view-hex').getAttribute('data-expanded') === 'false');
+  key('w');
+  check('workspace: close', tabs.children.length === 1 && $('hex-recent').children.length === 1);
+  key('T',{shiftKey:true});
+  check('workspace: reopen', tabs.children.length === 2 && $('review-note').value === 'draft');
+  $('diff-file').files = [second];
+  $('diff-file').dispatchEvent(makeEvent('change'));
+  await tick();
+  tabs.firstChild.click();
+  tabs.lastChild.click();
+  await tick();
+  check('workspace: comparison restored', !$('diff-panel').hidden && !$('diff-export').disabled);
+  change('source','B');
+  $('hex-copy').click();
+  await tick();
+  check('workspace: copy B', P.win._clip === '58');
+  $('hex-last').click();
+  $('hex-copy').click();
+  check('workspace: missing bytes blocked', $('hex-feedback').textContent.includes('absent'));
+  key('w'); key('w');
+  $('hex-clear').click();
+  check('workspace: close all and clear', $('hex-workspace').hidden && !$('hex-recent').children.length && !tabs.children.length);
+  check('workspace: file drop', drop(['Files']) && tabs.children.length === 1);
+  $('review-verify').click();
+  await tick();
+  $('review-note').value = 'shared';
+  $('review-add').click();
+  pick(file('XYZ'));
+  $('review-verify').click();
+  await tick();
+  check('workspace: matching digest loads bookmark', $('review-marks').children.length === 1);
+  $('review-forget').click();
+  $('review-clear').click();
+  tabs.firstChild.click();
+  check('workspace: cleared bookmark stays cleared', !$('review-marks').children.length);
+  let finish;
+  pick({size:1, slice:()=>({arrayBuffer:()=>new Promise(resolve=>{finish=resolve;})})});
+  tabs.firstChild.click();
+  finish(new Uint8Array([255]).buffer);
+  await tick();
+  check('workspace: stale read ignored', $('hex-rows').firstChild.children[1].textContent === '58');
+  pick(file(new Uint8Array(65537)));
+  await tick();
+  P.key(grid,'End',{shiftKey:true});
+  $('hex-copy').click();
+  check('workspace: bounded copy', $('hex-feedback').textContent.includes('65,536'));
+  P.win.navigator.clipboard.writeText = () => Promise.reject(Error('denied'));
+  $('hex-manual').select = () => {};
+  P.key(grid,'Home');
+  $('hex-copy').click();
+  await tick();
+  check('workspace: clipboard fallback', !$('hex-manual').hidden && $('hex-manual').value === '00');
+  P.key(grid,'ArrowRight');
+  check('workspace: fallback cleared after navigation', $('hex-manual').hidden && !$('hex-manual').value);
+}
+
+async function testComparison() {
+  const P = loadPage(true), $ = P.byId;
+  const {compare, seek} = P.win.TcpkCompare;
+  const file = (data, name = 'sample.bin') => Object.assign(new Blob([data]), {name});
+  const pick = (control, blob) => {
+    $(control).files = [blob];
+    $(control).dispatchEvent(makeEvent('change'));
+  };
+  const active = () => true, noop = () => {};
+  const scan = (a, b) => compare(a, b, active, noop);
+  const wait = async () => {
+    for (let i = 0; i < 200 && !$('diff-stop').hidden; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    await tick();
+  };
+  const grid = $('output-hex');
+  grid.clientHeight = 360;
+  const empty = file('');
+  const identical = await scan(empty, empty);
+  check('diff: two empty files', identical.first === null && identical.last === null && !identical.differences);
+  const original = file('ABC', 'left.bin'), modified = file('AXCD', '<right>.bin');
+  const a = new Uint8Array(524291), b = a.slice();
+  b[0] = 1;
+  b.fill(1, 262143, 262146);
+  b[b.length-1] = 255;
+  const left = file(a), right = file(b);
+  const r = await scan(left, right);
+  check('diff: adjacent chunks form one span', r.rangeCount === 3 && r.ranges[1].start === 262143 &&
+    r.ranges[1].end === 262145 && r.changed === 5 && r.equal === a.length - 5);
+  check('diff: hashes cover full inputs', r.a.sha256 === require('crypto').createHash('sha256').update(a).digest('hex') &&
+    r.b.sha256 === require('crypto').createHash('sha256').update(b).digest('hex'));
+  check('diff: seek backward across boundary', await seek(left,right,r,r.last,-1,active) === 262145);
+  check('diff: seek forward across boundary', await seek(left,right,r,262145,1,active) === b.length-1);
+  check('diff: navigation wraps', await seek(left,right,r,0,-1,active) === r.last &&
+    await seek(left,right,r,r.last,1,active) === 0);
+  const alternating = file('ax'.repeat(1000)), plain = file('ab'.repeat(1000));
+  const many = await scan(plain, alternating);
+  check('diff: range list bounded independently of totals', many.rangesTruncated && many.rangeCount === 1000 &&
+    many.ranges.length === 128 && many.differences === 1000 && JSON.stringify(many,null,2).length < 30000);
+  check('diff: navigates after range cap', await seek(plain,alternating,many,1500,1,active) === 1501);
+  check('diff: backward after range cap', await seek(plain,alternating,many,1500,-1,active) === 1499);
+  check('diff: cancellation invalidates summary', await compare(left,right,()=>false,noop) === null);
+  const shortened = await scan(original,empty);
+  check('diff: zero length B', shortened.onlyA === 3 && shortened.changed === 0 && shortened.first === 0);
+  pick('file-hex', original);
+  await tick();
+  $('hex-last').click();
+  pick('diff-file', modified);
+  await wait();
+  check('diff: initial summary and first difference', $('diff-summary').textContent.includes('2 differing bytes') &&
+    $('hex-selection').textContent.includes('0x00000001') && $('diff-b').textContent.includes('<right>.bin'));
+  const row = $('hex-rows').firstChild;
+  check('diff: aligned rows and tail marker', row.children.length === 2 &&
+    row.firstChild.children[4].textContent === '--' && row.lastChild.children[4].textContent === '44');
+  check('diff: hex and ASCII highlighting in both panes', row.children.every(side =>
+    side.children[2].classList.contains('diff-change') && side.lastChild.children[1].classList.contains('hex-selected')));
+  $('diff-next').click();
+  await wait();
+  check('diff: missing byte not zero', $('hex-selection').textContent.includes('A absent  /  B 0x44'));
+  row.lastChild.children[1].click();
+  check('diff: right click target updates left cursor', row.firstChild.children[1].classList.contains('hex-selected'));
+  $('diff-export').click();
+  await tick();
+  const msg = P.last('exportEvidence');
+  const report = JSON.parse(msg.args.report);
+  check('diff: report schema and counts', report.schema === 'tcpk.hex.diff.v1' && report.onlyB === 1 &&
+    report.changed === 1 && report.first === 1 && report.last === 3);
+  P.reply(msg,{saved:null});
+  await tick();
+  check('diff: cancelled save', $('diff-message').textContent === 'Export cancelled.' && !$('diff-export').disabled);
+  $('diff-close').click();
+  await tick();
+  check('diff: close restores A', $('diff-panel').hidden && !$('review-panel').hidden &&
+    $('hex-selection').textContent.includes('0x00000002') && !$('hex-find').hidden);
+  pick('file-hex', empty);
+  pick('diff-file', modified);
+  await wait();
+  check('diff: empty primary still navigable', !$('hex-workspace').hidden && $('diff-summary').textContent.includes('4 only in B'));
+  pick('diff-file', empty);
+  await wait();
+  check('diff: both empty hide grid', $('hex-workspace').hidden && $('diff-next').disabled && !$('diff-export').disabled);
+  pick('file-hex', original);
+  pick('diff-file', modified);
+  $('diff-stop').click();
+  await tick();
+  check('diff: stopped comparison cannot export', $('diff-export').disabled && !$('diff-retry').hidden);
+  $('diff-retry').click();
+  await wait();
+  check('diff: resume by restart', !$('diff-export').disabled);
+  pick('diff-file', right);
+  pick('diff-file', original);
+  await wait();
+  check('diff: superseded scan ignored', $('diff-summary').textContent.includes('identical') && $('diff-next').disabled);
+  const unstable = file('ABC');
+  pick('diff-file', unstable);
+  await wait();
+  unstable.slice = () => file('XXX');
+  $('diff-export').click();
+  await tick();
+  check('diff: modified before export blocks save', P.last('exportEvidence') === msg &&
+    $('diff-export').disabled && $('diff-summary').textContent.includes('unreadable'));
+  pick('diff-file', {size:3, name:'short', slice:()=>empty});
+  await wait();
+  check('diff: unreadable file hides stale data', $('hex-workspace').hidden && $('diff-export').disabled &&
+    $('diff-summary').textContent.includes('unreadable'));
+}
+
 async function testPage() {
   var P;
   try {
@@ -693,7 +918,7 @@ async function testPage() {
   }
   check('page: scripts load without error', true);
   var $ = P.byId;
-  check('page: script order', P.scripts.join() === 'js/render.js,js/bridge.js,js/hex.js,js/app.js', P.scripts.join());
+  check('page: script order', P.scripts.join() === 'js/render.js,js/bridge.js,js/sha256.js,js/evidence.js,js/compare.js,js/workspace.js,js/hex.js,js/app.js', P.scripts.join());
   check('page: globals exported', !!(P.win.TCPKRender && P.win.TCPKBridge && P.win.TCPKApp));
   check('page: banner hidden with bridge', $('bridge-banner').hidden === true);
   check('page: target view shown', visible($('view-target')) && !visible($('view-scan')));
@@ -808,6 +1033,73 @@ async function testPage() {
   var cross = new Blob([fixture]);
   var found = await hexApi.find(cross, hexApi.pattern('414142','hex'), 0, cross.size, () => true, () => {});
   check('hex: chunk edge', found === 262143);
+  const evidence = P.win.TcpkEvidence;
+  for (const size of [0, 1, 55, 56, 64, 1048576, 1048579]) {
+    const content = Buffer.alloc(size, 0xab);
+    const actual = await evidence.digest(new Blob([content]), () => true, () => {});
+    check('evidence: SHA-256 length ' + size, actual === require('crypto').createHash('sha256').update(content).digest('hex'));
+  }
+  const sample = (name, text) => Object.assign(new Blob([text]), { name, lastModified: 1234 });
+  async function reviewFile(f) {
+    pickHex(f);
+    $('review-verify').click();
+    await tick();
+    await tick();
+  }
+  const original = sample('original.bin', 'abcdef');
+  await reviewFile(original);
+  check('evidence: verified', !$('review-actions').hidden && $('review-digest').textContent.length === 64);
+  P.key(hexGrid, 'ArrowRight', {shiftKey:true});
+  $('review-note').value = '<tag> note';
+  $('review-add').click();
+  check('evidence: plain text note', $('review-marks').textContent.includes('<tag> note'));
+  await reviewFile(sample('original.bin', 'abcdeg'));
+  check('evidence: same name different data', !$('review-marks').firstChild);
+  await reviewFile(sample('renamed.bin', 'abcdef'));
+  check('evidence: content-based session restore', $('review-marks').textContent.includes('<tag> note') &&
+    $('hex-selection').textContent.includes('2 bytes'));
+  $('hex-last').click();
+  $('review-marks').firstChild.firstChild.click();
+  check('evidence: jump to annotation', $('hex-selection').textContent.includes('0x00000000 - 0x00000001'));
+  $('review-export').click();
+  await tick();
+  const request = P.last('exportEvidence');
+  const report = JSON.parse(request.args.report);
+  check('evidence: export includes identity, timestamps and range', report.fileName === 'renamed.bin' &&
+    report.sha256 === $('review-digest').textContent && report.bookmarks[0].end === 1 &&
+    report.selection.length === 2 && !!Date.parse(report.verifiedUtc) && !request.args.report.includes('abcdef'));
+  P.reply(request, {saved:null});
+  await tick();
+  check('evidence: cancel retains annotations', $('review-status').textContent === 'Export cancelled.' && !!$('review-marks').firstChild);
+  const reopened = loadPage(true);
+  reopened.win.localStorage = P.win.localStorage;
+  const re = reopened.byId;
+  re('file-hex').files = [original];
+  re('file-hex').dispatchEvent(makeEvent('change'));
+  re('review-verify').click();
+  await tick();
+  check('evidence: fresh page restores the saved selection and notes',
+    re('review-marks').textContent.includes('<tag> note') && re('hex-selection').textContent.includes('2 bytes'));
+  re('review-forget').click();
+  re('review-keep').click();
+  check('evidence: cancelling clear keeps the saved review', !re('review-dialog').open && !!re('review-marks').firstChild);
+  re('review-forget').click();
+  re('review-clear').click();
+  check('evidence: clear only removes this digest', !re('review-marks').firstChild &&
+    !P.win.localStorage.getItem('tcpk.hex.v1.' + report.sha256));
+  $('review-marks').firstChild.lastChild.click();
+  await reviewFile(original);
+  check('evidence: removal persisted', !$('review-marks').firstChild);
+  original.slice = () => new Blob(['ABCDEF']);
+  $('review-export').click();
+  await tick();
+  check('evidence: modified file blocked before saving', P.last('exportEvidence') === request &&
+    $('review-actions').hidden && $('hex-workspace').hidden && $('review-status').textContent.includes('changed'));
+  pickHex(sample('stop.bin','test'));
+  $('review-verify').click();
+  $('review-stop').click();
+  await tick();
+  check('evidence: stop cancels hashing', !$('review-digest').textContent && $('review-actions').hidden);
   var capture = new Uint8Array(24);
   capture.set([212,195,178,161,2,0,4,0]);
   check('pcap: version', /Version 2.4/.test(tools.previewBytes('pcap', capture)));
@@ -1192,7 +1484,7 @@ async function testPage() {
   check('page: junk events handled', true);
 
   var scripts = allElements(P.doc.body).filter(function (e) { return e.localName === 'script'; });
-  check('page: only the 4 parsed scripts exist', scripts.length === 4 && scripts.every(function (s) { return s.hasAttribute('src') && s.textContent === ''; }));
+  check('page: only the 8 parsed scripts exist', scripts.length === 8 && scripts.every(function (s) { return s.hasAttribute('src') && s.textContent === ''; }));
   check('page: no img element exists', allElements(P.doc).every(function (e) { return e.localName !== 'img'; }));
   noScriptOrImg(P.doc, 'page');
 
@@ -1527,7 +1819,7 @@ var SINKS = [
 
 function testStatic() {
   var files = fs.readdirSync(JS).filter(function (f) { return /\.js$/.test(f); });
-  check('static: web/js holds the four scripts', ['app.js', 'bridge.js', 'hex.js', 'render.js'].every(function (f) { return files.indexOf(f) >= 0; }), files.join());
+  check('static: web/js holds the eight scripts', ['app.js', 'bridge.js', 'sha256.js', 'evidence.js', 'compare.js', 'workspace.js', 'hex.js', 'render.js'].every(function (f) { return files.indexOf(f) >= 0; }), files.join());
   files.forEach(function (f) {
     var text = fs.readFileSync(path.join(JS, f), 'utf8');
     var lines = text.split('\n');
@@ -1573,6 +1865,8 @@ process.on('exit', function () {
     ['renderers', testRenderers],
     ['bridge', testBridge],
     ['page', testPage],
+    ['workspace', testWorkspace],
+    ['comparison', testComparison],
     ['review fixes', testReviewFixes],
     ['background enrichment', testEnrichment],
     ['static', testStatic]

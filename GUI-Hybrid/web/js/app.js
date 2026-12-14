@@ -790,6 +790,7 @@
 
     function showView(name, keepFocus) {
       if (VIEWS.indexOf(name) < 0) { return; }
+      if (name !== 'hex' && win.TcpkHexWorkspace) win.TcpkHexWorkspace.collapse();
       S.view = name;
       for (var i = 0; i < VIEWS.length; i++) {
         var v = VIEWS[i];
@@ -850,7 +851,7 @@
     }
 
     function onGlobalKey(e) {
-      if (byId('cancel-dialog').open || byId('path-dialog').open) { return; }
+      if (byId('cancel-dialog').open || byId('path-dialog').open || byId('review-dialog').open) { return; }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         var n = digitOf(e);
         if (n >= 1 && n <= 7) {
