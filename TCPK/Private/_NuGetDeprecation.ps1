@@ -283,6 +283,13 @@ function Invoke-TcpkNuGetHttpGet {
         if ($t.IsCanceled) { throw (New-TcpkNuGetTimeout -Uri $Uri -TimeoutSec $TimeoutSec) }
         if ($t.IsFaulted) {
             $e = $t.Exception.InnerException
+            # HttpWebRequest can time out just before our deadline wait returns.
+            # Preserve HTTP responses and unrelated transport failures.
+            if ($e -is [System.Net.WebException] -and $null -eq $e.Response -and
+                ($e.Status -eq [System.Net.WebExceptionStatus]::Timeout -or
+                 ($e.Status -eq [System.Net.WebExceptionStatus]::RequestCanceled -and $clock.ElapsedMilliseconds -ge $limit))) {
+                throw (New-TcpkNuGetTimeout -Uri $Uri -TimeoutSec $TimeoutSec)
+            }
             if ($e -is [System.Net.WebException] -and $null -ne $e.Response) {
                 $es = $null
                 try {
