@@ -684,6 +684,69 @@ function visible(el) {
   return true;
 }
 
+async function testSharedWorkspace() {
+  const P = loadPage(true), $ = P.byId;
+  const views = require(path.join(JS,'app.js')).VIEWS;
+  const ctrl = key => P.key(P.doc.activeElement || P.doc.body, key, {ctrlKey:true});
+  $('ui-density').value = 'compact';
+  $('ui-density').dispatchEvent(makeEvent('change'));
+  check('shared: compact spacing', P.doc.documentElement.getAttribute('data-ui-density') === 'compact');
+  for (const v of views) {
+    $('nav-' + v).click();
+    ctrl('k');
+    check('switcher: ' + v, $('switch-dialog').open && $('switch-results').children.length === 18);
+    ctrl('PageDown');
+    check('modal locks view: ' + v, !$('view-' + v).hidden);
+    $('switch-close').click();
+    P.key(P.doc.body,'F11');
+    check('expand: ' + v, $(v === 'hex' ? 'view-hex' : 'main').getAttribute('data-expanded') === 'true');
+    P.key(P.doc.body,'Escape');
+    check('exit: ' + v, $(v === 'hex' ? 'view-hex' : 'main').getAttribute('data-expanded') === 'false');
+  }
+  ctrl('PageDown');
+  check('shared: wrap forward', !$('view-target').hidden);
+  ctrl('PageUp');
+  check('shared: wrap backward', !$('view-edit').hidden);
+  $('main').scrollTop = 190;
+  $('switch-view').click();
+  $('switch-query').value = 'pcap';
+  $('switch-query').dispatchEvent(makeEvent('input'));
+  P.key($('switch-query'),'Enter');
+  check('shared: switch by name', !$('view-pcap').hidden && !$('switch-dialog').open);
+  const drop = (v,...files) => $('view-' + v).dispatchEvent(makeEvent('drop',{dataTransfer:{types:['Files'],files}}));
+  const file = data => Object.assign(new Blob([data]),{name:'test'});
+  const cap = new Uint8Array(24);
+  cap.set([212,195,178,161,2,0,4,0]);
+  drop('pcap',file(cap));
+  await tick();
+  $('copy-pcap').click();
+  await tick();
+  check('shared: PCAP preview copy', P.win._clip.includes('Version 2.4'));
+  drop('pcap',file(cap),file(cap));
+  check('shared: rejects ambiguous drops', $('copy-pcap').hidden && $('status-pcap').textContent.includes('one file'));
+  $('nav-asar').click();
+  const archive = Buffer.from(JSON.stringify({files:{'sample.txt':{size:1}}}));
+  const bytes = Buffer.alloc(16 + archive.length);
+  bytes.writeUInt32LE(4, 0);
+  bytes.writeUInt32LE(archive.length, 12);
+  archive.copy(bytes, 16);
+  drop('asar',file(bytes));
+  await tick();
+  $('copy-asar').click();
+  await tick();
+  check('shared: ASAR preview copy', P.win._clip === 'sample.txt');
+  $('nav-edit').click();
+  check('shared: scroll restoration', $('main').scrollTop === 190);
+  drop('edit',file('{"ok":1}'));
+  await tick();
+  drop('edit',file('{}'));
+  await tick();
+  check('shared: protects JSON draft', $('json-draft').value === '{"ok":1}' && $('status-edit').textContent.includes('retained'));
+  $('nav-target').click();
+  ctrl('f');
+  check('shared: target search', $('path-dialog').open);
+}
+
 async function testWorkspace() {
   const P = loadPage(true), $ = P.byId, grid = $('output-hex'), tabs = $('hex-tabs');
   const key = (k, extra) => P.key(grid, k, {ctrlKey:true,...extra});
@@ -791,6 +854,9 @@ async function testWorkspace() {
   await tick();
   P.key(grid,'End',{shiftKey:true});
   $('hex-copy').click();
+  key('PageDown');
+  check('workspace: switch from grid', !$('view-asar').hidden);
+  $('nav-hex').click();
   check('workspace: bounded copy', $('hex-feedback').textContent.includes('65,536'));
   P.win.navigator.clipboard.writeText = () => Promise.reject(Error('denied'));
   $('hex-manual').select = () => {};
@@ -942,6 +1008,17 @@ async function testPage() {
   P.reply(identityRequest, { text: JSON.stringify({Name: HOSTILE, Signature:{Status:'Valid'}}) });
   await tick();
   check('inventory: profile values remain text', $('data-recon').textContent.indexOf(HOSTILE) >= 0, $('data-recon').textContent);
+  P.key(P.doc.body,'f',{ctrlKey:true});
+  var inventoryFilter = P.doc.activeElement;
+  check('inventory: focus filter', inventoryFilter.getAttribute('aria-label') === 'Filter rows');
+  inventoryFilter.value = 'Signature';
+  inventoryFilter.dispatchEvent(makeEvent('input'));
+  $('nav-target').click();
+  $('nav-recon').click();
+  P.reply(P.last('getRunData'), { text: JSON.stringify({Name: HOSTILE, Signature:{Status:'Valid'}}) });
+  await tick();
+  P.key(P.doc.body,'f',{ctrlKey:true});
+  check('inventory: filter retained', P.doc.activeElement.value === 'Signature' && !$('data-recon').textContent.includes(HOSTILE));
   $('nav-signing').click();
   P.reply(P.last('getRunData'), { text: '{' });
   await tick();
@@ -1865,6 +1942,7 @@ process.on('exit', function () {
     ['renderers', testRenderers],
     ['bridge', testBridge],
     ['page', testPage],
+    ['shared workspace', testSharedWorkspace],
     ['workspace', testWorkspace],
     ['comparison', testComparison],
     ['review fixes', testReviewFixes],

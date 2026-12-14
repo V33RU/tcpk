@@ -28,13 +28,15 @@
       <option value="16">16</option>
       <option value="18">18</option>
     </select>
+    <label for="ui-density">Spacing</label>
+    <select id="ui-density"><option value="normal">Normal</option><option value="compact">Compact</option></select>
   </div>
   <button type="button" id="theme-toggle" class="btn">Light theme</button>
 </header>
 
 <div class="layout">
   <nav class="nav" aria-label="Views">
-    <div class="nav-label">Workspace</div>
+    <button type="button" class="btn" id="switch-view" aria-haspopup="dialog" title="Find a view (Ctrl+K)">Find view</button>
     <div id="nav" role="tablist" aria-orientation="vertical" aria-label="Views">
       <button type="button" role="tab" id="nav-target" aria-controls="view-target" aria-selected="true" tabindex="0"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v5m0 10v5M2 12h5m10 0h5M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 12h.1"></path></svg>Target<kbd aria-hidden="true">1</kbd></button>
       <button type="button" role="tab" id="nav-scan" aria-controls="view-scan" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4m0 8v4h-5m-8 0H3v-4M2 12h20"></path></svg>Scan<kbd aria-hidden="true">2</kbd></button>
@@ -55,10 +57,18 @@
       <button type="button" role="tab" id="nav-pcap" aria-controls="view-pcap" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6h20v12H2zM5 12h3l2-3 4 6 2-3h3"></path></svg>Pcap</button>
       <button type="button" role="tab" id="nav-edit" aria-controls="view-edit" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20l1-5L17 3l4 4-12 12zM14 6l4 4"></path></svg>Live Edit</button>
     </div>
-    <p class="nav-hint">Alt + 1&ndash;7 for workspace views</p>
+    <button type="button" class="btn" id="expand-view" title="Expand view (F11)">Expand</button>
   </nav>
 
+  <dialog id="switch-dialog" aria-labelledby="switch-title">
+    <h2 id="switch-title">Find a view</h2>
+    <input id="switch-query" type="search" aria-label="Find a view" placeholder="Type a view name" autocomplete="off">
+    <div id="switch-results"></div>
+    <p class="hint">Ctrl+Page Up / Page Down switches views. F11 expands. Esc returns.</p>
+    <button class="btn" type="button" id="switch-close">Close</button>
+  </dialog>
   <main id="main">
+    <button class="btn" type="button" id="exit-view" hidden>Exit expanded view</button>
 
     <!-- Target -->
     <section id="view-target" class="view" role="tabpanel" aria-labelledby="h-target">
@@ -443,27 +453,31 @@
     <section id="view-asar" class="view" role="tabpanel" aria-labelledby="h-asar" hidden>
       <h2 id="h-asar" tabindex="-1">ASAR file index</h2>
       <div class="panel">
-        <label class="field">Local ASAR archive (index only)
+        <label class="field">Open or drop an ASAR archive (index only)
           <input id="file-asar" type="file">
         </label>
         <p class="muted wrap-any" id="status-asar" role="status"></p>
         <pre id="output-asar" class="pre" hidden></pre>
+        <button type="button" class="btn" id="copy-asar" hidden>Copy preview</button>
+        <span role="status" id="copy-status-asar"></span>
       </div>
     </section>
     <section id="view-pcap" class="view" role="tabpanel" aria-labelledby="h-pcap" hidden>
       <h2 id="h-pcap" tabindex="-1">Capture file summary</h2>
       <div class="panel">
-        <label class="field">Local PCAP or PCAPNG file (header only)
+        <label class="field">Open or drop a PCAP or PCAPNG file (header only)
           <input id="file-pcap" type="file">
         </label>
         <p class="muted wrap-any" id="status-pcap" role="status"></p>
         <pre id="output-pcap" class="pre" hidden></pre>
+        <button type="button" class="btn" id="copy-pcap" hidden>Copy preview</button>
+        <span role="status" id="copy-status-pcap"></span>
       </div>
     </section>
     <section id="view-edit" class="view" role="tabpanel" aria-labelledby="h-edit" hidden>
       <h2 id="h-edit" tabindex="-1">JSON draft editor</h2>
       <div class="panel">
-        <label class="field">Open a local JSON file (up to 1 MiB)
+        <label class="field">Open or drop a JSON file (up to 1 MiB)
           <input id="file-edit" type="file">
         </label>
         <p class="muted wrap-any" id="status-edit" role="status"></p>
