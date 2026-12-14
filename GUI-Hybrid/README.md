@@ -22,7 +22,8 @@ show searchable tables. Runtime shows recorded coverage. Graph groups findings
 by severity. Dependencies shows links from the SBOM when available and explains
 when only a component list is available.
 
-Hex reads a local file in a scrolling window of up to 128 rows. Click a byte in
+Hex reads a local file in a scrolling window of up to 128 rows. The grid fits
+16, 8 or 4 bytes per row based on the available width and font. Click a byte in
 either column to select it. Use Shift with a click or the arrow keys to extend
 the selection. Enter a decimal offset or a hexadecimal offset prefixed with
 `0x`. Find next searches for hex pairs or exact UTF-8 text from the cursor and
