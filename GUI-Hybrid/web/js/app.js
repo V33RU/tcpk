@@ -1173,7 +1173,18 @@
     function renderProgress() {
       var sc = S.scan;
       byId('scan-progress').value = sc.percent;
-      R.setText(byId('scan-count'), sc.done + ' / ' + (sc.total || '?') + ' checks');
+      var count = sc.done + ' / ' + (sc.total || '?') + ' checks';
+      if (sc.state === 'done') {
+        var c = sc.coverage;
+        count = c ? c.ran + ' of ' + c.total + ' ran' : 'Final coverage unavailable';
+        if (c) {
+          [['gated','gated'],['needsElevation','elevation required'],['skippedQuick','skipped by profile'],
+            ['notImplemented','not implemented'],['failed','failed']].forEach(function (pair) {
+            if (c[pair[0]] || pair[0] === 'failed') count += ' / ' + c[pair[0]] + ' ' + pair[1];
+          });
+        }
+      }
+      R.setText(byId('scan-count'), count);
       R.setText(byId('scan-percent'), Math.round(sc.percent) + '%' + (sc.phase === 'post' ? ' (reports)' : ''));
       R.setText(byId('scan-elapsed'), fmtDuration(shownElapsed()));
       R.setText(byId('scan-eta'), sc.eta === null ? '-' : fmtDuration(sc.eta));
@@ -1362,6 +1373,9 @@
       var st = (d.state === 'done' || d.state === 'failed' || d.state === 'cancelled') ? d.state : 'done';
       var shown = shownElapsed();
       sc.state = st;
+      sc.coverage = d.coverage || null;
+      sc.currentCheck = '';
+      R.setText(byId('scan-slow'), '-');
       if (shown !== null) { sc.elapsed = shown; sc.elapsedAt = now(); }
       sc.pauseAsk = null;
       if (typeof d.run === 'string' && d.run) { sc.run = d.run; }
