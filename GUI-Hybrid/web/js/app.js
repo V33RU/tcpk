@@ -32,7 +32,7 @@
 
   var SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'];
   var SEV_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
-  var VIEWS = ['target', 'scan', 'triage', 'prove', 'report'];
+  var VIEWS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'];
   var PROFILES = ['Quick', 'Standard', 'Full'];
   var PROC_RE = /^[A-Za-z0-9._ -]{1,128}$/;
   var CTRL_RE = /[\u0000-\u001f\u007f]/;
@@ -513,6 +513,36 @@
       try { if (win.localStorage) { win.localStorage.setItem(THEME_KEY, t); } } catch (e) { /* not fatal */ }
     }
 
+    function displaySetting(id, choices) {
+      var key = 'tcpk-hybrid-' + id;
+      var field = byId(id);
+      function apply(value) {
+        field.value = choices.indexOf(value) >= 0 ? value : choices[0];
+        doc.documentElement.setAttribute('data-' + id, field.value);
+      }
+      var saved;
+      try { saved = win.localStorage.getItem(key); } catch (e) { /* optional storage */ }
+      apply(saved);
+      field.addEventListener('change', function () {
+        apply(field.value);
+        try { win.localStorage.setItem(key, field.value); } catch (e) { /* session only */ }
+      });
+    }
+
+    function renderDashboard() {
+      if (S.view !== 'dashboard') { return; }
+      var sc = S.scan;
+      var loaded = !isActive() && S.tri.run;
+      R.setText(byId('dashboard-state'), sc.run ? 'Scan: ' + STATE_LABEL[sc.state] : 'No scan started in this window');
+      R.setText(byId('dashboard-target'), sc.target || sc.run || '');
+      R.setText(byId('dashboard-action'), isActive() ? 'Scan progress' : 'Choose target');
+      byId('dashboard-progress').hidden = !isActive();
+      byId('dashboard-progress').value = sc.percent;
+      R.setText(byId('dashboard-source'), loaded ? 'Loaded run: ' + S.tri.run :
+        (sc.run ? 'Streamed counts for ' + sc.run : 'No results loaded.'));
+      R.replace(byId('dashboard-counts'), renderCountTiles(loaded ? countBySeverity(S.tri.findings) : sc.counts));
+    }
+
     // ------------------------------------------------------------ views
 
     function showView(name, keepFocus) {
@@ -529,6 +559,8 @@
       }
       if (name === 'prove') { renderProveView(); }
       if (name === 'report') { renderReportView(); }
+      if (name === 'dashboard') { renderDashboard(); }
+      if (name === 'logs') { byId('scan-log').scrollTop = byId('scan-log').scrollHeight; }
       if (!keepFocus) { byId('h-' + name).focus(); }
     }
 
@@ -560,8 +592,8 @@
     }
 
     function digitOf(e) {
-      if (typeof e.key === 'string' && /^[1-5]$/.test(e.key)) { return parseInt(e.key, 10); }
-      var m = /^(?:Digit|Numpad)([1-5])$/.exec(str(e.code));
+      if (typeof e.key === 'string' && /^[1-9]$/.test(e.key)) { return parseInt(e.key, 10); }
+      var m = /^(?:Digit|Numpad)([1-9])$/.exec(str(e.code));
       return m ? parseInt(m[1], 10) : 0;
     }
 
@@ -572,10 +604,10 @@
     }
 
     function onGlobalKey(e) {
-      if (byId('cancel-dialog').open) { return; }
+      if (byId('cancel-dialog').open || byId('path-dialog').open) { return; }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         var n = digitOf(e);
-        if (n >= 1 && n <= 5) {
+        if (n >= 1 && n <= VIEWS.length) {
           e.preventDefault();
           showView(VIEWS[n - 1]);
           return;
@@ -615,10 +647,47 @@
       e.hidden = !msg;
     }
 
+    // Keep paths in this window only. A search never enumerates the filesystem.
+    var recentPaths = [];
+    function rememberPath(value) {
+      var path = str(value).trim();
+      if (!path || path.length > 4096 || CTRL_RE.test(path)) { return; }
+      recentPaths = [path].concat(recentPaths.filter(function (item) {
+        return item.toLowerCase() !== path.toLowerCase();
+      })).slice(0, 20);
+    }
+
+    function closePathSearch() {
+      byId('path-dialog').close();
+      byId('target-path').focus();
+    }
+
+    function showPathResults() {
+      var query = byId('path-query').value.trim().toLowerCase();
+      var list = byId('path-results');
+      R.clear(list);
+      var matches = recentPaths.filter(function (path) { return path.toLowerCase().indexOf(query) >= 0; });
+      R.setText(byId('path-message'), !recentPaths.length ?
+        'No paths yet. Paste a path or choose a folder or file first.' :
+        (matches.length ? 'Paths used in this window' : 'No matching paths in this window.'));
+      matches.forEach(function (path) {
+        var button = h('button', { type: 'button', className: 'run-link' }, path);
+        button.addEventListener('click', function () {
+          byId('target-path').value = path;
+          setTargetError('');
+          closePathSearch();
+        });
+        list.appendChild(h('li', null, button));
+      });
+    }
+
     function pick(kind) {
       setTargetError('');
       bridge.request('pickTarget', { kind: kind }).then(function (d) {
-        if (d && typeof d.path === 'string' && d.path) { byId('target-path').value = d.path; }
+        if (d && typeof d.path === 'string' && d.path) {
+          byId('target-path').value = d.path;
+          rememberPath(d.path);
+        }
         byId('target-path').focus();
       }, function (err) { setTargetError(errText(err)); });
     }
@@ -661,12 +730,23 @@
     function renderRecent() {
       var list = byId('recent-runs');
       R.clear(list);
+      var dash = byId('dashboard-runs');
+      R.clear(dash);
+      byId('dashboard-empty').hidden = S.runs.length > 0;
+      byId('dashboard-error').hidden = true;
       for (var i = 0; i < S.runs.length; i++) {
+        dash.appendChild(renderRecentRun(S.runs[i], function (run) {
+          loadRun(run, true, function (msg) {
+            R.setText(byId('dashboard-error'), msg);
+            byId('dashboard-error').hidden = !msg;
+          });
+        }));
         list.appendChild(renderRecentRun(S.runs[i], function (run) {
           loadRun(run, true, setTargetError);
         }));
       }
       byId('recent-empty').hidden = S.runs.length > 0;
+      renderDashboard();
     }
 
     // ------------------------------------------------------------ scan
@@ -698,6 +778,7 @@
     }
 
     function renderTiles() {
+      renderDashboard();
       for (var i = 0; i < SEVERITIES.length; i++) {
         var s = SEVERITIES[i];
         R.setText(byId('count-' + s.toLowerCase()), String(S.scan.counts[s]));
@@ -721,6 +802,7 @@
       R.setText(byId('scan-elapsed'), fmtDuration(shownElapsed()));
       R.setText(byId('scan-eta'), sc.eta === null ? '-' : fmtDuration(sc.eta));
       R.setText(byId('scan-current'), sc.currentCheck || '-');
+      byId('dashboard-progress').value = sc.percent;
       updateHeader();
     }
 
@@ -731,6 +813,8 @@
       R.setText(byId('scan-state'), STATE_LABEL[sc.state] || sc.state);
       R.setText(byId('scan-target'), sc.target || '-');
       R.setText(byId('scan-run'), sc.run || '-');
+      R.setText(byId('log-source'), sc.run || 'Start a scan to see log messages.');
+      renderDashboard();
       updateHeader();
     }
 
@@ -1477,6 +1561,11 @@
     // ------------------------------------------------------------ wiring
 
     applyTheme(loadTheme());
+    displaySetting('ui-font', ['system', 'cascadia', 'consolas']);
+    displaySetting('ui-size', ['14', '13', '16', '18']);
+    byId('dashboard-action').addEventListener('click', function () { showView(isActive() ? 'scan' : 'target'); });
+    byId('open-logs').addEventListener('click', function () { showView('logs'); });
+    byId('back-scan').addEventListener('click', function () { showView('scan'); });
     byId('theme-toggle').addEventListener('click', function () {
       var next = doc.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
       applyTheme(next);
@@ -1486,6 +1575,15 @@
     wireNav();
     doc.addEventListener('keydown', onGlobalKey);
 
+    byId('target-path').addEventListener('change', function () { rememberPath(this.value); });
+    byId('target-search').addEventListener('click', function () {
+      byId('path-query').value = '';
+      showPathResults();
+      byId('path-dialog').showModal();
+      byId('path-query').focus();
+    });
+    byId('path-query').addEventListener('input', showPathResults);
+    byId('path-close').addEventListener('click', closePathSearch);
     byId('btn-browse-folder').addEventListener('click', function () { pick('folder'); });
     byId('btn-browse-file').addEventListener('click', function () { pick('file'); });
     byId('btn-start').addEventListener('click', startScan);
