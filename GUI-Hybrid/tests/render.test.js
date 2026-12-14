@@ -951,6 +951,8 @@ async function testPage() {
   var ss = P.last('startScan');
   check('target: startScan args', ss && ss.args.target === HOSTILE && ss.args.profile === 'Standard' && ss.args.onlineCve === true && !('processName' in ss.args));
   check('target: start disabled while waiting', $('btn-start').disabled === true);
+  $('target-path').dispatchEvent(makeEvent('keydown', { key: 'Enter' }));
+  check('target: Enter cannot duplicate a pending request', P.last('startScan') === ss);
   P.replyErr(ss, HOSTILE);
   await tick();
   check('target: host error shown as text', $('target-error').textContent === HOSTILE && $('btn-start').disabled === false);
@@ -968,6 +970,8 @@ async function testPage() {
   check('scan: view opened after start', visible($('view-scan')) && P.doc.activeElement === $('h-scan'));
   check('scan: panel visible', visible($('scan-panel')) && !visible($('scan-empty')));
   check('scan: total from reply', $('scan-count').textContent === '0 / 110 checks');
+  $('target-path').dispatchEvent(makeEvent('keydown', { key: 'Enter' }));
+  check('target: Enter respects an active scan', P.last('startScan') === ss);
 
   // events
   P.event('state', { state: 'starting', run: RUN2, outDir: 'C:\\o', target: HOSTILE });
