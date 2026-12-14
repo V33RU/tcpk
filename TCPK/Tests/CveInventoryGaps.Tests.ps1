@@ -16,12 +16,13 @@
 # only the name matters.
 #
 # Version reads: FileVersionInfo returns nothing for a native PE on Linux, so native DLLs are
-# managed stub assemblies (Add-Type -OutputAssembly) named like the native file. FileVersionInfo
+# managed stub assemblies named like the native file. FileVersionInfo
 # reads their metadata on Linux and the Win32 resource on Windows.
 
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
+    . (Join-Path $PSScriptRoot 'VersionStub.ps1')
     # Get-TcpkCveMatches also checks NuGet packages for a deprecation (_NuGetDeprecation.ps1),
     # which would send these fixtures' package ids to api.nuget.org. This suite tests CVE output.
     Mock Invoke-TcpkNuGetJson -ModuleName TCPK { throw 'test: api.nuget.org is not used by this suite' }
@@ -50,7 +51,7 @@ BeforeAll {
         if ($Info)    { $attrs += " [assembly: System.Reflection.AssemblyInformationalVersion(""$Info"")]" }
         $src = "$attrs namespace $ns { public class S { } }"
         $tmp = Join-Path $script:work ($ns + '.dll')
-        Add-Type -TypeDefinition $src -OutputAssembly $tmp -OutputType Library
+        Write-TcpkVersionStub -Source $src -Path $tmp -Version $Version
         if (-not (Test-Path -LiteralPath $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
         Move-Item -LiteralPath $tmp -Destination (Join-Path $Dir $FileName) -Force
     }
