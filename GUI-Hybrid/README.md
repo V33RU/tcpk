@@ -9,6 +9,11 @@ This is a preview. It covers target selection, scan with live progress, triage, 
 verification steps per finding and report export. It has no AI options and no exploit
 options.
 
+Alt+1 through Alt+5 open Target, Scan, Triage, Prove and Report. Alt+6 opens
+Dashboard for the current scan and loaded results. Alt+7 opens Logs for
+the latest scan in this window. Font, size and theme are saved locally when
+storage is available. Target search remembers up to 20 paths in this window only.
+
 ## Starting it
 
 | Command | Runs with |
