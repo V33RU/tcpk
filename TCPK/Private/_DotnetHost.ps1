@@ -270,7 +270,7 @@ function New-TcpkDotnetRun {
 
 function Add-TcpkDotnetSkip {
     param([Parameter(Mandatory)]$Run, [Parameter(Mandatory)][string]$Text)
-    $t = ConvertTo-TcpkEvidenceText -Text $Text -Max 220
+    $t = ConvertTo-TcpkEvidenceText -Text $Text -Max 220 -KeepEnd
     if (-not $Run.Skipped.Contains($t)) { $Run.Skipped.Add($t) }
     Write-Verbose "dotnet host: not evaluated: $t"
 }
