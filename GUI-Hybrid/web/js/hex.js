@@ -1,10 +1,9 @@
 /* Local read-only file viewer. The host never receives file contents. */
 (function (root) {
   'use strict';
-  const WIDTH = 16, ROWS = 128, CHUNK = 256 * 1024;
+  const ROWS = 128, CHUNK = 256 * 1024;
   const hex = (n, digits = 2) => n.toString(16).toUpperCase().padStart(digits, '0');
   const address = n => '0x' + hex(n, 8);
-  const rowOf = n => Math.floor(n / WIDTH);
   const printable = n => n >= 32 && n <= 126 ? String.fromCharCode(n) : '.';
 
   function parseOffset(input, size) {
@@ -53,17 +52,49 @@
     const status = message => R.setText(el('status-hex'), message);
     let file, base = 0, anchor = 0, cursor = 0, revision = 0, searchId = 0;
     let lastMatch = -1, cells = [], loading = false, totalRows = 0;
+    let width = 16, previousHeight = 0;
+    const rowOf = n => Math.floor(n / width);
     const rowHeight = () => (head.getBoundingClientRect && head.getBoundingClientRect().height) || 24;
     const visible = () => Math.max(1, Math.floor(panel.clientHeight / rowHeight()) - 1);
     const lastBase = () => Math.max(0, totalRows - ROWS);
     const topRow = () => base + Math.floor(panel.scrollTop / rowHeight());
     const range = () => [Math.min(anchor, cursor), Math.max(anchor, cursor)];
 
+    function header() {
+      panel.setAttribute('data-columns', String(width));
+      R.replace(head, h('span', { className: 'hex-address' }, 'Offset'),
+        Array.from({length: width}, (_, i) => h('span', null, hex(i))),
+        h('span', {className: 'hex-ascii'}, 'ASCII'));
+    }
+
+    function layout(initial) {
+      if (!file || !file.size || (!initial && !panel.clientWidth)) return;
+      // Each hex column is 3ch. Measure it with the active font and zoom.
+      const sample = head.children[1];
+      const ch = sample && sample.getBoundingClientRect && sample.getBoundingClientRect().width / 3;
+      const room = ch && panel.clientWidth ? panel.clientWidth / ch : Infinity;
+      // The gutter and ASCII padding use 16ch. Each byte needs another 4ch.
+      const next = room >= 80 ? 16 : room >= 48 ? 8 : 4;
+      const height = rowHeight();
+      if (!initial && next === width && height === previousHeight) { scroll(); return; }
+      const oldHeight = previousHeight || height;
+      const oldTop = base + Math.floor(panel.scrollTop / oldHeight);
+      const oldBottom = base + Math.ceil((panel.scrollTop + panel.clientHeight) / oldHeight) - 1;
+      const inView = rowOf(cursor) >= oldTop && rowOf(cursor) < oldBottom;
+      const focus = initial || loading || inView ? cursor : oldTop * width;
+      previousHeight = height;
+      width = next;
+      totalRows = Math.ceil(file.size / width);
+      header();
+      panel.scrollLeft = 0;
+      load(Math.max(0, rowOf(focus) - (inView ? Math.floor(visible() / 2) : 0)));
+    }
+
     function updateRange() {
       const start = Math.max(0, topRow());
       const end = Math.ceil((panel.scrollTop + panel.clientHeight) / rowHeight()) - 1;
-      R.setText(id('range'), address(start * WIDTH) + ' - ' +
-        address(Math.min(file.size, (base + Math.max(1, end)) * WIDTH) - 1));
+      R.setText(id('range'), address(start * width) + ' - ' +
+        address(Math.min(file.size, (base + Math.max(1, end)) * width) - 1));
     }
 
     function highlight() {
@@ -78,7 +109,7 @@
           else node.classList.remove('hex-selected');
         }
       }
-      const pair = cells[cursor - base * WIDTH];
+      const pair = cells[cursor - base * width];
       R.setText(id('selection'), 'Selected ' + address(lo) + (hi === lo ? '' : ' - ' + address(hi)) +
         '  /  ' + (hi - lo + 1).toLocaleString() + (hi === lo ? ' byte' : ' bytes') +
         (pair ? '  /  Value 0x' + hex(pair.value) + ' (' + pair.value + ')' : ''));
@@ -87,12 +118,12 @@
     function draw(bytes) {
       const lines = [];
       cells = [];
-      for (let i = 0; i < bytes.length; i += WIDTH) {
-        const start = base * WIDTH + i;
+      for (let i = 0; i < bytes.length; i += width) {
+        const start = base * width + i;
         const line = h('div', { className: 'hex-line' }, h('span', { className: 'hex-address' }, hex(start, 8)));
         const ascii = h('span', { className: 'hex-ascii' });
-        for (let k = i; k < Math.min(i + WIDTH, bytes.length); k++) {
-          const pos = base * WIDTH + k, value = bytes[k];
+        for (let k = i; k < Math.min(i + width, bytes.length); k++) {
+          const pos = base * width + k, value = bytes[k];
           const props = { 'data-byte': String(pos), title: address(pos) };
           const nodes = [h('span', props, hex(value)), h('span', props, printable(value))];
           cells.push({ pos, value, nodes, selected: false });
@@ -112,8 +143,8 @@
       const next = Math.min(lastBase(), Math.max(0, Math.floor(top) - ROWS / 2));
       loading = true;
       try {
-        const start = next * WIDTH;
-        const end = Math.min(file.size, start + WIDTH * ROWS);
+        const start = next * width;
+        const end = Math.min(file.size, start + width * ROWS);
         const bytes = new Uint8Array(await file.slice(start, end).arrayBuffer());
         if (ticket !== revision) return;
         if (bytes.length !== end - start) throw Error('Incomplete read.');
@@ -211,7 +242,6 @@
       resetSearch();
       revision++;
       file = chosen;
-      totalRows = Math.ceil(file.size / WIDTH);
       base = cursor = anchor = 0;
       cells = [];
       R.clear(rows);
@@ -222,20 +252,22 @@
       slider.value = '0';
       panel.scrollTop = panel.scrollLeft = 0;
       if (!file.size) { status('Empty file.'); return; }
-      R.replace(head, h('span', { className: 'hex-address' }, 'Offset'),
-        Array.from({length: WIDTH}, (_, i) => h('span', null, hex(i))),
-        h('span', {className: 'hex-ascii'}, 'ASCII'));
-      load(0);
+      if (!head.firstChild) header();
+      layout(true);
     });
     panel.addEventListener('scroll', scroll);
-    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(scroll).observe(panel);
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => layout(false));
+      observer.observe(panel);
+      observer.observe(head);
+    }
     rows.addEventListener('click', e => {
       const byte = e.target.getAttribute('data-byte');
       if (byte !== null) navigate(Number(byte), e.shiftKey);
     });
     panel.addEventListener('keydown', e => {
-      const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -WIDTH, ArrowDown: WIDTH,
-        PageUp: -visible() * WIDTH, PageDown: visible() * WIDTH, Home: -cursor, End: file.size - 1 - cursor };
+      const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -width, ArrowDown: width,
+        PageUp: -visible() * width, PageDown: visible() * width, Home: -cursor, End: file.size - 1 - cursor };
       if (Object.prototype.hasOwnProperty.call(moves, e.key)) {
         e.preventDefault();
         navigate(cursor + moves[e.key], e.shiftKey);
