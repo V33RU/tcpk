@@ -62,6 +62,23 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
         }
     }
 
+    Context 'saved report views' {
+        It 'reads known artifacts only from a completed run' {
+            $folder = Join-Path (Get-HybridOutRoot $TestDrive) 'Example'
+            [void][IO.Directory]::CreateDirectory($folder)
+            [IO.File]::WriteAllText((Join-Path $folder 'profile.json'), '{"Name":"Demo"}')
+            { Read-HybridRunData $TestDrive Example recon } | Should -Throw '*incomplete*'
+            [IO.File]::WriteAllText((Join-Path $folder 'findings.json'), '[]')
+            (Read-HybridRunData $TestDrive Example recon).text | Should -BeExactly '{"Name":"Demo"}'
+            { Read-HybridRunData $TestDrive Example '../profile' } | Should -Throw '*unknown section*'
+            { Read-HybridRunData $TestDrive Example signing } | Should -Throw '*signing.json*'
+            { Read-HybridRunData $TestDrive '../Example' recon } | Should -Throw
+        }
+        It 'passes the package name as a validated value' {
+            (New-HybridAuditParams -Target demo -OutDir out -PauseFlag flag -PackageName 'Demo.App').PackageName | Should -BeExactly 'Demo.App'
+            { New-HybridAuditParams -Target demo -OutDir out -PauseFlag flag -PackageName 'Bad/name' } | Should -Throw
+        }
+    }
     Context 'command allowlist' {
         It 'rejects an unknown command: error reply, handler not called, one log line' {
             $script:Called = 0
@@ -91,7 +108,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('cancelScan', 'exportReport', 'getFinding', 'getFindings', 'openOutputFolder', 'pauseScan', 'pickTarget', 'startScan')
+            $names | Should -Be @('cancelScan', 'exportReport', 'getFinding', 'getFindings', 'getRunData', 'openOutputFolder', 'pauseScan', 'pickTarget', 'startScan')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 

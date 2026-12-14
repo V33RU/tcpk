@@ -32,7 +32,8 @@
 
   var SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'];
   var SEV_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
-  var VIEWS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'];
+  var REPORT_VIEWS = ['recon', 'sbom', 'hardening', 'signing', 'runtime', 'graph', 'dependencies'];
+  var VIEWS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'].concat(REPORT_VIEWS, ['hex', 'asar', 'pcap', 'edit']);
   var PROFILES = ['Quick', 'Standard', 'Full'];
   var PROC_RE = /^[A-Za-z0-9._ -]{1,128}$/;
   var CTRL_RE = /[\u0000-\u001f\u007f]/;
@@ -452,6 +453,203 @@
 
   // ---------------------------------------------------------------- app wiring
 
+  // Display only selected columns from saved artifacts. Report data is untrusted.
+  function reportTable(view, data) {
+    function value(x) {
+      if (Array.isArray(x)) { return x.map(value).join(', '); }
+      return x == null || typeof x === 'object' ? '' : String(x);
+    }
+    function records(list, keys, headers, caption) {
+      if (!Array.isArray(list) || !list.every(isObj)) { throw new Error('Invalid report rows.'); }
+      return { headers: headers, caption: caption || '', rows: list.map(function (r) {
+        return keys.map(function (key) { return value(r[key]); });
+      }) };
+    }
+    if (view === 'recon') {
+      if (!isObj(data) || !data.Name) { throw new Error('Expected profile.json.'); }
+      var rows = ['Name','Version','Publisher','Architecture','AppType','Runtime','RuntimeDetail',
+        'UiFrameworks','MainExecutable','PackageFullName','InstallPath'].map(function (key) {
+          return [key, value(data[key])];
+        });
+      rows.push(['Signature', value(data.Signature && data.Signature.Status)]);
+      rows.push(['Signer', value(data.Signature && data.Signature.Subject)]);
+      return { headers: ['Property','Saved value'], rows: rows, caption: 'Identity recorded at scan time' };
+    }
+    if (view === 'sbom') {
+      if (!Array.isArray(data.components)) { throw new Error('Expected a CycloneDX component list.'); }
+      var inventory = records(data.components, ['name','version','publisher','type'], ['Component','Version','Publisher','Type']);
+      inventory.headers.push('SHA-256');
+      data.components.forEach(function (c, i) {
+        var hash = Array.isArray(c.hashes) && c.hashes.find(function (item) { return item && item.alg === 'SHA-256'; });
+        inventory.rows[i].push(hash ? value(hash.content) : '');
+      });
+      return inventory;
+    }
+    if (view === 'dependencies') {
+      if (!Array.isArray(data.components)) { throw new Error('Expected a CycloneDX report.'); }
+      var edges = [];
+      var labels = Object.create(null);
+      data.components.filter(isObj).forEach(function (c) {
+        if (c['bom-ref']) { labels[c['bom-ref']] = value(c.name) + ' ' + value(c.version); }
+      });
+      if (Array.isArray(data.dependencies)) {
+        data.dependencies.filter(isObj).forEach(function (node) {
+          if (Array.isArray(node.dependsOn)) {
+            node.dependsOn.forEach(function (ref) {
+              edges.push([labels[node.ref] || value(node.ref), labels[ref] || value(ref)]);
+            });
+          }
+        });
+      }
+      if (edges.length) { return { headers: ['Component','Depends on'], rows: edges, caption: 'Declared CycloneDX relationships' }; }
+      return records(data.components, ['name','version','purl'], ['Component','Version','Package URL'],
+        'This report has no dependency links. Showing the component list only.');
+    }
+    if (view === 'runtime') {
+      return records(data.checks, ['name','status','count','durationMs'], ['Check','Status','Records','Time (ms)'],
+        'Recorded scan coverage. Process: ' + (value(data.processAttached) || 'none attached') + ' / Profile: ' + value(data.scanProfile));
+    }
+    var list = Array.isArray(data) ? data : [data];
+    if (list.some(function (item) { return !item || !item.DLL; })) { throw new Error('Expected a binary matrix.'); }
+    if (view === 'signing') {
+      return records(list, ['DLL','Status','Signer','Expires','Thumbprint'], ['File','Status','Signer','Expires','Thumbprint']);
+    }
+    return records(list, ['DLL','Arch','ASLR','DEP','CFG','GS','Status'], ['File','Arch','ASLR','DEP','CFG','GS','Status']);
+  }
+
+  function renderInventory(box, table, source) {
+    var search = h('input', { type: 'search', placeholder: 'Filter rows', 'aria-label': 'Filter rows' });
+    var prev = h('button', { type: 'button', className: 'btn' }, 'Previous');
+    var next = h('button', { type: 'button', className: 'btn' }, 'Next');
+    var status = h('span', { className: 'muted', role: 'status' });
+    var body = h('tbody');
+    var offset = 0;
+    var rows = table.rows;
+    function paint() {
+      var end = Math.min(rows.length, offset + 50);
+      R.setText(status, rows.length ? (offset + 1) + '-' + end + ' of ' + rows.length : 'No matching rows');
+      prev.disabled = offset === 0;
+      next.disabled = end >= rows.length;
+      R.replace(body, rows.slice(offset, end).map(function (row) {
+        return h('tr', null, row.map(function (cell) { return h('td', null, cell || '-'); }));
+      }));
+    }
+    search.addEventListener('input', function () {
+      var needle = search.value.trim().toLowerCase();
+      rows = table.rows.filter(function (row) { return row.join(' ').toLowerCase().indexOf(needle) >= 0; });
+      offset = 0;
+      paint();
+    });
+    prev.addEventListener('click', function () { offset -= 50; paint(); });
+    next.addEventListener('click', function () { offset += 50; paint(); });
+    R.replace(box, h('strong', { className: 'wrap-any' }, source),
+      table.caption ? h('p', { className: 'muted wrap-any' }, table.caption) : null,
+      h('div', { className: 'row wrap' }, search, status, prev, next),
+      h('div', { className: 'matrix' }, h('table', null,
+        h('thead', null, h('tr', null, table.headers.map(function (label) { return h('th', null, label); }))), body)));
+    paint();
+  }
+
+  // Local previews read bounded slices. No file contents cross the host bridge.
+  function previewBytes(kind, bytes) {
+    var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    function hex(n, width) { return n.toString(16).padStart(width, '0'); }
+    var out = [];
+    if (kind === 'hex') {
+      for (var i = 0; i < bytes.length; i += 16) {
+        var part = Array.from(bytes.subarray(i, i + 16));
+        var cells = part.map(function (n) { return hex(n, 2); }).join(' ');
+        out.push(hex(i, 8) + '  ' + cells.padEnd(47, ' ') + '  ' +
+          part.map(function (n) { return n >= 32 && n < 127 ? String.fromCharCode(n) : '.'; }).join(''));
+      }
+      return out.join('\n') || 'Empty file';
+    }
+    if (kind === 'pcap') {
+      if (bytes.length < 24) { throw new Error('Incomplete capture header.'); }
+      var magic = hex(view.getUint32(0), 8);
+      var ng = magic === '0a0d0d0a';
+      var order = ng ? hex(view.getUint32(8), 8) : magic;
+      if (ng ? (bytes.length < 28 || !/^(1a2b3c4d|4d3c2b1a)$/.test(order)) :
+          !/^(a1b2c3d4|d4c3b2a1|a1b23c4d|4d3cb2a1)$/.test(order)) { throw new Error('Invalid capture header.'); }
+      var le = /^(4d3c2b1a|d4c3b2a1|4d3cb2a1)$/.test(order);
+      var pos = ng ? 12 : 4;
+      out.push(ng ? 'PCAPNG' : 'PCAP', 'Version ' + view.getUint16(pos, le) + '.' + view.getUint16(pos + 2, le),
+        le ? 'Little endian' : 'Big endian');
+      if (!ng) { out.push('Snapshot length ' + view.getUint32(16, le), 'Link type ' + view.getUint16(le ? 20 : 22, le)); }
+      return out.join('\n');
+    }
+    if (kind === 'asar') {
+      if (bytes.length < 16 || view.getUint32(0, true) !== 4) { throw new Error('Invalid ASAR header.'); }
+      var length = view.getUint32(12, true);
+      if (length > bytes.length - 16) { throw new Error('Index truncated or larger than 4 MiB.'); }
+      var index = JSON.parse(new TextDecoder().decode(bytes.subarray(16, 16 + length)));
+      var budget = 5000;
+      function walk(tree, prefix, depth) {
+        if (!isObj(tree) || depth > 48) { throw new Error('Invalid or deeply nested ASAR index.'); }
+        var keys = Object.keys(tree);
+        for (var j = 0; j < keys.length; j++) {
+          if (budget <= 0) { return; }
+          budget--;
+          var item = tree[keys[j]];
+          var path = (prefix + keys[j]).slice(0, 512);
+          if (item && item.files) { walk(item.files, path + '/', depth + 1); }
+          else { out.push(path); }
+        }
+      }
+      walk(index.files, '', 0);
+      if (!budget) { out.push('Display limited to 5,000 entries.'); }
+      return out.join('\n') || 'Empty archive';
+    }
+    throw new Error('Unknown preview type.');
+  }
+
+  function wireLocalFiles(doc) {
+    var draft = doc.getElementById('json-draft');
+    var note = doc.getElementById('status-edit');
+    ['hex','pcap','asar','edit'].forEach(function (kind) {
+      var field = doc.getElementById('file-' + kind);
+      var status = doc.getElementById('status-' + kind);
+      var output = doc.getElementById('output-' + kind);
+      var limit = { hex: 4096, pcap: 28, asar: 4194320, edit: 1048576 }[kind];
+      field.addEventListener('change', function () {
+        var file = field.files[0];
+        if (!file) { return; }
+        if (output) { output.hidden = true; }
+        if (kind === 'edit' && file.size > limit) { R.setText(status, 'File exceeds 1 MiB.'); return; }
+        var before = draft.value;
+        R.setText(status, 'Reading local preview...');
+        file.slice(0, limit).arrayBuffer().then(function (buf) {
+          if (field.files[0] !== file) { return; }
+          if (kind === 'edit') {
+            var text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+            JSON.parse(text);
+            if (draft.value !== before || before) {
+              field.value = '';
+              R.setText(status, 'Existing draft retained. Clear it before opening another file.');
+              return;
+            }
+            draft.value = text;
+          } else {
+            R.setText(output, previewBytes(kind, new Uint8Array(buf)));
+            output.hidden = false;
+          }
+          R.setText(status, file.name + ' / ' + file.size + ' bytes');
+        }).catch(function (err) {
+          if (field.files[0] === file) { R.setText(status, 'Preview unavailable. ' + errText(err)); }
+        });
+      });
+    });
+    draft.addEventListener('input', function () { R.setText(note, 'Unsaved draft'); });
+    doc.getElementById('format-json').addEventListener('click', function () {
+      try {
+        if (draft.value.length > 1048576) { throw new Error('Draft exceeds the size limit.'); }
+        draft.value = JSON.stringify(JSON.parse(draft.value), null, 2);
+        R.setText(note, 'Valid JSON. Draft formatted.');
+      } catch (err) { R.setText(note, errText(err)); }
+    });
+    doc.getElementById('select-json').addEventListener('click', function () { draft.select(); });
+  }
+
   function start(doc, bridge, win) {
     win = win || {};
 
@@ -545,6 +743,60 @@
 
     // ------------------------------------------------------------ views
 
+    var reportRequest = 0;
+    function renderSavedView(name) {
+      var token = ++reportRequest;
+      if (REPORT_VIEWS.indexOf(name) < 0) { return; }
+      var box = byId('data-' + name);
+      var run = S.tri.run;
+      if (!run || !S.tri.complete) {
+        R.setText(box, 'Open a completed run from Target or Dashboard to see this view.');
+        return;
+      }
+      if (name === 'graph') {
+        var counts = countBySeverity(S.tri.findings);
+        R.replace(box, h('strong', { className: 'wrap-any' }, run),
+          h('p', { className: 'muted' }, 'All records by severity, including informational and skipped records.'),
+          SEVERITIES.map(function (sev) {
+            var bar = h('progress', { 'aria-label': sev });
+            bar.max = Math.max(S.tri.findings.length, 1);
+            bar.value = counts[sev];
+            return h('div', { className: 'graph-row' }, h('span', null, sev), bar, h('strong', null, String(counts[sev])));
+          }));
+        return;
+      }
+      R.setText(box, 'Loading ' + run + '...');
+      bridge.request('getRunData', { run: run, section: name === 'dependencies' ? 'sbom' : name }).then(function (reply) {
+        if (token !== reportRequest) { return; }
+        renderInventory(box, reportTable(name, JSON.parse(reply.text)), run);
+      }).catch(function (error) {
+        if (token === reportRequest) { R.setText(box, 'Cannot display this report. ' + errText(error)); }
+      });
+    }
+
+    var suggested = null;
+    function clearSuggestions() {
+      if (!suggested || byId('target-path').value.trim() === suggested.path) { return; }
+      if (byId('package-name').value === suggested.pkg) { byId('package-name').value = ''; }
+      if (byId('process-name').value === suggested.proc) { byId('process-name').value = ''; }
+      suggested = null;
+      R.setText(byId('identity-note'), 'Suggest names from the target path. See Recon for the saved application identity.');
+    }
+    function suggestNames() {
+      clearSuggestions();
+      var path = byId('target-path').value.trim().replace(/[\\/]+$/, '');
+      var leaf = path.split(/[\\/]/).pop();
+      var pkg = leaf.replace(/\.(exe|dll|appx|msix|msixbundle|msi|zip)$/i, '');
+      if (!pkg || !PROC_RE.test(pkg)) { setTargetError('Choose a target with a valid name first.'); return; }
+      var match = /^(.+)_\d+\.\d+\.\d+\.\d+_(x86|x64|arm64|neutral)_.*$/i.exec(pkg);
+      byId('package-name').value = match ? match[1] : pkg;
+      var proc = /\.exe$/i.test(leaf) && PROC_RE.test(leaf) ? leaf : '';
+      if (proc) { byId('process-name').value = proc; }
+      suggested = { path: byId('target-path').value.trim(), pkg: byId('package-name').value, proc: proc };
+      R.setText(byId('identity-note'), 'Suggested from the path only. Review the names before starting.');
+      setTargetError('');
+    }
+
     function showView(name, keepFocus) {
       if (VIEWS.indexOf(name) < 0) { return; }
       S.view = name;
@@ -559,6 +811,9 @@
       }
       if (name === 'prove') { renderProveView(); }
       if (name === 'report') { renderReportView(); }
+      var tab = byId('nav-' + name);
+      if (tab.scrollIntoView) { tab.scrollIntoView({ block: 'nearest' }); }
+      renderSavedView(name);
       if (name === 'dashboard') { renderDashboard(); }
       if (name === 'logs') { byId('scan-log').scrollTop = byId('scan-log').scrollHeight; }
       if (!keepFocus) { byId('h-' + name).focus(); }
@@ -607,7 +862,7 @@
       if (byId('cancel-dialog').open || byId('path-dialog').open) { return; }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         var n = digitOf(e);
-        if (n >= 1 && n <= VIEWS.length) {
+        if (n >= 1 && n <= 7) {
           e.preventDefault();
           showView(VIEWS[n - 1]);
           return;
@@ -674,6 +929,7 @@
         var button = h('button', { type: 'button', className: 'run-link' }, path);
         button.addEventListener('click', function () {
           byId('target-path').value = path;
+          clearSuggestions();
           setTargetError('');
           closePathSearch();
         });
@@ -686,6 +942,7 @@
       bridge.request('pickTarget', { kind: kind }).then(function (d) {
         if (d && typeof d.path === 'string' && d.path) {
           byId('target-path').value = d.path;
+          clearSuggestions();
           rememberPath(d.path);
         }
         byId('target-path').focus();
@@ -693,6 +950,7 @@
     }
 
     function startScan() {
+      clearSuggestions();
       setTargetError('');
       var target = str(byId('target-path').value).trim();
       if (!target) {
@@ -712,6 +970,9 @@
       if (PROFILES.indexOf(profile) < 0) { profile = 'Standard'; }
       var args = { target: target, profile: profile, onlineCve: !!byId('online-cve').checked };
       if (proc) { args.processName = proc; }
+      var pkg = str(byId('package-name').value).trim();
+      if (pkg && !PROC_RE.test(pkg)) { setTargetError('Invalid package name. Use letters, digits, dot, underscore, space or hyphen.'); return; }
+      if (pkg) { args.packageName = pkg; }
       setDisabled(byId('btn-start'), true);
       bridge.request('startScan', args).then(function (d) {
         var run = (d && typeof d.run === 'string') ? d.run : null;
@@ -1089,6 +1350,7 @@
       t.conf = t.conf.filter(function (c) { return present.conf.indexOf(c) >= 0; });
       if (t.selected !== null && !findByIndex(t.selected)) { t.selected = null; }
       R.setText(byId('triage-run'), t.run || '-');
+      renderSavedView(S.view);
       renderRecent();
       renderChips();
       renderTable();
@@ -1560,6 +1822,8 @@
 
     // ------------------------------------------------------------ wiring
 
+    wireLocalFiles(doc);
+    byId('detect-name').addEventListener('click', suggestNames);
     applyTheme(loadTheme());
     displaySetting('ui-font', ['system', 'cascadia', 'consolas']);
     displaySetting('ui-size', ['14', '13', '16', '18']);
@@ -1575,7 +1839,8 @@
     wireNav();
     doc.addEventListener('keydown', onGlobalKey);
 
-    byId('target-path').addEventListener('change', function () { rememberPath(this.value); });
+    byId('target-path').addEventListener('input', clearSuggestions);
+    byId('target-path').addEventListener('change', function () { clearSuggestions(); rememberPath(this.value); });
     byId('target-search').addEventListener('click', function () {
       byId('path-query').value = '';
       showPathResults();
@@ -1653,6 +1918,8 @@
     renderLogLine: renderLogLine,
     renderRecentRun: renderRecentRun,
     renderChip: renderChip,
+    previewBytes: previewBytes,
+    reportTable: reportTable,
     renderCountTiles: renderCountTiles,
     renderFormatRow: renderFormatRow,
     matchesFilters: matchesFilters,

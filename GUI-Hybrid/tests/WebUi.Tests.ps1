@@ -22,7 +22,7 @@ BeforeAll {
     $script:IndexText = [System.IO.File]::ReadAllText($script:IndexPath)
     $script:WebFiles = @(Get-ChildItem -LiteralPath $script:WebRoot -Recurse -File)
     $script:Csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
-    $script:Commands = @('pickTarget', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'openOutputFolder', 'exportReport')
+    $script:Commands = @('pickTarget', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'openOutputFolder', 'exportReport', 'getRunData')
     $script:Events = @('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched')
 
     # Case-sensitive patterns, matched line by line.
@@ -101,9 +101,9 @@ Describe 'index.html' {
         $script:IndexText | Should -Not -Match '(?i)<(iframe|object|embed|base|form|img|a)\b'
     }
 
-    It 'has the seven views in nav order, each with a focusable heading' {
+    It 'has all views in nav order, each with a focusable heading' {
         $nav = @([regex]::Matches($script:IndexText, 'id="nav-([a-z]+)"') | ForEach-Object { $_.Groups[1].Value })
-        ($nav -join ',') | Should -Be 'target,scan,triage,prove,report,dashboard,logs'
+        ($nav -join ',') | Should -Be 'target,scan,triage,prove,report,dashboard,logs,recon,sbom,hardening,signing,runtime,graph,dependencies,hex,asar,pcap,edit'
         foreach ($v in $nav) {
             $script:IndexText | Should -Match ('<section id="view-' + $v + '"')
             $script:IndexText | Should -Match ('<h2 id="h-' + $v + '" tabindex="-1">')
@@ -170,7 +170,7 @@ Describe 'web/js sink scan' {
 
 Describe 'host contract on the page side' {
 
-    It 'bridge.js allowlists exactly the eight commands and seven events' {
+    It 'bridge.js allowlists exactly the nine commands and seven events' {
         $t = [System.IO.File]::ReadAllText((Join-Path (Join-Path $script:WebRoot 'js') 'bridge.js'))
         $cmdBlock = [regex]::Match($t, '(?s)var COMMANDS = \[(.*?)\];').Groups[1].Value
         $cmds = @([regex]::Matches($cmdBlock, "'([A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value })

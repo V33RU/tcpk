@@ -358,6 +358,7 @@ function makeWindow(doc, withBridge) {
   var store = new Map();
   var win = {
     document: doc,
+    TextDecoder: TextDecoder,
     console: console,
     crypto: webCrypto(),
     Uint32Array: Uint32Array,
@@ -704,6 +705,44 @@ async function testPage() {
   P.reply(g0, { run: RUN1, outDir: 'C:\\tcpk\\work\\out\\' + RUN1, complete: true, findings: findings, recentRuns: [RUN1, HOSTILE] });
   await tick();
 
+  var tools = P.win.TCPKApp;
+  $('nav-recon').click();
+  var identityRequest = P.last('getRunData');
+  check('inventory: uses the loaded run', identityRequest.args.run === RUN1 && identityRequest.args.section === 'recon');
+  P.reply(identityRequest, { text: JSON.stringify({Name: HOSTILE, Signature:{Status:'Valid'}}) });
+  await tick();
+  check('inventory: profile values remain text', $('data-recon').textContent.indexOf(HOSTILE) >= 0, $('data-recon').textContent);
+  $('nav-signing').click();
+  P.reply(P.last('getRunData'), { text: '{' });
+  await tick();
+  check('inventory: malformed report explained', /Cannot display/.test($('data-signing').textContent));
+  $('nav-graph').click();
+  check('graph: loaded run', $('data-graph').textContent.indexOf(RUN1) >= 0);
+  $('nav-target').click();
+  $('target-path').value = 'C:\\Demo\\Example.exe';
+  $('detect-name').click();
+  check('identity: suggests package and process', $('package-name').value === 'Example' && $('process-name').value === 'Example.exe');
+  $('target-path').value = '';
+  $('target-path').dispatchEvent(makeEvent('input'));
+  check('identity: clears stale suggestions', !$('package-name').value && !$('process-name').value);
+  check('inventory: boolean values retained', tools.reportTable('hardening', [{ DLL:'a', CFG:false }]).rows[0][4] === 'false');
+  check('inventory: explicit links only', tools.reportTable('dependencies', {components:[], dependencies:[{ref:'a', dependsOn:['b']}]}).rows[0][1] === 'b');
+  check('inventory: SHA-256 displayed', tools.reportTable('sbom', {components:[{name:'x',hashes:[{alg:'SHA-256',content:'abc'}]}]}).rows[0][4] === 'abc');
+  check('inventory: runtime coverage', tools.reportTable('runtime', {checks:[{name:'Example', count:0}]}).rows[0][2] === '0');
+  check('hex: local bytes', /41 42 00.*AB\./.test(tools.previewBytes('hex', new Uint8Array([65,66,0]))));
+  var capture = new Uint8Array(24);
+  capture.set([212,195,178,161,2,0,4,0]);
+  check('pcap: version', /Version 2.4/.test(tools.previewBytes('pcap', capture)));
+  var archive = Buffer.from(JSON.stringify({files:{'sample.txt':{size:1}}}));
+  var bytes = Buffer.alloc(16 + archive.length);
+  bytes.writeUInt32LE(4, 0);
+  bytes.writeUInt32LE(archive.length, 12);
+  archive.copy(bytes, 16);
+  check('asar: file index', tools.previewBytes('asar', bytes) === 'sample.txt');
+  $('json-draft').value = '{"demo":1}';
+  $('format-json').click();
+  check('edit: JSON draft formatted', $('json-draft').value.indexOf('\n') >= 0);
+
   // recent runs
   var recent = $('recent-runs').children;
   check('page: recent runs listed', recent.length === 2 && recent[1].textContent === HOSTILE);
@@ -833,7 +872,9 @@ async function testPage() {
   check('nav: focus move does not open the view', visible($('view-target')));
   P.key($('nav-scan'), 'ArrowUp');
   P.key($('nav-target'), 'ArrowUp');
-  check('nav: ArrowUp wraps to Logs', P.doc.activeElement === $('nav-logs'));
+  check('nav: ArrowUp wraps to Live Edit', P.doc.activeElement === $('nav-edit'));
+  P.key($('nav-edit'), 'Home');
+  $('nav-logs').click();
   P.key($('nav-logs'), 'ArrowUp');
   P.key($('nav-dashboard'), 'Enter');
   check('dashboard: loaded totals match report', visible($('view-dashboard')) && $('dashboard-counts').textContent === $('report-counts').textContent);
@@ -848,7 +889,7 @@ async function testPage() {
   check('nav: Enter opens view and focuses heading', visible($('view-report')) && P.doc.activeElement === $('h-report') && $('nav-report').getAttribute('aria-selected') === 'true');
   P.key($('nav-report'), 'ArrowDown');
   P.key($('nav-dashboard'), 'ArrowDown');
-  P.key($('nav-logs'), 'ArrowDown');
+  P.key($('nav-logs'), 'Home');
   P.key($('nav-target'), ' ');
   check('nav: Space opens view', visible($('view-target')));
   P.key(P.doc.body, 'x', { altKey: true, code: 'Digit2' });

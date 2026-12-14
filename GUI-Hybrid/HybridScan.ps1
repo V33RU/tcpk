@@ -395,7 +395,7 @@ function ConvertFrom-HybridJobLines {
 # --- worker job ---------------------------------------------------------------------------
 
 # Builds the -Target / -OutDir / ... splat for Invoke-TcpkAudit. Discovery only: no AI or
-# LLM options, no exploit options, no PackageName lookup.
+# LLM options, no exploit options. PackageName is a user-supplied label.
 function New-HybridAuditParams {
     param(
         [Parameter(Mandatory)][string]$Target,
@@ -403,7 +403,8 @@ function New-HybridAuditParams {
         [Parameter(Mandatory)][string]$PauseFlag,
         [ValidateSet('Quick', 'Standard', 'Full')][string]$ScanProfile = 'Standard',
         [bool]$OnlineCve = $true,
-        [AllowNull()][AllowEmptyString()][string]$ProcessName
+        [AllowNull()][AllowEmptyString()][string]$ProcessName,
+        [AllowNull()][AllowEmptyString()][string]$PackageName
     )
     $p = @{
         Target            = $Target
@@ -415,6 +416,10 @@ function New-HybridAuditParams {
     }
     if (-not $OnlineCve) { $p['Offline'] = $true }
     if ($ProcessName) { $p['ProcessName'] = $ProcessName }
+    if ($PackageName) {
+        if ($PackageName -notmatch (Get-HybridConstant 'ProcessNamePattern')) { throw 'invalid package name' }
+        $p['PackageName'] = $PackageName
+    }
     return $p
 }
 
@@ -442,7 +447,8 @@ function Start-HybridScan {
         [bool]$OnlineCve = $true,
         [AllowNull()][AllowEmptyString()][string]$ProcessName,
         [scriptblock]$JobStarter,
-        [datetime]$Now = [datetime]::Now
+        [datetime]$Now = [datetime]::Now,
+        [AllowNull()][AllowEmptyString()][string]$PackageName
     )
     $layout = Get-HybridLayout -Root $Root
     if (-not [IO.File]::Exists($layout.Module)) { throw 'TCPK module not found (TCPK\TCPK.psd1)' }
@@ -461,7 +467,7 @@ function Start-HybridScan {
     $flag = [IO.Path]::Combine($layout.RunDir, "hybrid-pause-$PID.flag")
     if ([IO.File]::Exists($flag)) { [IO.File]::Delete($flag) }
 
-    $params = New-HybridAuditParams -Target $Target -OutDir $outDir -PauseFlag $flag -ScanProfile $ScanProfile -OnlineCve $OnlineCve -ProcessName $ProcessName
+    $params = New-HybridAuditParams -Target $Target -OutDir $outDir -PauseFlag $flag -ScanProfile $ScanProfile -OnlineCve $OnlineCve -ProcessName $ProcessName -PackageName $PackageName
     $total = Get-HybridCheckTotal -AuditFile $layout.AuditFile -HasProcessName ([bool]$ProcessName)
     $scan = New-HybridScanState -Run $run -OutDir $outDir -Target $Target -Total $total -Now $Now
     $scan['PauseFlag'] = $flag
@@ -1390,6 +1396,27 @@ function Copy-HybridReport {
     return $dst
 }
 
+# Report readers accept only known artifacts directly inside a completed run.
+function Read-HybridRunData {
+    param([string]$Root, [string]$Run, [string]$Section)
+    $names = @{ recon='profile.json'; sbom='sbom.cdx.json'; signing='signing.json'; hardening='hardening.json'; runtime='coverage.json' }
+    if (-not $names.ContainsKey($Section)) { throw 'unknown section' }
+    $dir = Resolve-HybridRunDir -Root $Root -Run $Run
+    $path = [IO.Path]::Combine($dir, $names[$Section])
+    if (-not [IO.File]::Exists([IO.Path]::Combine($dir, 'findings.json'))) { throw 'Run is incomplete.' }
+    if (-not [IO.File]::Exists($path)) { throw ('No ' + $names[$Section] + ' for this run.') }
+    foreach ($item in @([IO.Path]::Combine($Root,'work'), (Get-HybridOutRoot $Root), $dir, $path)) {
+        if ([IO.File]::GetAttributes($item) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked report paths are not supported.' }
+    }
+    # Send bounded text. JSON parsing and table pagination happen in WebView2.
+    $stream = [IO.File]::OpenRead($path)
+    try {
+        if ($stream.Length -gt 8MB) { throw 'Report exceeds the 8 MB viewer limit. Open the output folder instead.' }
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true)
+        try { return [ordered]@{ text = $reader.ReadToEnd() } } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 function Get-HybridHandlerTable {
     $h = @{}
     $h['pickTarget'] = {
@@ -1399,13 +1426,17 @@ function Get-HybridHandlerTable {
         if ($p) { $r['path'] = [string]$p } else { $r['path'] = $null }
         return $r
     }
+    $h['getRunData'] = {
+        param($a, $ctx)
+        Read-HybridRunData -Root $ctx.Root -Run $a['run'] -Section $a['section']
+    }
     $h['startScan'] = {
         param($a, $ctx)
         if (Test-HybridScanActive $ctx.Scan) { throw 'a scan is already running' }
         $target = Assert-HybridTargetPath $a['target']
         $pn = ''
         if ($a.ContainsKey('processName')) { $pn = [string]$a['processName'] }
-        $scan = Start-HybridScan -Root $ctx.Root -Target $target -ScanProfile ([string]$a['profile']) -OnlineCve ([bool]$a['onlineCve']) -ProcessName $pn -JobStarter $ctx.JobStarter
+        $scan = Start-HybridScan -Root $ctx.Root -Target $target -ScanProfile ([string]$a['profile']) -OnlineCve ([bool]$a['onlineCve']) -ProcessName $pn -PackageName ([string]$a['packageName']) -JobStarter $ctx.JobStarter
         $ctx['Scan'] = $scan
         $ctx['LastRun'] = $scan.Run
         Send-HybridContextEvent -Context $ctx -Event (New-HybridStateEvent -Scan $scan)
