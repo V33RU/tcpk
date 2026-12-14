@@ -3033,7 +3033,7 @@ $lstAsar.Add_SelectedIndexChanged({
 })
 
 # ================= TAB: Hex View (byte view of any file) =================
-$script:HexPath = ''; $script:HexOffset = [int64]0; $script:HexSize = [int64]0; $script:HexPageSize = 4096; $script:HexHl = [int64]-1
+$script:HexPath = ''; $script:HexOffset = [int64]0; $script:HexSize = [int64]0; $script:HexPageSize = 4096; $script:HexPageCount = 0; $script:HexHl = [int64]-1
 $script:HexPeMap = $null; $script:HexPeOverlay = $false; $script:HexEntropy = $null; $script:HexDiffPath = ''
 $script:HexHashes = $null; $script:HexBookmarks = New-Object System.Collections.Generic.List[object]
 # ImHex-style byte colouring: precompute a byte -> colour-category index (built once).
@@ -3046,6 +3046,42 @@ for ($v = 0; $v -lt 256; $v++) {
     elseif ($v -lt 32 -or $v -eq 127) { $script:HexCatIdx[$v] = 4 }
     else { $script:HexCatIdx[$v] = 5 }
 }
+# Both RTF renderers use an x8 address (wider above 4 GiB), two spaces,
+# 16 three-character cells with a gap after byte 7, then " |" and ASCII.
+function Get-GuiHexCell([int64]$page, [int]$index) {
+    $row = $index -shr 4
+    $byte = $index -band 15
+    $start = ($page + 16 * $row).ToString('x8').Length + 2
+    return @{ Row = $row; Hex = $start + 3 * $byte + ($byte -shr 3); Ascii = $start + 51 + $byte }
+}
+
+function Get-GuiHexByteIndex([int64]$page, [int]$count, [int]$row, [int]$column) {
+    if ($row -lt 0 -or 16 * $row -ge $count) { return -1 }
+    $first = Get-GuiHexCell $page (16 * $row)
+    $delta = $column - $first.Hex
+    if ($column -ge $first.Ascii) {
+        $byte = $column - $first.Ascii
+    } else {
+        if ($delta -lt 0 -or $delta -eq 24) { return -1 }
+        if ($delta -gt 24) { $delta-- }
+        if ($delta % 3 -eq 2) { return -1 }
+        $byte = [int][Math]::Floor($delta / 3)
+    }
+    $index = 16 * $row + $byte
+    if ($byte -ge 16 -or $index -ge $count) { return -1 }
+    return $index
+}
+
+function Read-GuiHexBytes([IO.Stream]$stream, [byte[]]$buffer, [int]$length) {
+    $read = 0
+    while ($read -lt $length) {
+        $part = $stream.Read($buffer, $read, $length - $read)
+        if ($part -eq 0) { break }
+        $read += $part
+    }
+    return $read
+}
+
 # Colour-coded RTF for the hex page. Building RTF directly (one assignment) is far faster than
 # thousands of per-byte SelectionColor calls. colortbl: 1 dim, 2 blue, 3 green, 4 orange, 5 purple,
 # 6 separator-grey, 7 teal (offset gutter).
@@ -3058,7 +3094,7 @@ function Get-GuiHexRtf([string]$path, [int64]$offset, [int]$length) {
     $count = [int][Math]::Min([int64]$length, $total - $offset)
     $buf = New-Object 'byte[]' $count
     $fsr = [System.IO.File]::OpenRead($path)
-    try { [void]$fsr.Seek($offset, 'Begin'); [void]$fsr.Read($buf, 0, $count) } finally { $fsr.Dispose() }
+    try { [void]$fsr.Seek($offset, 'Begin'); $count = Read-GuiHexBytes $fsr $buf $count } finally { $fsr.Dispose() }
     $sb = New-Object System.Text.StringBuilder (($count * 22) + 512)
     [void]$sb.Append('{\rtf1\ansi\deff0{\fonttbl{\f0 Consolas;}}')
     [void]$sb.Append('{\colortbl;\red90\green90\blue90;\red97\green175\blue239;\red152\green195\blue121;\red209\green154\blue102;\red198\green120\blue221;\red160\green160\blue160;\red78\green201\blue176;}')
@@ -3099,21 +3135,41 @@ function Get-GuiHexInspect([string]$path, [int64]$offset) {
     $n = [int][Math]::Min([int64]16, $total - $offset)
     $buf = New-Object 'byte[]' 16
     $fsr = [System.IO.File]::OpenRead($path)
-    try { [void]$fsr.Seek($offset, 'Begin'); [void]$fsr.Read($buf, 0, $n) } finally { $fsr.Dispose() }
-    $be = { param($len) $c = New-Object 'byte[]' $len; [System.Array]::Copy($buf, 0, $c, 0, $len); [System.Array]::Reverse($c); , $c }
+    try { [void]$fsr.Seek($offset, 'Begin'); $n = Read-GuiHexBytes $fsr $buf $n } finally { $fsr.Dispose() }
+    if ($n -eq 0) { return @() }
     $o = New-Object System.Collections.Generic.List[object]
     $add = { param($k, $v) $o.Add([pscustomobject]@{ n = $k; v = "$v" }) }
-    & $add 'int8'      ([sbyte]$buf[0]);           & $add 'uint8'     ($buf[0])
-    & $add 'int16 LE'  ([System.BitConverter]::ToInt16($buf, 0));  & $add 'int16 BE'  ([System.BitConverter]::ToInt16((& $be 2), 0))
-    & $add 'uint16 LE' ([System.BitConverter]::ToUInt16($buf, 0)); & $add 'uint16 BE' ([System.BitConverter]::ToUInt16((& $be 2), 0))
-    & $add 'int32 LE'  ([System.BitConverter]::ToInt32($buf, 0));  & $add 'int32 BE'  ([System.BitConverter]::ToInt32((& $be 4), 0))
-    & $add 'uint32 LE' ([System.BitConverter]::ToUInt32($buf, 0)); & $add 'uint32 BE' ([System.BitConverter]::ToUInt32((& $be 4), 0))
-    & $add 'int64 LE'  ([System.BitConverter]::ToInt64($buf, 0));  & $add 'int64 BE'  ([System.BitConverter]::ToInt64((& $be 8), 0))
-    & $add 'uint64 LE' ([System.BitConverter]::ToUInt64($buf, 0))
-    & $add 'float LE'  ([System.BitConverter]::ToSingle($buf, 0)); & $add 'double LE' ([System.BitConverter]::ToDouble($buf, 0))
+    $signed = if ($buf[0] -gt 127) { [int]$buf[0] - 256 } else { [int]$buf[0] }
+    & $add 'int8' $signed
+    & $add 'uint8' $buf[0]
+    # Only decode complete fields. The unused tail of the buffer is not file data.
+    if ($n -ge 2) {
+        $be2 = [byte[]]($buf[1], $buf[0])
+        & $add 'int16 LE' ([BitConverter]::ToInt16($buf, 0))
+        & $add 'int16 BE' ([BitConverter]::ToInt16($be2, 0))
+        & $add 'uint16 LE' ([BitConverter]::ToUInt16($buf, 0))
+        & $add 'uint16 BE' ([BitConverter]::ToUInt16($be2, 0))
+    }
+    if ($n -ge 4) {
+        $be4 = [byte[]]$buf[3..0]
+        & $add 'int32 LE' ([BitConverter]::ToInt32($buf, 0))
+        & $add 'int32 BE' ([BitConverter]::ToInt32($be4, 0))
+        & $add 'uint32 LE' ([BitConverter]::ToUInt32($buf, 0))
+        & $add 'uint32 BE' ([BitConverter]::ToUInt32($be4, 0))
+        & $add 'float LE' ([BitConverter]::ToSingle($buf, 0))
+    }
+    if ($n -ge 8) {
+        & $add 'int64 LE' ([BitConverter]::ToInt64($buf, 0))
+        & $add 'int64 BE' ([BitConverter]::ToInt64([byte[]]$buf[7..0], 0))
+        & $add 'uint64 LE' ([BitConverter]::ToUInt64($buf, 0))
+        & $add 'double LE' ([BitConverter]::ToDouble($buf, 0))
+    }
     $asc = -join (0..([Math]::Min(15, $n - 1)) | ForEach-Object { $b = $buf[$_]; if ($b -ge 32 -and $b -lt 127) { [char]$b } else { '.' } })
     & $add 'ASCII' $asc
-    try { $u = [System.BitConverter]::ToUInt32($buf, 0); if ($u -gt 0 -and $u -lt 4102444800) { & $add 'u32 epoch' ([System.DateTimeOffset]::FromUnixTimeSeconds($u).UtcDateTime.ToString('u')) } } catch { }
+    if ($n -ge 4) {
+        $u = [BitConverter]::ToUInt32($buf, 0)
+        if ($u -gt 0 -and $u -lt 4102444800) { & $add 'u32 epoch' ([DateTimeOffset]::FromUnixTimeSeconds($u).UtcDateTime.ToString('u')) }
+    }
 
     # Windows-shaped interpretations. The u32 epoch above is the UNIX convention, which is
     # the wrong one for most structures in a Windows binary.
@@ -3307,12 +3363,21 @@ function Load-GuiHex([int64]$off) {
         if ($dLen -gt 0) {
             $dBuf = New-Object 'byte[]' $dLen
             $dfsr = [IO.File]::OpenRead($script:HexDiffPath)
-            try { [void]$dfsr.Seek($off, 'Begin'); [void]$dfsr.Read($dBuf, 0, $dLen) } finally { $dfsr.Dispose() }
+            try { [void]$dfsr.Seek($off, 'Begin'); $dRead = Read-GuiHexBytes $dfsr $dBuf $dLen } finally { $dfsr.Dispose() }
+            if ($dRead -ne $dLen) { $lblHex.Text = 'Comparison file changed. Reload it.'; return }
         }
     }
     if ($peArg -or $dBuf) { $r = Get-GuiHexRtfEx $p $off $script:HexPageSize $peArg $dBuf }
     else { $r = Get-GuiHexRtf $p $off $script:HexPageSize }
-    if ($r.error) { $lblHex.Text = "Error: $($r.error)"; $txtHex.Text = ''; return }
+    if ($r.error) {
+        $script:HexPageCount = 0
+        $script:HexPath = ''
+        $lblHex.Text = "Error: $($r.error)"
+        $txtHex.Text = ''
+        $lvHexIns.Items.Clear()
+        return
+    }
+    $script:HexPageCount = $r.count
     $script:HexPath = $p; $script:HexOffset = $off; $script:HexSize = $r.size
     if ($r.rtf) { $txtHex.Rtf = $r.rtf } else { $txtHex.Text = '' }
     $info = "$(Split-Path $p -Leaf) -- $($r.size) bytes, offset 0x$([Convert]::ToString($off,16)) ($($r.count) shown)"
@@ -3320,16 +3385,17 @@ function Load-GuiHex([int64]$off) {
     $lblHex.Text = $info
     try { $pnlEntropy.Invalidate() } catch { }
     if ($script:HexHl -ge $off -and $script:HexHl -lt ($off + $r.count)) {
-        $rowIdx = [int](($script:HexHl - $off) / 16)
-        try {
-            $ls = $txtHex.GetFirstCharIndexFromLine($rowIdx)
-            if ($ls -ge 0) {
-                $le = $txtHex.GetFirstCharIndexFromLine($rowIdx + 1)
-                $len = if ($le -gt $ls) { $le - $ls - 1 } else { $txtHex.TextLength - $ls }
-                $txtHex.Select($ls, [Math]::Max(0, $len)); $txtHex.SelectionBackColor = [System.Drawing.Color]::FromArgb(40, 70, 110)
-                $txtHex.Select($ls, 0); $txtHex.ScrollToCaret()
-            }
-        } catch { }
+        $cell = Get-GuiHexCell $off ($script:HexHl - $off)
+        $ls = $txtHex.GetFirstCharIndexFromLine($cell.Row)
+        if ($ls -ge 0) {
+            $highlight = [System.Drawing.Color]::FromArgb(40, 70, 110)
+            $txtHex.Select(($ls + $cell.Ascii), 1)
+            $txtHex.SelectionBackColor = $highlight
+            $txtHex.Select(($ls + $cell.Hex), 2)
+            $txtHex.SelectionBackColor = $highlight
+            $txtHex.Select(($ls + $cell.Hex), 0)
+            $txtHex.ScrollToCaret()
+        }
     }
 }
 # Inspect an offset: fill the inspector list + highlight. Reads the offset box when $off < 0.
@@ -3483,7 +3549,7 @@ function Get-GuiHexRtfEx([string]$path, [int64]$offset, [int]$length, $peMap, [b
     $count = [int][Math]::Min([int64]$length, $total - $offset)
     $buf = New-Object 'byte[]' $count
     $fsr = [IO.File]::OpenRead($path)
-    try { [void]$fsr.Seek($offset, 'Begin'); [void]$fsr.Read($buf, 0, $count) } finally { $fsr.Dispose() }
+    try { [void]$fsr.Seek($offset, 'Begin'); $count = Read-GuiHexBytes $fsr $buf $count } finally { $fsr.Dispose() }
     $cat = $script:HexCatIdx; $usePe = ($null -ne $peMap); $useDiff = ($null -ne $diffBuf)
     $esb = New-Object System.Text.StringBuilder (($count * 24) + 1024)
     [void]$esb.Append('{\rtf1\ansi\deff0{\fonttbl{\f0 Consolas;}}{\colortbl;')
@@ -4286,8 +4352,12 @@ $btnHexFind.Add_Click({
     else { Do-GuiHexInspect $o; $lblHex.Text = "match at 0x$([Convert]::ToString($o,16))" }
 })
 $txtHex.Add_MouseUp({
-    if (-not $script:HexPath) { return }
-    try { $ci2 = $txtHex.GetCharIndexFromPosition($_.Location); $line = $txtHex.GetLineFromCharIndex($ci2); $off = $script:HexOffset + ($line * 16); Do-GuiHexInspect $off } catch { }
+    if (-not $script:HexPath -or $txtHex.SelectionLength -gt 0) { return }
+    $pos = $txtHex.GetCharIndexFromPosition($_.Location)
+    $line = $txtHex.GetLineFromCharIndex($pos)
+    $column = $pos - $txtHex.GetFirstCharIndexFromLine($line)
+    $index = Get-GuiHexByteIndex $script:HexOffset $script:HexPageCount $line $column
+    if ($index -ge 0) { Do-GuiHexInspect ($script:HexOffset + $index) }
 })
 $btnHexStrings.Add_Click({ Do-GuiHexStrings })
 $lvHexStr.Add_Click({ if ($lvHexStr.SelectedItems.Count -and $null -ne $lvHexStr.SelectedItems[0].Tag) { Do-GuiHexInspect ([int64]$lvHexStr.SelectedItems[0].Tag) } })
