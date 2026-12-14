@@ -360,6 +360,10 @@ function makeWindow(doc, withBridge) {
     document: doc,
     TextDecoder: TextDecoder,
     TextEncoder: TextEncoder,
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(element) { element.notifyResize = this.callback; }
+    },
     console: console,
     crypto: webCrypto(),
     Uint32Array: Uint32Array,
@@ -749,6 +753,23 @@ async function testPage() {
   check('hex: ASCII click highlights hex', firstLine.children[2].classList.contains('hex-selected'));
   P.key(hexGrid, 'ArrowRight', {shiftKey:true});
   check('hex: extend selection', $('hex-selection').textContent.includes('2 bytes'));
+  async function resizeHex(room, columns) {
+    $('hex-head').children[1].getBoundingClientRect = () => ({width: 30});
+    hexGrid.clientWidth = room;
+    hexGrid.notifyResize();
+    await tick();
+    check('hex: ' + columns + ' columns at ' + room, $('hex-head').children.length === columns + 2 &&
+      $('hex-rows').firstChild.lastChild.children.length === columns);
+  }
+  await resizeHex(565, 8);
+  check('hex: selection preserved after reflow', $('hex-selection').textContent.includes('2 bytes') &&
+    $('hex-rows').firstChild.children[2].classList.contains('hex-selected'));
+  P.key(hexGrid, 'ArrowDown');
+  check('hex: down moves one narrow row', $('hex-selection').textContent.includes('0x0000000A'));
+  await resizeHex(380, 4);
+  P.key(hexGrid, 'ArrowUp');
+  check('hex: up moves four bytes in compact layout', $('hex-selection').textContent.includes('0x00000006'));
+  await resizeHex(900, 16);
   $('hex-offset').value = '0x1000';
   $('hex-go').click();
   await tick();
