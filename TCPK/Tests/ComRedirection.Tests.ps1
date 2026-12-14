@@ -9,6 +9,11 @@ BeforeDiscovery {
     $script:OnWindows = ($env:OS -eq 'Windows_NT')
 }
 
+AfterAll {
+    # Release cached assemblies before Pester deletes TestDrive.
+    InModuleScope TCPK { Clear-TcpkCecilCache }
+}
+
 BeforeAll {
     Import-Module (Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1') -Force
     . (Join-Path (Split-Path $PSCommandPath -Parent) 'ComRegModel.ps1')
