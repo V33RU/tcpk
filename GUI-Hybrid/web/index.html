@@ -439,12 +439,6 @@
           <input id="file-hex" type="file" aria-label="Local file" multiple hidden>
           <button class="btn primary" id="hex-open" type="button" title="Ctrl+O">Open files</button>
           <button class="btn" id="hex-close" type="button" disabled>Close file</button>
-          <details id="hex-history">
-            <summary>Recently closed</summary>
-            <div id="hex-recent"></div>
-            <button class="btn" id="hex-clear" type="button">Clear history</button>
-          </details>
-          <button class="btn" type="button" id="hex-expand" aria-pressed="false" title="F11">Expand view</button>
           <button class="btn" type="button" id="hex-save" disabled>Save modified</button>
           <span id="hex-size" class="muted"></span>
           <label class="field" id="diff-picker" hidden>Compare with file B
@@ -502,9 +496,26 @@
           <div class="hex-tools">
             <label class="field" id="hex-source-field" hidden>Copy from<select id="hex-source"><option>A</option><option>B</option></select></label>
             <label class="field" id="hex-edit-field">Edit<input id="hex-edit" class="mono" maxlength="2" size="3" placeholder="FF" title="Type a hex byte value"></label>
+            <label class="field" id="hex-xor-field">XOR key<input id="hex-xor" class="mono" maxlength="2" size="3" placeholder="00" title="XOR key byte"></label>
+            <button class="btn" type="button" id="hex-xor-apply">XOR selection</button>
+            <button class="btn" type="button" id="hex-entropy-toggle">Entropy</button>
+            <select id="hex-pe-sections" class="mono" hidden><option value="">PE sections</option></select>
+            <button class="btn" type="button" id="hex-strings">Strings</button>
             <span id="hex-feedback" role="status"></span>
           </div>
-          <p id="hex-help" class="muted">Click a byte or use the arrow keys. Hold Shift to extend. Double-click or type in the edit field to change a byte. Ctrl+O opens files, Ctrl+G jumps, Ctrl+F finds. F11 expands.</p>
+          <table id="hex-inspector" class="mono" hidden>
+            <tr><td>Int8</td><td id="hi-i8"></td><td>UInt8</td><td id="hi-u8"></td></tr>
+            <tr><td>Int16 LE</td><td id="hi-i16le"></td><td>Int16 BE</td><td id="hi-i16be"></td></tr>
+            <tr><td>Int32 LE</td><td id="hi-i32le"></td><td>Int32 BE</td><td id="hi-i32be"></td></tr>
+            <tr><td>Float32</td><td id="hi-f32"></td><td>Float64</td><td id="hi-f64"></td></tr>
+            <tr><td>UTF-8</td><td id="hi-utf8" colspan="3"></td></tr>
+            <tr><td>UTF-16LE</td><td id="hi-utf16" colspan="3"></td></tr>
+          </table>
+          <div id="hex-strings-panel" hidden>
+            <div class="hex-tools"><span class="muted" id="hex-strings-status"></span><button class="btn" type="button" id="hex-strings-close">Close</button></div>
+            <div id="hex-strings-list" class="mono" role="list"></div>
+          </div>
+          <p id="hex-help" class="muted">Click a byte to inspect. Hold Shift to extend. Double-click or type hex chars to edit. Ctrl+O opens, Ctrl+G jumps, Ctrl+F finds.</p>
         </div>
         <section id="review-panel" aria-labelledby="review-title" hidden>
           <div class="hex-tools">
@@ -539,7 +550,7 @@
       <h2 id="h-asar" tabindex="-1">ASAR file index</h2>
       <div class="panel">
         <label class="field">Open or drop an ASAR archive (index only)
-          <input id="file-asar" type="file">
+          <input id="file-asar" type="file" accept=".asar">
         </label>
         <p class="muted wrap-any" id="status-asar" role="status"></p>
         <pre id="output-asar" class="pre" hidden></pre>

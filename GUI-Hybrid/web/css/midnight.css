@@ -97,7 +97,6 @@ input[type="checkbox"], progress { accent-color: var(--accent); }
 .sev-unknown { color: var(--muted); background: var(--input-bg); }
 .view:not(#view-dashboard) > h2 { padding-bottom: .75rem; border-bottom: 1px solid var(--border); }
 #view-hex > h2 { margin-bottom: .75rem; }
-#hex-history summary { font-weight: 550; }
 .inventory .matrix, .preview-table { border-radius: 7px; }
 .inventory tr:hover, .formats tbody tr:hover, #preview-rows tr:hover { background: var(--row-hover); }
 .inventory strong { color: var(--accent-text); }

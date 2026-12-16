@@ -698,18 +698,9 @@ html[data-ui-size="18"] { font-size: 18px; }
   font: .85rem/1.7 "Cascadia Mono", Consolas, monospace;
   user-select: none;
 }
-body:has(#view-hex[data-expanded="true"]) :is(.nav, .topbar) { display: none; }
-#view-hex[data-expanded="true"] {
-  position: fixed; inset: 0; z-index: 50; max-width: none;
-  overflow: auto; background: var(--bg); padding: 16px;
-}
 #hex-tabs:not(:empty) { margin-top: 14px; }
-#hex-history { align-self: center; }
-#hex-history summary { cursor: pointer; color: var(--accent-text); }
-#hex-recent { margin-block: 10px; }
-#hex-tabs, #hex-recent { display: flex; gap: 6px; overflow-x: auto; }
-#hex-recent { flex-direction: column; }
-#hex-tabs button, #hex-recent button {
+#hex-tabs { display: flex; gap: 6px; overflow-x: auto; }
+#hex-tabs button {
   max-width: min(32ch, 60vw); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; display: block; flex: none;
 }
@@ -722,7 +713,19 @@ body:has(#view-hex[data-expanded="true"]) :is(.nav, .topbar) { display: none; }
 #output-hex .hex-modified { color: #ff6e6e; font-weight: 600; }
 #output-hex .hex-modified.hex-selected { background: #ff6e6e; color: #1a0000; }
 #output-hex { --hex-columns: 32; }
-#hex-edit { width: 4ch; text-align: center; text-transform: uppercase; }
+#hex-edit, #hex-xor { width: 4ch; text-align: center; text-transform: uppercase; }
+#hex-inspector { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: .85em; }
+#hex-inspector td { padding: 2px 8px; border: 1px solid var(--border); }
+#hex-inspector td:nth-child(odd) { color: var(--muted); width: 8ch; }
+#hex-inspector td:nth-child(even) { font-weight: 600; }
+#hex-pe-sections { max-width: 20ch; }
+#hex-strings-panel { margin-top: 8px; max-height: 300px; overflow: auto; border: 1px solid var(--border); padding: 8px; }
+#hex-strings-list { max-height: 240px; overflow-y: auto; }
+#hex-strings-list > div { padding: 2px 0; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#hex-strings-list > div:hover { color: var(--accent-text); }
+.hex-entropy-low { border-left: 3px solid var(--sev-low); }
+.hex-entropy-mid { border-left: 3px solid var(--sev-medium); }
+.hex-entropy-high { border-left: 3px solid var(--sev-critical); }
 .hex-line {
   display: grid;
   grid-template-columns: var(--hex-gutter) repeat(var(--hex-columns), 3ch) minmax(calc((var(--hex-columns) + 2) * 1ch), 1fr);

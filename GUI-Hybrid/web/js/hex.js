@@ -110,6 +110,9 @@
       clearCopy();
       id('source-field').hidden = !other;
       id('edit-field').hidden = !!other;
+      id('xor-field').hidden = !!other;
+      id('xor-apply').hidden = !!other;
+      id('strings').hidden = !!other;
       id('source').value = 'A';
       resetSearch();
       revision++;
@@ -117,6 +120,7 @@
       failed = loading = false;
       cells = [];
       R.clear(rows);
+      strPanel.hidden = true;
       for (const part of ['mode-field','query-field','find']) id(part).hidden = !!other;
       el('review-panel').hidden = !!other;
       id('workspace').hidden = id('tools').hidden = !size();
@@ -173,6 +177,40 @@
         address(Math.min(size(), (base + Math.max(1, end)) * width) - 1));
     }
 
+    const inspector = el('hex-inspector');
+    const iid = name => el('hi-' + name);
+    function updateInspector() {
+      if (other || !file || failed) { inspector.hidden = true; return; }
+      const idx = cursor - base * width;
+      if (idx < 0 || idx >= cells.length) { inspector.hidden = true; return; }
+      inspector.hidden = false;
+      const remaining = cells.length - idx;
+      const buf = new ArrayBuffer(8);
+      const dv = new DataView(buf);
+      for (let i = 0; i < Math.min(8, remaining); i++) {
+        const c = cells[idx + i];
+        dv.setUint8(i, c ? (modifications.has(c.pos) ? modifications.get(c.pos) : (c.value || 0)) : 0);
+      }
+      const b = dv.getUint8(0);
+      R.setText(iid('u8'), b);
+      R.setText(iid('i8'), b > 127 ? b - 256 : b);
+      R.setText(iid('i16le'), remaining >= 2 ? dv.getInt16(0, true) : '-');
+      R.setText(iid('i16be'), remaining >= 2 ? dv.getInt16(0, false) : '-');
+      R.setText(iid('i32le'), remaining >= 4 ? dv.getInt32(0, true) : '-');
+      R.setText(iid('i32be'), remaining >= 4 ? dv.getInt32(0, false) : '-');
+      R.setText(iid('f32'), remaining >= 4 ? dv.getFloat32(0, true).toPrecision(7) : '-');
+      R.setText(iid('f64'), remaining >= 8 ? dv.getFloat64(0, true).toPrecision(14) : '-');
+      try {
+        const bytes = new Uint8Array(buf, 0, Math.min(remaining, 4));
+        R.setText(iid('utf8'), new TextDecoder('utf-8', {fatal:true}).decode(bytes).replace(/[\x00-\x1f]/g, '.'));
+      } catch (_) { R.setText(iid('utf8'), '-'); }
+      if (remaining >= 2) {
+        try {
+          const bytes = new Uint8Array(buf, 0, Math.min(remaining, 8));
+          R.setText(iid('utf16'), new TextDecoder('utf-16le', {fatal:true}).decode(bytes).replace(/[\x00-\x1f]/g, '.'));
+        } catch (_) { R.setText(iid('utf16'), '-'); }
+      } else R.setText(iid('utf16'), '-');
+    }
     function highlight() {
       slider.value = String(cursor);
       const [lo, hi] = range();
@@ -190,15 +228,37 @@
       R.setText(id('selection'), 'Selected ' + address(lo) + (hi === lo ? '' : ' - ' + address(hi)) +
         '  /  ' + (hi - lo + 1).toLocaleString() + (hi === lo ? ' byte' : ' bytes') +
         (pair ? (other ? '  /  A ' + value(pair.value) + '  /  B ' + value(pair.second) : '  /  Value ' + value(pair.value)) : ''));
+      updateInspector();
     }
 
+    let entropyOn = false;
+    function rowEntropy(data, offset, len) {
+      const counts = new Uint32Array(256);
+      let n = 0;
+      for (let i = offset; i < offset + len && i < data.length; i++) { counts[data[i]]++; n++; }
+      if (!n) return 0;
+      let e = 0;
+      for (let i = 0; i < 256; i++) {
+        if (!counts[i]) continue;
+        const p = counts[i] / n;
+        e -= p * Math.log2(p);
+      }
+      return e;
+    }
     function draw(bytes, right) {
       const lines = [];
       cells = [];
       const length = Math.max(bytes.length, right ? right.length : 0);
       function side(data, i) {
         const start = base * width + i;
-        const line = h('div', { className: 'hex-line' }, h('span', { className: 'hex-address' }, hex(start, 8)));
+        let cls = 'hex-line';
+        if (entropyOn && !right) {
+          const e = rowEntropy(data, i, width);
+          if (e > 6) cls += ' hex-entropy-high';
+          else if (e > 3.5) cls += ' hex-entropy-mid';
+          else cls += ' hex-entropy-low';
+        }
+        const line = h('div', { className: cls }, h('span', { className: 'hex-address' }, hex(start, 8)));
         const ascii = h('span', { className: 'hex-ascii' });
         for (let k = i; k < Math.min(i + width, length); k++) {
           const pos = base * width + k;
@@ -372,6 +432,119 @@
       feedback('Saved ' + modifications.size + ' modified bytes.');
     });
 
+    // XOR decode on selection
+    id('xor-apply').addEventListener('click', async () => {
+      if (other || !file || failed) return;
+      const keyStr = id('xor').value.trim();
+      if (!/^[0-9a-f]{1,2}$/i.test(keyStr)) return feedback('Enter a XOR key byte (00-FF).');
+      const key = parseInt(keyStr, 16);
+      const [lo, hi] = range();
+      if (hi - lo >= 1048576) return feedback('Select at most 1 MiB to XOR.');
+      const buf = new Uint8Array(await file.slice(lo, hi + 1).arrayBuffer());
+      for (let i = 0; i < buf.length; i++) {
+        modifications.set(lo + i, (modifications.has(lo + i) ? modifications.get(lo + i) : buf[i]) ^ key);
+      }
+      id('save').disabled = false;
+      feedback('XOR 0x' + hex(key) + ' applied to ' + buf.length + ' bytes.');
+      load(rowOf(lo));
+    });
+
+    // Entropy heatmap toggle
+    id('entropy-toggle').addEventListener('click', () => {
+      if (!file || failed) return;
+      entropyOn = !entropyOn;
+      id('entropy-toggle').setAttribute('aria-pressed', String(entropyOn));
+      load(topRow());
+    });
+
+    // PE section jumps
+    const peSelect = id('pe-sections');
+    async function parsePE() {
+      peSelect.hidden = true;
+      if (!file || other || file.size < 64) return;
+      try {
+        const dos = new DataView(await file.slice(0, 64).arrayBuffer());
+        if (dos.getUint16(0) !== 0x4D5A) return;
+        const peOff = dos.getUint32(60, true);
+        if (peOff + 24 > file.size) return;
+        const peHdr = new DataView(await file.slice(peOff, Math.min(file.size, peOff + 1024)).arrayBuffer());
+        if (peHdr.getUint32(0) !== 0x50450000) return;
+        const numSections = peHdr.getUint16(6, true);
+        const optSize = peHdr.getUint16(20, true);
+        const secOff = 24 + optSize;
+        while (peSelect.options.length > 1) peSelect.remove(1);
+        for (let i = 0; i < Math.min(numSections, 96); i++) {
+          const off = secOff + i * 40;
+          if (off + 40 > peHdr.byteLength) break;
+          const nameBytes = new Uint8Array(peHdr.buffer, off, 8);
+          const name = String.fromCharCode(...nameBytes).replace(/\0+$/, '');
+          const rva = peHdr.getUint32(off + 12, true);
+          const rawOff = peHdr.getUint32(off + 20, true);
+          const rawSize = peHdr.getUint32(off + 16, true);
+          const opt = doc.createElement('option');
+          opt.value = String(rawOff);
+          opt.textContent = name + ' (0x' + hex(rawOff, 8) + ', ' + rawSize + 'b)';
+          peSelect.appendChild(opt);
+        }
+        if (peSelect.options.length > 1) peSelect.hidden = false;
+      } catch (_) {}
+    }
+    peSelect.addEventListener('change', () => {
+      const off = Number(peSelect.value);
+      if (off >= 0 && off < size()) navigate(off);
+      peSelect.value = '';
+    });
+
+    // String extraction
+    const strPanel = el('hex-strings-panel');
+    const strList = el('hex-strings-list');
+    const strStatus = el('hex-strings-status');
+    id('strings').addEventListener('click', async () => {
+      if (!file || failed) return;
+      strPanel.hidden = false;
+      R.clear(strList);
+      R.setText(strStatus, 'Scanning...');
+      const MIN_LEN = 4;
+      const results = [];
+      for (let pos = 0; pos < file.size; pos += CHUNK) {
+        const end = Math.min(file.size, pos + CHUNK + MIN_LEN);
+        const chunk = new Uint8Array(await file.slice(pos, end).arrayBuffer());
+        let start = -1;
+        for (let i = 0; i < chunk.length; i++) {
+          const c = chunk[i];
+          if (c >= 32 && c <= 126) {
+            if (start < 0) start = i;
+          } else {
+            if (start >= 0 && i - start >= MIN_LEN) {
+              const offset = pos + start;
+              const text = String.fromCharCode(...chunk.subarray(start, Math.min(i, start + 256)));
+              results.push({offset, text});
+              if (results.length >= 5000) break;
+            }
+            start = -1;
+          }
+        }
+        if (start >= 0 && chunk.length - start >= MIN_LEN) {
+          const offset = pos + start;
+          const text = String.fromCharCode(...chunk.subarray(start, Math.min(chunk.length, start + 256)));
+          results.push({offset, text});
+        }
+        if (results.length >= 5000) break;
+      }
+      R.setText(strStatus, results.length + ' strings found' + (results.length >= 5000 ? ' (limit)' : ''));
+      const frag = doc.createDocumentFragment();
+      for (const r of results) {
+        const row = h('div', {'data-byte': String(r.offset)}, address(r.offset) + '  ' + r.text);
+        frag.appendChild(row);
+      }
+      strList.appendChild(frag);
+    });
+    strList.addEventListener('click', e => {
+      const byte = e.target.getAttribute('data-byte');
+      if (byte !== null) navigate(Number(byte));
+    });
+    el('hex-strings-close').addEventListener('click', () => { strPanel.hidden = true; });
+
     function snapshot() {
       if (!file) return {};
       return {position:other ? originalPosition : [anchor,cursor], review:review.snapshot(),
@@ -393,6 +566,9 @@
       if (!file) {
         query.value = '';
         id('workspace').hidden = id('tools').hidden = true;
+        inspector.hidden = true;
+        strPanel.hidden = true;
+        peSelect.hidden = true;
         status('Open files or drop them here to inspect their bytes.');
         return;
       }
@@ -408,6 +584,7 @@
         comparison.resume(saved.diff);
       }
       display();
+      parsePE();
     }
     root.TcpkHexWorkspace = root.TcpkWorkspace.wire(doc, R, {snapshot, activate, layout:() => layout(true)});
     panel.addEventListener('scroll', scroll);
@@ -433,7 +610,7 @@
     });
     let editAccum = '';
     panel.addEventListener('keydown', e => {
-      if (e.ctrlKey && (e.key === 'PageUp' || e.key === 'PageDown')) return;
+      if (!file || e.ctrlKey && (e.key === 'PageUp' || e.key === 'PageDown')) return;
       if (!e.ctrlKey && !e.altKey && !e.metaKey && !other && /^[0-9a-fA-F]$/.test(e.key)) {
         e.preventDefault();
         editAccum += e.key;

@@ -631,9 +631,11 @@
       return out.join('\n');
     }
     if (kind === 'asar') {
-      if (bytes.length < 16 || view.getUint32(0, true) !== 4) { throw new Error('Invalid ASAR header.'); }
+      if (bytes.length < 16) { throw new Error('File too small for an ASAR archive.'); }
+      var hdr0 = view.getUint32(0, true);
+      if (hdr0 !== 4) { throw new Error('Not an ASAR archive (expected header 4, got ' + hdr0 + ').'); }
       var length = view.getUint32(12, true);
-      if (length > bytes.length - 16) { throw new Error('Index truncated or larger than 4 MiB.'); }
+      if (length > bytes.length - 16) { throw new Error('ASAR index truncated. Header says ' + length + ' bytes but only ' + (bytes.length - 16) + ' were read.'); }
       var index = JSON.parse(new TextDecoder().decode(bytes.subarray(16, 16 + length)));
       var budget = 5000;
       function walk(tree, prefix, depth) {
@@ -663,7 +665,7 @@
       var field = doc.getElementById('file-' + kind);
       var status = doc.getElementById('status-' + kind);
       var output = doc.getElementById('output-' + kind);
-      var limit = { pcap: 28, asar: 4194320, edit: 1048576 }[kind];
+      var limit = { pcap: 28, asar: 16777232, edit: 1048576 }[kind];
       var version = 0;
       var button = doc.getElementById('copy-' + kind);
       var copied = doc.getElementById('copy-status-' + kind);
@@ -937,7 +939,6 @@
       return ['cancel','path','review','switch'].some(function (name) { return byId(name + '-dialog').open; });
     }
     function expandView(on) {
-      if (S.view === 'hex') { byId('hex-expand').click(); return; }
       byId('main').setAttribute('data-expanded', String(on));
       byId('exit-view').hidden = !on;
       byId(on ? 'exit-view' : 'expand-view').focus({preventScroll:true});
@@ -1015,7 +1016,6 @@
     }
     function showView(name, keepFocus) {
       if (VIEWS.indexOf(name) < 0) { return; }
-      if (name !== 'hex' && win.TcpkHexWorkspace) win.TcpkHexWorkspace.collapse();
       if (S.view !== name) {
         positions[S.view] = byId('main').scrollTop;
         if (!byId('exit-view').hidden) expandView(false);
@@ -1093,7 +1093,7 @@
           showView(VIEWS[(VIEWS.indexOf(S.view) + (key === 'pageup' ? -1 : 1) + VIEWS.length) % VIEWS.length]);
           return;
         }
-        if (!e.ctrlKey && S.view !== 'hex' && (key === 'f11' || (key === 'escape' && !byId('exit-view').hidden && !isTyping(e.target)))) {
+        if (!e.ctrlKey && (key === 'f11' || (key === 'escape' && !byId('exit-view').hidden && !isTyping(e.target)))) {
           e.preventDefault(); expandView(byId('exit-view').hidden); return;
         }
         if (e.ctrlKey && key === 'o' && localFiles[S.view]) {

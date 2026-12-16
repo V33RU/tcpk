@@ -745,9 +745,9 @@ async function testSharedWorkspace() {
     check('modal locks view: ' + v, !$('view-' + v).hidden);
     $('switch-close').click();
     P.key(P.doc.body,'F11');
-    check('expand: ' + v, $(v === 'hex' ? 'view-hex' : 'main').getAttribute('data-expanded') === 'true');
+    check('expand: ' + v, $('main').getAttribute('data-expanded') === 'true');
     P.key(P.doc.body,'Escape');
-    check('exit: ' + v, $(v === 'hex' ? 'view-hex' : 'main').getAttribute('data-expanded') === 'false');
+    check('exit: ' + v, $('main').getAttribute('data-expanded') === 'false');
   }
   ctrl('PageDown');
   check('shared: wrap forward', !$('view-dashboard').hidden);
@@ -836,14 +836,10 @@ async function testWorkspace() {
   check('workspace: hardcoded font', grid.getAttribute('data-font') === 'Cascadia Mono');
   check('workspace: hardcoded scale', grid.getAttribute('data-scale') === '85%');
   check('workspace: hardcoded tint', grid.getAttribute('data-tint') === 'Gold');
-  P.key(grid,'F11');
-  check('workspace: expand', $('view-hex').getAttribute('data-expanded') === 'true');
-  P.key(grid,'Escape');
-  check('workspace: escape', $('view-hex').getAttribute('data-expanded') === 'false');
   key('w');
-  check('workspace: close', tabs.children.length === 1 && $('hex-recent').children.length === 1);
-  key('T',{shiftKey:true});
-  check('workspace: reopen', tabs.children.length === 2 && $('review-note').value === 'draft');
+  check('workspace: close', tabs.children.length === 1);
+  tabs.firstChild.click();
+  await tick();
   $('diff-file').files = [second];
   $('diff-file').dispatchEvent(makeEvent('change'));
   await tick();
@@ -852,8 +848,7 @@ async function testWorkspace() {
   await tick();
   check('workspace: comparison restored', !$('diff-panel').hidden && !$('diff-export').disabled);
   key('w'); key('w');
-  $('hex-clear').click();
-  check('workspace: close all and clear', $('hex-workspace').hidden && !$('hex-recent').children.length && !tabs.children.length);
+  check('workspace: close all', $('hex-workspace').hidden && !tabs.children.length);
   check('workspace: file drop', drop(['Files']) && tabs.children.length === 1);
   $('review-verify').click();
   await tick();
