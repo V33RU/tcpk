@@ -252,8 +252,21 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('cancelScan', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'startScan', 'testAi')
+            $names | Should -Be @('aiSummary', 'cancelScan', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'startScan', 'testAi')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
+        }
+
+        It 'aiSummary takes the merged AI args and routes to a handler' {
+            $spec = Get-HybridCommandSpec
+            $spec.ContainsKey('aiSummary') | Should -BeTrue
+            foreach ($k in 'aiProvider', 'aiModel', 'aiKey', 'aiUrl', 'aiConsent') {
+                $spec['aiSummary'].ContainsKey($k) | Should -BeTrue
+            }
+            $h = @{ aiSummary = { param($a, $c) [ordered]@{ ok = $true; run = $a['run'] } } }
+            $r = & $script:Send '{"id":"sum1","cmd":"aiSummary","args":{"run":"a_2026-12-11_10-00-01","aiProvider":"ollama","aiModel":"m"}}' $h $null
+            $r.type | Should -BeExactly 'result'
+            $r.data.ok | Should -BeTrue
+            $r.data.run | Should -BeExactly 'a_2026-12-11_10-00-01'
         }
 
         It 'runs the handler for a valid message and returns its data' {
@@ -618,6 +631,12 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             $r.type | Should -BeExactly 'result'
             $r.data.run | Should -BeNullOrEmpty
             @($r.data.findings).Count | Should -Be 0
+        }
+
+        It 'aiSummary refuses a run with no findings before starting a reply' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $handler = (Get-HybridHandlerTable)['aiSummary']
+            { & $handler @{ run = 'noresult_2026-12-11_10-00-03' } $ctx } | Should -Throw '*no findings to summarize*'
         }
 
         It 'uses the last run when no run is named' {

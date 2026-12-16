@@ -2149,6 +2149,20 @@ function Get-HybridHandlerTable {
         })
         return (Start-HybridAiReply $ctx $a 'Invoke-TcpkLlmQuery' @{ Question = [string]$a['question']; Findings = $rows })
     }
+    $h['aiSummary'] = {
+        param($a, $ctx)
+        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
+        if ($null -eq $t) { throw 'no run is loaded' }
+        $set = Get-HybridFindingSet -RunDir $t.Dir -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
+        if ($null -eq $set -or $set.Raw.Count -eq 0) { throw 'no findings to summarize' }
+        # Plain copies: the cached set stays on this thread.
+        $rows = @(foreach ($f in $set.Raw) {
+            $o = @{}
+            foreach ($n in 'Severity', 'RuleId', 'Title', 'File', 'Confidence') { $o[$n] = ConvertTo-HybridText (Get-HybridField $f $n) }
+            $o
+        })
+        return (Start-HybridAiReply $ctx $a 'Invoke-TcpkLlmSummary' @{ Findings = $rows })
+    }
     $h['openOutputFolder'] = {
         param($a, $ctx)
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a

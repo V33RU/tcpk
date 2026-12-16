@@ -1774,6 +1774,7 @@
         t.detailError = '';
         t.ai = Object.create(null);
         renderQuery();
+        renderSummary();
         t.sev = []; t.cat = []; t.conf = [];
         t.search = '';
         byId('search').value = '';
@@ -2164,6 +2165,25 @@
         if (S.tri.ai === store) { renderQuery(); }
       });
     }
+    function renderSummary() {
+      var s = S.tri.ai.summary || {};
+      byId('ai-summary-btn').disabled = !!s.busy;
+      byId('ai-summary-btn').textContent = s.busy ? 'Working...' : 'Summary';
+      byId('ai-summary-answer').hidden = !s.text;
+      R.setText(byId('ai-summary-answer'), s.text || '');
+    }
+    function submitSummary() {
+      var store = S.tri.ai;
+      if (store.summary && store.summary.busy) { return; }
+      store.summary = { busy: true, text: '' };
+      renderSummary();
+      var args = {};
+      if (S.tri.run) { args.run = S.tri.run; }
+      askAi('aiSummary', args, function (text) {
+        store.summary = { busy: false, text: text };
+        if (S.tri.ai === store) { renderSummary(); }
+      });
+    }
 
     function renderDetailPane() {
       var t = S.tri;
@@ -2405,6 +2425,7 @@
     });
 
     byId('ai-query-btn').addEventListener('click', submitQuery);
+    byId('ai-summary-btn').addEventListener('click', submitSummary);
     byId('ai-query').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); submitQuery(); }
     });

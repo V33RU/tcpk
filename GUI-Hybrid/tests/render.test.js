@@ -1573,6 +1573,15 @@ async function testPage() {
   check('ai: unknown ticket ignored', $('ai-query-answer').hidden && $('ai-query-btn').disabled);
   P.event('aiReply', { ticket: 'q1', ok: true, text: HOSTILE });
   check('ai: answer shown as text', $('ai-query-answer').textContent === HOSTILE && !$('ai-query-answer').hidden && !$('ai-query-btn').disabled);
+  $('ai-summary-btn').click();
+  await tick();
+  var sm = P.last('aiSummary');
+  check('ai: summary sends settings and run without a question', withSettings(sm) && !('question' in sm.args));
+  check('ai: summary button busy while working', $('ai-summary-btn').disabled && $('ai-summary-btn').textContent === 'Working...');
+  P.reply(sm, { ticket: 's1' });
+  await tick();
+  P.event('aiReply', { ticket: 's1', ok: true, text: HOSTILE });
+  check('ai: summary answer shown as text', $('ai-summary-answer').textContent === HOSTILE && !$('ai-summary-answer').hidden && !$('ai-summary-btn').disabled && $('ai-summary-btn').textContent === 'Summary');
   var rowOf = function (i) { return $('findings-body').children.filter(function (r) { return r.getAttribute('data-index') === String(i); })[0]; };
   rowOf(0).click();
   await tick();

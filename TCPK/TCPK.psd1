@@ -100,6 +100,7 @@
         'Invoke-TcpkLlmExplain',
         'Invoke-TcpkLlmNarrative',
         'Invoke-TcpkLlmQuery',
+        'Invoke-TcpkLlmSummary',
         'Invoke-TcpkLogoutProbe',
         'Invoke-TcpkManagedCarve',
         'Invoke-TcpkMemoryFlagFlip',
