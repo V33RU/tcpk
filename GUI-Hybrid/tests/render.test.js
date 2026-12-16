@@ -823,12 +823,6 @@ async function testWorkspace() {
   check('workspace: find shortcut', P.doc.activeElement === $('hex-query'));
   $('hex-query').value = '41';
   P.key(grid,'End',{shiftKey:true});
-  key('c');
-  await tick();
-  check('workspace: hex clipboard', P.win._clip === '41 42 43 00');
-  $('hex-ascii').click();
-  await tick();
-  check('workspace: ASCII clipboard', P.win._clip === 'ABC.');
   $('review-verify').click();
   await tick();
   $('review-note').value = 'draft';
@@ -857,13 +851,6 @@ async function testWorkspace() {
   tabs.lastChild.click();
   await tick();
   check('workspace: comparison restored', !$('diff-panel').hidden && !$('diff-export').disabled);
-  change('source','B');
-  $('hex-copy').click();
-  await tick();
-  check('workspace: copy B', P.win._clip === '58');
-  $('hex-last').click();
-  $('hex-copy').click();
-  check('workspace: missing bytes blocked', $('hex-feedback').textContent.includes('absent'));
   key('w'); key('w');
   $('hex-clear').click();
   check('workspace: close all and clear', $('hex-workspace').hidden && !$('hex-recent').children.length && !tabs.children.length);
@@ -888,20 +875,18 @@ async function testWorkspace() {
   check('workspace: stale read ignored', $('hex-rows').firstChild.children[1].textContent === '58');
   pick(file(new Uint8Array(65537)));
   await tick();
-  P.key(grid,'End',{shiftKey:true});
-  $('hex-copy').click();
   key('PageDown');
   check('workspace: switch from grid', !$('view-asar').hidden);
   $('nav-hex').click();
-  check('workspace: bounded copy', $('hex-feedback').textContent.includes('65,536'));
-  P.win.navigator.clipboard.writeText = () => Promise.reject(Error('denied'));
-  $('hex-manual').select = () => {};
-  P.key(grid,'Home');
-  $('hex-copy').click();
+  pick(file(new Uint8Array([0x00, 0x11, 0x22])));
   await tick();
-  check('workspace: clipboard fallback', !$('hex-manual').hidden && $('hex-manual').value === '00');
-  P.key(grid,'ArrowRight');
-  check('workspace: fallback cleared after navigation', $('hex-manual').hidden && !$('hex-manual').value);
+  P.key(grid,'Home');
+  $('hex-edit').value = 'FF';
+  $('hex-edit').dispatchEvent(makeEvent('keydown', {key:'Enter'}));
+  await tick();
+  check('workspace: hex edit modifies byte', $('hex-rows').firstChild.children[1].textContent === 'FF');
+  check('workspace: hex edit enables save', !$('hex-save').disabled);
+  check('workspace: modified byte highlighted', $('hex-rows').firstChild.children[1].classList.contains('hex-modified'));
 }
 
 async function testComparison() {
@@ -949,7 +934,7 @@ async function testComparison() {
   check('diff: zero length B', shortened.onlyA === 3 && shortened.changed === 0 && shortened.first === 0);
   pick('file-hex', original);
   await tick();
-  $('hex-last').click();
+  P.key(grid,'End');
   pick('diff-file', modified);
   await wait();
   check('diff: initial summary and first difference', $('diff-summary').textContent.includes('2 differing bytes') &&
@@ -1191,7 +1176,7 @@ async function testPage() {
   for (var tries = 0; tries < 100 && $('hex-find').disabled; tries++) await new Promise(r => setTimeout(r, 5));
   await tick();
   check('hex: repeated prefix across chunks', $('status-hex').textContent.includes('0x0003FFFF'), $('status-hex').textContent);
-  $('hex-last').click();
+  P.key(hexGrid,'End');
   await tick();
   check('hex: final partial row', $('hex-rows').lastChild.lastChild.children.length === 9);
   $('hex-mode').value = 'text';
@@ -1242,7 +1227,7 @@ async function testPage() {
   await reviewFile(sample('renamed.bin', 'abcdef'));
   check('evidence: content-based session restore', $('review-marks').textContent.includes('<tag> note') &&
     $('hex-selection').textContent.includes('2 bytes'));
-  $('hex-last').click();
+  P.key(hexGrid,'End');
   $('review-marks').firstChild.firstChild.click();
   check('evidence: jump to annotation', $('hex-selection').textContent.includes('0x00000000 - 0x00000001'));
   $('review-export').click();

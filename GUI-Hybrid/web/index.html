@@ -445,7 +445,7 @@
             <button class="btn" id="hex-clear" type="button">Clear history</button>
           </details>
           <button class="btn" type="button" id="hex-expand" aria-pressed="false" title="F11">Expand view</button>
-          <span class="hex-badge">Read only</span>
+          <button class="btn" type="button" id="hex-save" disabled>Save modified</button>
           <span id="hex-size" class="muted"></span>
           <label class="field" id="diff-picker" hidden>Compare with file B
             <input id="diff-file" type="file">
@@ -495,20 +495,16 @@
             <div id="hex-rows"></div>
           </div>
           <div class="hex-tools hex-footer">
-            <button type="button" class="btn" id="hex-first">First</button>
             <input type="range" min="0" max="0" value="0" id="hex-position" aria-label="Selected byte offset">
-            <button type="button" class="btn" id="hex-last">Last</button>
             <span id="hex-range" class="mono"></span>
           </div>
           <p id="hex-selection" class="mono wrap-any" role="status"></p>
           <div class="hex-tools">
             <label class="field" id="hex-source-field" hidden>Copy from<select id="hex-source"><option>A</option><option>B</option></select></label>
-            <button class="btn" type="button" id="hex-copy">Copy hex</button>
-            <button class="btn" type="button" id="hex-ascii">Copy ASCII</button>
+            <label class="field" id="hex-edit-field">Edit<input id="hex-edit" class="mono" maxlength="2" size="3" placeholder="FF" title="Type a hex byte value"></label>
             <span id="hex-feedback" role="status"></span>
           </div>
-          <textarea id="hex-manual" aria-label="Selected bytes for manual copy" readonly hidden></textarea>
-          <p id="hex-help" class="muted">Click a byte or use the arrow keys. Hold Shift to extend a selection. Home and End jump to the first and last bytes. Drag the lower edge to resize. Ctrl+O opens files, Ctrl+G jumps, Ctrl+F finds in one file, Ctrl+C copies hex. F11 expands the view.</p>
+          <p id="hex-help" class="muted">Click a byte or use the arrow keys. Hold Shift to extend. Double-click or type in the edit field to change a byte. Ctrl+O opens files, Ctrl+G jumps, Ctrl+F finds. F11 expands.</p>
         </div>
         <section id="review-panel" aria-labelledby="review-title" hidden>
           <div class="hex-tools">
