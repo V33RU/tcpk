@@ -190,11 +190,6 @@
         <p id="target-error" class="error" role="alert" hidden></p>
       </div>
 
-      <h3>Recent runs</h3>
-      <div class="panel">
-        <p id="recent-empty" class="empty"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1 7M3 4v6h6m3-3v6l4 2"></path></svg><strong>No recent runs</strong>Completed scans will appear here.</p>
-        <ul id="recent-runs" class="runs"></ul>
-      </div>
     </section>
 
     <!-- Scan -->
@@ -391,12 +386,7 @@
         </div>
       </div>
       <p id="dashboard-source" class="muted wrap-any"></p>
-      <h3>Recent runs</h3>
-      <div class="panel">
-        <p id="dashboard-empty" class="empty">Completed scans will appear here.</p>
-        <ul id="dashboard-runs" class="runs"></ul>
-        <p id="dashboard-error" class="error" role="alert" hidden></p>
-      </div>
+      <p id="dashboard-empty" class="empty" hidden></p>
     </section>
     <section id="view-logs" class="view" role="tabpanel" aria-labelledby="h-logs" hidden>
       <h2 id="h-logs" tabindex="-1">Logs</h2>

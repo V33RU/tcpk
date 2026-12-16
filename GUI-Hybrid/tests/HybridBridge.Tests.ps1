@@ -584,19 +584,12 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             }
         }
 
-        It 'lists runs that hold a findings.json, newest first, valid names only' {
-            # The function returns the array as one object (comma operator), so no @() here.
-            $runs = Get-HybridRecentRuns -Root $script:FRoot
-            $runs | Should -Be @('b_2026-12-11_10-00-02', 'a_2026-12-11_10-00-01')
-        }
-
         It 'returns run null and no findings when nothing is loaded' {
             $ctx = New-HybridContext -Root $script:FRoot
             $r = & $script:Send '{"id":"g0","cmd":"getFindings"}' (Get-HybridHandlerTable) $ctx
             $r.type | Should -BeExactly 'result'
             $r.data.run | Should -BeNullOrEmpty
             @($r.data.findings).Count | Should -Be 0
-            @($r.data.recentRuns).Count | Should -Be 2
         }
 
         It 'uses the last run when no run is named' {
