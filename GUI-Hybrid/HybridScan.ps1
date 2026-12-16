@@ -167,6 +167,8 @@ function New-HybridScanState {
     $s['PausedAt'] = $null
     $s['PausedSeconds'] = 0.0
     $s['WorkerPid'] = 0
+    $s['UsageTick'] = 0L
+    foreach ($field in 'UsageSample','CpuPercent','RamMiB','PeakMiB') { $s[$field] = $null }
     $s['KillSent'] = $false
     $s['Counts'] = [ordered]@{ CRITICAL = 0; HIGH = 0; MEDIUM = 0; LOW = 0; INFO = 0 }
     $s['Streamed'] = 0
@@ -205,15 +207,50 @@ function Set-HybridScanState {
     return (New-HybridStateEvent -Scan $Scan)
 }
 
+# Read only the scan worker. Sample at most once a second even when checks
+# emit many progress events. Monotonic time keeps CPU independent of clock edits.
+function Update-HybridWorkerUsage {
+    param([hashtable]$Scan)
+    $id = [int]$Scan.WorkerPid
+    if ($id -le 0) { return }
+    $stamp = [Diagnostics.Stopwatch]::GetTimestamp()
+    $previous = $Scan.UsageSample
+    $seconds = ($stamp - $Scan.UsageTick) / [double][Diagnostics.Stopwatch]::Frequency
+    if ($Scan.UsageTick -and $seconds -lt 1) { return }
+    $Scan.UsageTick = $stamp
+    $Scan.UsageSample = $null
+    $Scan.CpuPercent = $null
+    $Scan.RamMiB = $null
+    $worker = $null
+    try {
+        $worker = [Diagnostics.Process]::GetProcessById($id)
+        $started = $worker.StartTime
+        if ($worker.ProcessName -notin 'pwsh','powershell' -or $started -lt $Scan.StartedAt.AddSeconds(-5)) { return }
+        $cpu = $worker.TotalProcessorTime.TotalSeconds
+        $ram = [Math]::Round($worker.WorkingSet64 / 1MB, 1)
+        if ($previous -and $previous.Id -eq $id -and $previous.Started -eq $started -and $cpu -ge $previous.Cpu) {
+            $pct = 100.0 * ($cpu - $previous.Cpu) / $seconds / [Environment]::ProcessorCount
+            $Scan.CpuPercent = [Math]::Round([Math]::Min(100.0, $pct), 1)
+        }
+        $Scan.RamMiB = $ram
+        if ($null -eq $Scan.PeakMiB -or $ram -gt $Scan.PeakMiB) { $Scan.PeakMiB = $ram }
+        $Scan.UsageSample = @{ Id = $id; Started = $started; Cpu = $cpu }
+    } catch {
+        # Workers can exit between reads. Missing samples are never reported as zero.
+    } finally {
+        if ($worker) { $worker.Dispose() }
+    }
+}
+
 function New-HybridProgressEvent {
     param([Parameter(Mandatory)][hashtable]$Scan, [datetime]$Now = [datetime]::Now)
     $wall = ($Now - $Scan.StartedAt).TotalSeconds
     if ($wall -lt 0) { $wall = 0 }
     $eta = $null
+    $paused = [double]$Scan.PausedSeconds
+    if ($null -ne $Scan.PausedAt) { $paused += ($Now - $Scan.PausedAt).TotalSeconds }
+    $active = [Math]::Max(0.0, $wall - $paused)
     if ($Scan.Phase -eq 'checks' -and $Scan.Done -ge 3) {
-        $paused = [double]$Scan.PausedSeconds
-        if ($null -ne $Scan.PausedAt) { $paused += ($Now - $Scan.PausedAt).TotalSeconds }
-        $active = [Math]::Max(0.0, $wall - $paused)
         $left = [Math]::Max(0, $Scan.Total - $Scan.Done)
         $eta = [int][Math]::Round($active / $Scan.Done * $left)
     }
@@ -227,6 +264,10 @@ function New-HybridProgressEvent {
         currentCheck = $cur
         elapsedSec   = [int][Math]::Floor($wall)
         etaSec       = $eta
+        activeSec    = [int][Math]::Floor($active)
+        cpuPercent   = $Scan.CpuPercent
+        ramMiB       = $Scan.RamMiB
+        peakMiB      = $Scan.PeakMiB
     }
     return (New-HybridEvent -Type 'progress' -Data $d)
 }
@@ -394,8 +435,8 @@ function ConvertFrom-HybridJobLines {
 
 # --- worker job ---------------------------------------------------------------------------
 
-# Builds the -Target / -OutDir / ... splat for Invoke-TcpkAudit. Discovery only: no AI or
-# LLM options, no exploit options. PackageName is a user-supplied label.
+# Builds the -Target / -OutDir / ... splat for Invoke-TcpkAudit. Discovery only: no exploit
+# options. AI settings are added in the worker (Get-HybridJobScript). PackageName is a user-supplied label.
 function New-HybridAuditParams {
     param(
         [Parameter(Mandatory)][string]$Target,
@@ -435,13 +476,136 @@ function Get-HybridJobScript {
     return {
         param($modulePath, $params)
         "WPID`t$PID"
-        Import-Module $modulePath -Force -ErrorAction Stop
+        $module = Import-Module $modulePath -Force -PassThru -ErrorAction Stop | Where-Object Name -eq TCPK | Select-Object -First 1
+        if ($params.ContainsKey('_HybridAi')) {
+            $config = $params['_HybridAi']
+            $params.Remove('_HybridAi')
+            & $module { param($c)
+                $script:TcpkLlmConfig = [pscustomobject]$c
+                $script:TcpkLlmCloudEnabled = [bool]$c.allowCloud
+            } $config
+            $params['EnableLlm'] = $true
+            $params['AllowCloudLlm'] = [bool]$config.allowCloud
+        }
         Invoke-TcpkAudit @params 6>&1 | ForEach-Object {
             if ($_ -is [string]) { if ($_.StartsWith("TCPKFND`t")) { "FND`t" + $_.Substring(8) } elseif ($_ -notmatch '^LOGX\t') { "LOG`t$_" } }
             elseif ($_ -is [System.Management.Automation.InformationRecord]) { $t = "$_"; if ($t.StartsWith("TCPKFND`t")) { "FND`t" + $t.Substring(8) } elseif ($t -notmatch '^LOGX\t') { "LOG`t$t" } }
             elseif ($null -ne $_ -and $_.GetType().Name -eq 'TcpkFinding') { "FND`t$($_.Severity)`t$($_.Confidence)`t$($_.RuleId)`t$($_.Title)" }
         }
     }
+}
+
+# Installed apps as name, folder and exe names, from uninstall entries, Store packages,
+# App Paths and Start menu shortcuts. Reads names only; opens no program.
+function Get-HybridInstalledApps {
+    $apps = [ordered]@{}
+    $skip = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramData, $env:LOCALAPPDATA, $env:APPDATA, $env:USERPROFILE, $env:SystemRoot,
+        "$env:ProgramFiles\WindowsApps", "$env:LOCALAPPDATA\Programs") | Where-Object { $_ }
+    $ignore = [StringComparison]::OrdinalIgnoreCase
+    # -Nested: the folder may sit inside an app that is already listed.
+    $add = {
+        param([string]$Name, [string]$Path, [string[]]$Exes, [switch]$Nested)
+        $Path = [Environment]::ExpandEnvironmentVariables($Path).Trim().Trim('"').Replace('/', '\').TrimEnd('\')
+        if ($Path -notmatch '^[A-Za-z]:\\[^\\]' -or $skip -contains $Path) { return }
+        if ($Path.StartsWith("$env:SystemRoot\", $ignore)) { return }
+        $key = $Path.ToLowerInvariant()
+        if ($Nested -and -not $apps.Contains($key)) {
+            foreach ($k in $apps.Keys) { if ($key.StartsWith("$k\")) { $key = $k; break } }
+        }
+        if (-not $apps.Contains($key)) {
+            if (-not [IO.Directory]::Exists($Path)) { return }
+            $apps[$key] = @{ Name = $Name; Path = $Path; Exes = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase) }
+        }
+        foreach ($e in $Exes) { if ($e) { [void]$apps[$key].Exes.Add($e) } }
+    }
+    foreach ($kind in 'Uninstall', 'Store', 'App Paths') {
+        if ($kind -eq 'Store') {
+            $root = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages')
+            if (-not $root) { continue }
+            foreach ($id in $root.GetSubKeyNames()) {
+                try {
+                    $k = $root.OpenSubKey($id)
+                    $dir = [string]$k.GetValue('PackageRootFolder'); $name = [string]$k.GetValue('DisplayName'); $k.Dispose()
+                    $manifest = [IO.File]::ReadAllText("$dir\AppxManifest.xml")
+                    $exes = @([regex]::Matches($manifest, '\bExecutable="([^"]+\.exe)"') | ForEach-Object { [IO.Path]::GetFileName($_.Groups[1].Value) })
+                    if (-not $name -or $name -match '^(@|ms-resource:)') { $name = $id.Split('_')[0] }
+                    if ($exes.Count) { & $add $name $dir $exes }
+                } catch { }
+            }
+            $root.Dispose()
+            continue
+        }
+        foreach ($src in @(@('LocalMachine', 'Registry64'), @('LocalMachine', 'Registry32'), @('CurrentUser', 'Registry64'))) {
+            $base = $null; $root = $null
+            try {
+                $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($src[0], $src[1])
+                $root = $base.OpenSubKey("SOFTWARE\Microsoft\Windows\CurrentVersion\$kind")
+                if (-not $root) { continue }
+                foreach ($id in $root.GetSubKeyNames()) {
+                    try {
+                        $k = $root.OpenSubKey($id)
+                        $value = if ($kind -eq 'Uninstall') { 'DisplayIcon' } else { '' }
+                        $exe = ([string]$k.GetValue($value) -replace ',-?\d+\s*$', '').Trim().Trim('"')
+                        $name = [string]$k.GetValue('DisplayName'); $dir = [string]$k.GetValue('InstallLocation')
+                        $k.Dispose()
+                        if ($exe -notmatch '\.exe$' -or $exe -match '\\Package Cache\\') { $exe = '' }
+                        $leaf = if ($exe) { [IO.Path]::GetFileName($exe) } else { '' }
+                        if ($exe -and -not $dir) { $dir = [IO.Path]::GetDirectoryName($exe) }
+                        if (-not $name) { $name = [IO.Path]::GetFileNameWithoutExtension($leaf) }
+                        if ($dir -and $name) { & $add $name $dir @($leaf) -Nested:($kind -ne 'Uninstall') }
+                    } catch { }
+                }
+            } catch { } finally { if ($root) { $root.Dispose() }; if ($base) { $base.Dispose() } }
+        }
+    }
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        foreach ($menu in 'CommonPrograms', 'Programs') {
+            $links = @()
+            try { $links = [IO.Directory]::GetFiles([Environment]::GetFolderPath($menu), '*.lnk', 'AllDirectories') } catch { }
+            foreach ($link in $links) {
+                try {
+                    $exe = $shell.CreateShortcut($link).TargetPath
+                    if ($exe -match '\.exe$' -and $exe -notmatch '\\Installer\\\{' -and $link -notmatch '\\Uninstall[^\\]*$') { & $add ([IO.Path]::GetFileNameWithoutExtension($link)) ([IO.Path]::GetDirectoryName($exe)) @([IO.Path]::GetFileName($exe)) -Nested }
+                } catch { }
+            }
+        }
+    } catch { }
+    foreach ($a in $apps.Values) {
+        # The folder itself and one level below it.
+        $dirs = @($a.Path)
+        try { $dirs += @([IO.Directory]::GetDirectories($a.Path) | Select-Object -First 100) } catch { }
+        foreach ($d in $dirs) {
+            if ($a.Exes.Count -ge 100) { break }
+            try { foreach ($f in [IO.Directory]::GetFiles($d, '*.exe')) { [void]$a.Exes.Add([IO.Path]::GetFileName($f)) } } catch { }
+        }
+        [ordered]@{ name = $a.Name; path = $a.Path; exes = @($a.Exes | Select-Object -First 100) }
+    }
+}
+
+# Family name of an installed package, for checks that read its per-user data. An exact name
+# wins, then a partial one. Ambiguous names give ''. Read from the registry because
+# Get-AppxPackage does not load in every PowerShell 7.
+function Get-HybridPackageFamily {
+    param([AllowNull()][AllowEmptyString()][string]$PackageName, [string[]]$FullNames)
+    if (-not $PackageName) { return '' }
+    if (-not $PSBoundParameters.ContainsKey('FullNames')) {
+        $FullNames = @()
+        try {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages')
+            if ($key) { try { $FullNames = $key.GetSubKeyNames() } finally { $key.Dispose() } }
+        } catch { }
+    }
+    $families = @(foreach ($full in $FullNames) {
+        $part = $full.Split('_')
+        if ($part.Count -eq 5) { $part[0] + '_' + $part[4] }
+    }) | Sort-Object -Unique
+    $exact = @($families | Where-Object { $_.Split('_')[0] -eq $PackageName })
+    if (-not $exact.Count) {
+        $exact = @($families | Where-Object { $_.Split('_')[0].IndexOf($PackageName, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    }
+    if ($exact.Count -eq 1) { return $exact[0] }
+    return ''
 }
 
 function Start-HybridScan {
@@ -453,7 +617,8 @@ function Start-HybridScan {
         [AllowNull()][AllowEmptyString()][string]$ProcessName,
         [scriptblock]$JobStarter,
         [datetime]$Now = [datetime]::Now,
-        [AllowNull()][AllowEmptyString()][string]$PackageName
+        [AllowNull()][AllowEmptyString()][string]$PackageName,
+        [hashtable]$AiConfig
     )
     $layout = Get-HybridLayout -Root $Root
     if (-not [IO.File]::Exists($layout.Module)) { throw 'TCPK module not found (TCPK\TCPK.psd1)' }
@@ -473,11 +638,15 @@ function Start-HybridScan {
     if ([IO.File]::Exists($flag)) { [IO.File]::Delete($flag) }
 
     $params = New-HybridAuditParams -Target $Target -OutDir $outDir -PauseFlag $flag -ScanProfile $ScanProfile -OnlineCve $OnlineCve -ProcessName $ProcessName -PackageName $PackageName
+    $family = Get-HybridPackageFamily $PackageName
+    if ($family) { $params['PackageFamilyName'] = $family }
     $total = Get-HybridCheckTotal -AuditFile $layout.AuditFile -HasProcessName ([bool]$ProcessName)
     $scan = New-HybridScanState -Run $run -OutDir $outDir -Target $Target -Total $total -Now $Now
     $scan['Root'] = $layout.Root
     $scan['PauseFlag'] = $flag
     $scan['Params'] = $params
+    # A copy, so the key stays out of the scan state.
+    if ($AiConfig) { $params = $params.Clone(); $params['_HybridAi'] = $AiConfig }
 
     $starter = $JobStarter
     if (-not $starter) { $starter = { param($sb, $mp, $pp) Start-Job -ScriptBlock $sb -ArgumentList $mp, $pp } }
@@ -545,7 +714,8 @@ function Receive-HybridJobOutput {
     }
     foreach ($o in $data) { if ($null -ne $o) { $lines.Add([string]$o) } }
     foreach ($w in @($warns)) { if ($w) { $lines.Add("LOG`t[warning] " + (Get-HybridSafeText ([string]$w.Message) 1000)) } }
-    foreach ($e in @($errs)) { if ($e) { $lines.Add("LOG`t[job error] " + (Get-HybridSafeText ([string]$e) 1000)) } }
+    # A cancelled worker reports errors with no message; those say nothing.
+    foreach ($e in @($errs)) { if ($e -and [string]$e -notmatch 'following message: \.\s*$') { $lines.Add("LOG`t[job error] " + (Get-HybridSafeText ([string]$e) 1000)) } }
     return $lines.ToArray()
 }
 
@@ -730,6 +900,7 @@ function Step-HybridScan {
         return $out.ToArray()
     }
 
+    Update-HybridWorkerUsage $Scan
     if ($Scan.ProgressDirty -or ($Now - $Scan.LastProgressAt).TotalSeconds -ge 1) {
         $out.Add((New-HybridProgressEvent -Scan $Scan -Now $Now))
         $Scan['ProgressDirty'] = $false
@@ -1224,7 +1395,7 @@ function Remove-HybridEnrichHandle {
     if ($Handle.Disposed) { return $true }
     if (-not (Test-HybridEnrichHandleIdle -Handle $Handle)) { return $false }
     try { $Handle.PowerShell.Dispose() } catch { }
-    try { $Handle.Runspace.Dispose() } catch { }
+    if ($Handle.Runspace) { try { $Handle.Runspace.Dispose() } catch { } }
     $Handle['Disposed'] = $true
     return $true
 }
@@ -1366,6 +1537,230 @@ function Step-HybridEnrichment {
     return $out.ToArray()
 }
 
+# The classic GUI's saved AI settings (llm-config.json). Only the host sees the key.
+function Get-HybridSavedAi {
+    $engine = Get-Module TCPK | Select-Object -First 1
+    if (!$engine) { return $null }
+    try { return (& $engine { Get-TcpkLlmConfig -Force }) } catch { return $null }
+}
+
+function Get-HybridAiConfig {
+    param([hashtable]$Options, $Saved)
+    $provider = @(Get-TcpkLlmProvider | Where-Object Provider -eq $Options.aiProvider)[0]
+    if (!$provider) { throw 'Choose a supported AI provider.' }
+    if (!$Options.aiModel -or $Options.aiModel.Length -gt 200 -or $Options.aiModel -match '[\x00-\x1f]') { throw 'Enter a model name (up to 200 characters).' }
+    $url = [string]$Options.aiUrl
+    if (!$url) { $url = $provider.BaseUrl }
+    $uri = $null
+    if (![uri]::TryCreate($url,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -notin 'http','https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) {
+        throw 'Enter an HTTP or HTTPS base URL without credentials, query or fragment.'
+    }
+    $cloud = $provider.Cloud -or !$uri.IsLoopback
+    if ($cloud -and !$Options.aiConsent) { throw 'Allow sending code to this AI service before continuing.' }
+    $key = [string]$Options.aiKey
+    # A saved key goes only to the endpoint it was saved for.
+    if (!$key -and $Saved -and $Saved.apiKey -and $Saved.provider -eq $provider.Provider) {
+        $savedUrl = if ($Saved.baseUrl) { [string]$Saved.baseUrl } else { $provider.BaseUrl }
+        if ($savedUrl.TrimEnd('/') -eq $url.TrimEnd('/')) { $key = [string]$Saved.apiKey }
+    }
+    if ($provider.NeedsKey -and !$key) { throw 'This AI provider requires an API key.' }
+    if ($key -and $uri.Scheme -eq 'http' -and !$uri.IsLoopback) { throw 'Use an HTTPS URL when sending an API key.' }
+    return @{
+        enabled=$true; provider=$provider.Provider; model=$Options.aiModel
+        baseUrl=$url.TrimEnd('/'); apiKey=$key; temperature=0.1
+        timeoutSeconds=120; redactSecrets=$true; onlyEnrichSeverityAtLeast='MEDIUM'
+        allowCloud=[bool]$cloud
+    }
+}
+
+function Stop-HybridAiTest {
+    param($Context)
+    $job = $Context.AiTest
+    if (!$job) { return }
+    $Context.AiTest = $null
+    if (!(Remove-HybridEnrichHandle $job)) {
+        Stop-HybridEnrichHandle $job
+        $Context.EnrichParked.Add($job)
+    }
+}
+
+function Step-HybridAiTest {
+    param($Context)
+    $job = $Context.AiTest
+    if (!$job) { return }
+    $result = @{ticket=$job.Ticket; ok=$false; models=@(); message='AI test failed. Check the endpoint, model and credentials.'}
+    try {
+        if (([datetime]::UtcNow - $job.Start).TotalSeconds -gt 150) { $result.message='AI test timed out.' }
+        elseif (!$job.Async.IsCompleted) { return }
+        else {
+            $reply = @($job.PowerShell.EndInvoke($job.Async))
+            if ($reply.Count -eq 1 -and $reply[0] -is [hashtable]) {
+                $result.ok = [bool]$reply[0].ok
+                if ($result.ok) { $result.message='AI responded successfully.' }
+                elseif ($reply[0].error) {
+                    $why = [string]$reply[0].error
+                    if ($job.Key) { $why = $why.Replace($job.Key, '[key]') }
+                    $result.message = 'AI test failed. ' + (Get-HybridSafeText $why 400)
+                }
+                $result.models = @($reply[0].models | Where-Object { $_ -is [string] -and $_.Length -le 200 } | Select-Object -First 200)
+            }
+        }
+    } catch { }
+    Stop-HybridAiTest $Context
+    Send-HybridContextEvent -Context $Context -Event (New-HybridEvent -Type 'aiTest' -Data $result)
+}
+
+# Run metadata inspection off the WinForms thread. Only the fixed fields below
+# cross the bridge. Never expand a package into the scan's working directory.
+function Get-HybridIdentityPreview {
+    param([string]$ModulePath, [string]$Target)
+    $ErrorActionPreference = 'Stop'
+    $item = Get-Item -LiteralPath $Target
+    $data = @{ name = ''; running = $false; package = ''; note = ''; fields = @{} }
+    $fields = $data.fields
+    $archive = !$item.PSIsContainer -and $item.Extension -in '.msix','.appx','.msixbundle','.appxbundle','.zip'
+    if ($archive -or $item.PSIsContainer) {
+        $zip = $stream = $reader = $null
+        try {
+            if ($archive) {
+                $data.note = 'Package metadata only. Select the installed folder for runtime and signature details.'
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                $zip = [IO.Compression.ZipFile]::OpenRead($item.FullName)
+                $entry = $zip.GetEntry('AppxManifest.xml')
+                if (!$entry) { $entry = $zip.GetEntry('AppxMetadata/AppxBundleManifest.xml') }
+                if ($entry -and $entry.Length -le 2MB) { $stream = $entry.Open() }
+            } else {
+                $manifest = Join-Path $item.FullName 'AppxManifest.xml'
+                if ([IO.File]::Exists($manifest)) { $stream = [IO.File]::OpenRead($manifest) }
+            }
+            if ($stream) {
+                $settings = New-Object System.Xml.XmlReaderSettings
+                $settings.DtdProcessing = 'Prohibit'
+                $settings.XmlResolver = $null
+                $settings.MaxCharactersInDocument = 2MB
+                $reader = [Xml.XmlReader]::Create($stream, $settings)
+                $doc = New-Object System.Xml.XmlDocument
+                $doc.XmlResolver = $null
+                $doc.Load($reader)
+                $id = $doc.SelectSingleNode('/*[local-name()="Package" or local-name()="Bundle"]/*[local-name()="Identity"]')
+                if ($id) {
+                    $data.package = $id.GetAttribute('Name')
+                    $fields.Name = $data.package
+                    $fields.Version = $id.GetAttribute('Version')
+                    $fields.Publisher = $id.GetAttribute('Publisher')
+                    $fields.Architecture = $id.GetAttribute('ProcessorArchitecture')
+                    $fields.AppType = 'MSIX / AppX ' + $doc.DocumentElement.LocalName
+                    $app = $doc.SelectSingleNode('/*/*[local-name()="Applications"]/*[local-name()="Application"]')
+                    if ($app) { $fields.MainExecutable = [IO.Path]::GetFileName($app.GetAttribute('Executable')) }
+                }
+            }
+        } catch {
+            $data.note = 'Could not read the package manifest.'
+        } finally {
+            if ($reader) { $reader.Dispose() }
+            if ($stream) { $stream.Dispose() }
+            if ($zip) { $zip.Dispose() }
+        }
+        if ($archive) {
+            if (!$fields.Count) { $data.note = 'No readable package identity. Select the extracted folder for more details.' }
+            return $data
+        }
+    }
+    if (!$item.PSIsContainer -and $item.Extension -notin '.exe','.dll') {
+        $data.note = 'Select an application folder, executable or MSIX package for a preview.'
+        return $data
+    }
+    $engine = Import-Module -Name $ModulePath -PassThru -ErrorAction Stop | Where-Object Name -eq TCPK | Select-Object -First 1
+    try {
+        $guess = & $engine { param($p) Get-TcpkProcessNameGuess -Path $p } $Target
+        $data.name = [string]$guess.Name
+        $data.running = [bool]$guess.Running
+    } catch { $data.note = 'Process detection unavailable.' }
+    try {
+        if ($item.PSIsContainer) {
+            $profile = Get-TcpkAppIdentity -Path $Target
+            foreach ($key in 'Name','Version','AppType','Runtime','Architecture','MainExecutable','Publisher','SignatureStatus','Signer') {
+                if ($profile.$key) { $fields[$key] = [string]$profile.$key }
+            }
+            $fields.UiFrameworks = $profile.UiFrameworks -join ', '
+            $binary = if ($fields.MainExecutable -and $fields.MainExecutable -eq [IO.Path]::GetFileName($fields.MainExecutable)) {
+                Join-Path $Target $fields.MainExecutable
+            }
+        } else {
+            # Directory-wide framework heuristics do not apply to a single file.
+            $binary = $item.FullName
+            $fields.MainExecutable = $item.Name
+            $fields.AppType = if ($item.Extension -eq '.exe') { 'Windows executable' } else { 'Windows library' }
+            $fields.Name = $item.BaseName
+            $vi = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+            if ($vi.ProductName) { $fields.Name = $vi.ProductName }
+            $fields.Version = $vi.ProductVersion
+            $fields.Publisher = $vi.CompanyName
+            $pe = & $engine { param($p) Read-TcpkPe -Path $p } $binary
+            if ($pe) {
+                $fields.Architecture = switch ($pe.Machine) {
+                    0x8664 { 'x64' }
+                    0x14C  { 'x86' }
+                    0xAA64 { 'ARM64' }
+                    0x1C0  { 'ARM' }
+                    0x1C4  { 'ARM' }
+                }
+            }
+            if (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue) {
+                $sig = Get-AuthenticodeSignature -LiteralPath $binary
+                $fields.SignatureStatus = [string]$sig.Status
+                if ($sig.SignerCertificate) { $fields.Signer = $sig.SignerCertificate.Subject }
+            }
+        }
+        # Read the assembly manifest without loading or executing the target.
+        if ($binary -and [IO.File]::Exists($binary)) {
+            try {
+                $assembly = [Reflection.AssemblyName]::GetAssemblyName($binary)
+                if ($assembly -and $fields.Runtime -notmatch '\.NET') { $fields.Runtime = '.NET (managed)' }
+            } catch { } # Native binaries have no assembly manifest.
+        }
+    } catch { $data.note = 'Application details unavailable.' }
+    return $data
+}
+
+function Stop-HybridPreview {
+    param($Context)
+    $job = $Context.Preview
+    if (!$job) { return }
+    $Context.Preview = $null
+    if (!(Remove-HybridEnrichHandle $job)) {
+        Stop-HybridEnrichHandle $job
+        $Context.EnrichParked.Add($job)
+    }
+}
+
+function Step-HybridPreview {
+    param($Context)
+    $job = $Context.Preview
+    if (!$job) { return }
+    $reply = @{ ticket = $job.Ticket; fields = @{}; name = ''; running = $false; package = ''; note = '' }
+    try {
+        if (([datetime]::UtcNow - $job.Start).TotalSeconds -gt 45) {
+            $reply.note = 'Preview timed out. You can still enter names manually.'
+        } elseif (!$job.Async.IsCompleted) { return }
+        else {
+            $result = $job.PowerShell.EndInvoke($job.Async)
+            if ($result.Count -ne 1 -or $result[0] -isnot [hashtable]) { throw 'Invalid preview' }
+            $data = $result[0]
+            foreach ($key in 'name','package') {
+                if ($data[$key] -match (Get-HybridConstant 'ProcessNamePattern')) { $reply[$key] = $data[$key] }
+            }
+            $reply.running = [bool]($reply.name -and $data.running)
+            $reply.note = $data.note
+            foreach ($key in $data.fields.Keys) {
+                $reply.fields[$key] = Get-HybridSafeText $data.fields[$key] 240
+            }
+        }
+    } catch { $reply.note = 'Preview unavailable. Check the target and try again.' }
+    Stop-HybridPreview $Context
+    Send-HybridContextEvent -Context $Context -Event (New-HybridEvent -Type 'identity' -Data $reply)
+}
+
 # --- command handlers ---------------------------------------------------------------------
 
 # The state shared by the handlers and the timer tick. Dialogs, folder opening, the event
@@ -1389,6 +1784,8 @@ function New-HybridContext {
     $ctx['EnrichModulePath'] = $EnrichModulePath
     $ctx['EnrichStarter'] = $null
     $ctx['EnrichTimeoutSec'] = 900
+    $ctx['AiTest'] = $null
+    $ctx['Preview'] = $null
     $ctx['Enrich'] = $null
     $ctx['EnrichParked'] = New-Object System.Collections.Generic.List[object]
     $ctx['OnEnrichStarted'] = $null
@@ -1424,6 +1821,39 @@ function Copy-HybridReport {
 }
 
 # Report readers accept only known artifacts directly inside a completed run.
+# Older runs keep elapsed audit time only in the closing audit event. Read
+# a bounded tail and return just the duration and the package check totals.
+function Get-HybridAuditNotes {
+    param([string]$Directory)
+    $notes = @{ durationMs = $null; packageChecks = @() }
+    $path = [IO.Path]::Combine($Directory, 'run.jsonl')
+    try {
+        if (-not [IO.File]::Exists($path) -or ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) { return $notes }
+        $stream = [IO.File]::OpenRead($path)
+        try {
+            if ($stream.Length -gt 65536) { [void]$stream.Seek(-65536, [IO.SeekOrigin]::End) }
+            $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8)
+            try { $tail = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } finally { $stream.Dispose() }
+        foreach ($line in ($tail -split "\n")) {
+            $package = $line -match '"component"\s*:\s*"nuget\.(outdated|deprecation)"'
+            if (-not $package -and ($line -notmatch '"component"\s*:\s*"audit"' -or $line -notmatch 'Audit complete')) { continue }
+            $event = ConvertFrom-HybridJsonText -Json $line
+            if ($package) {
+                if ($event.message -like 'NuGet *check*' -and $notes.packageChecks.Count -lt 4) {
+                    $notes.packageChecks += Get-HybridSafeText $event.message 400
+                }
+                continue
+            }
+            if ($event.component -eq 'audit' -and $event.message -like 'Audit complete*' -and
+                ($event.durationMs -is [int] -or $event.durationMs -is [long]) -and $event.durationMs -ge 0) {
+                $notes.durationMs = $event.durationMs
+            }
+        }
+    } catch { }
+    return $notes
+}
+
 function Read-HybridRunData {
     param([string]$Root, [string]$Run, [string]$Section)
     $names = @{ recon='profile.json'; sbom='sbom.cdx.json'; signing='signing.json'; hardening='hardening.json'; runtime='coverage.json' }
@@ -1440,7 +1870,13 @@ function Read-HybridRunData {
     try {
         if ($stream.Length -gt 8MB) { throw 'Report exceeds the 8 MB viewer limit. Open the output folder instead.' }
         $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true)
-        try { return [ordered]@{ text = $reader.ReadToEnd() } } finally { $reader.Dispose() }
+        try { $result = [ordered]@{ text = $reader.ReadToEnd() } } finally { $reader.Dispose() }
+        if ($Section -eq 'runtime') {
+            $notes = Get-HybridAuditNotes $dir
+            $result['durationMs'] = $notes.durationMs
+            $result['packageChecks'] = @($notes.packageChecks)
+        }
+        return $result
     } finally { $stream.Dispose() }
 }
 
@@ -1500,6 +1936,74 @@ function Get-HybridHandlerTable {
         if ($p) { $r['path'] = [string]$p } else { $r['path'] = $null }
         return $r
     }
+    # The lookup takes seconds, so it runs in the background and the page asks again.
+    $h['getInstalledApps'] = {
+        param($a, $ctx)
+        $job = $ctx['AppSearch']
+        if (-not $job) {
+            $ps = [PowerShell]::Create()
+            try {
+                [void]$ps.AddScript((Get-Command Get-HybridInstalledApps).Definition)
+                $ctx['AppSearch'] = @{ PowerShell = $ps; Async = $ps.BeginInvoke() }
+            } catch { $ps.Dispose(); throw }
+            return @{ pending = $true }
+        }
+        if (-not $job.Async.IsCompleted) { return @{ pending = $true } }
+        $ctx['AppSearch'] = $null
+        try { return @{ pending = $false; apps = @($job.PowerShell.EndInvoke($job.Async)) } } finally { $job.PowerShell.Dispose() }
+    }
+    $h['getAiProviders'] = {
+        param($a,$ctx)
+        $saved = Get-HybridSavedAi
+        $current = @{}
+        if ($saved) { $current = @{provider=[string]$saved.provider; model=[string]$saved.model; baseUrl=[string]$saved.baseUrl; hasKey=[bool]$saved.apiKey} }
+        return @{saved=$current; providers=@(Get-TcpkLlmProvider | Select-Object Provider,DefaultModel,NeedsKey,Cloud,BaseUrl)}
+    }
+    $h['testAi'] = {
+        param($a,$ctx)
+        if (!$ctx.EnrichModulePath) { throw 'the TCPK engine is not available' }
+        $config = Get-HybridAiConfig $a (Get-HybridSavedAi)
+        if ($ctx.EnrichParked.Count -ge 3) { throw 'Previous requests are stopping. Try again shortly.' }
+        Stop-HybridAiTest $ctx
+        $ps = [PowerShell]::Create()
+        try {
+            [void]$ps.AddScript({
+                param($modulePath,$config)
+                $module = Import-Module $modulePath -PassThru -ErrorAction Stop | Where-Object Name -eq TCPK | Select-Object -First 1
+                $config.timeoutSeconds = 60
+                & $module { param($c)
+                    $script:TcpkLlmConfig=[pscustomobject]$c
+                    $script:TcpkLlmCloudEnabled=[bool]$c.allowCloud
+                } $config
+                $test=Test-TcpkLlm 3>$null 6>$null
+                $models=@()
+                if($test.ModelResponds){try{$models=@(Get-TcpkLlmModels -ErrorAction Stop)}catch{}}
+                @{ok=[bool]$test.ModelResponds;models=$models;error=[string]$test.Error}
+            }).AddArgument($ctx.EnrichModulePath).AddArgument($config)
+            $async=$ps.BeginInvoke()
+        } catch { $ps.Dispose(); throw 'Unable to start the AI test.' }
+        $ctx.AiTest=@{Ticket=[guid]::NewGuid().ToString('N');Start=[datetime]::UtcNow;PowerShell=$ps;Runspace=$null;Async=$async;Disposed=$false;Key=$config.apiKey}
+        if($ctx.OnEnrichStarted -is [scriptblock]){& $ctx.OnEnrichStarted $ctx.AiTest}
+        return @{ticket=$ctx.AiTest.Ticket}
+    }
+    $h['detectProcess'] = {
+        param($a, $ctx)
+        $target = Assert-HybridTargetPath $a['target']
+        if (!$ctx.EnrichModulePath) { throw 'the TCPK engine is not available' }
+        if ($ctx.EnrichParked.Count -ge 3) { throw 'Previous requests are stopping. Try again shortly.' }
+        Stop-HybridPreview $ctx
+        $ps = [PowerShell]::Create()
+        try {
+            [void]$ps.AddScript((Get-Command Get-HybridIdentityPreview).Definition).AddArgument($ctx.EnrichModulePath).AddArgument($target)
+            $async = $ps.BeginInvoke()
+        } catch { $ps.Dispose(); throw }
+        $ctx.Preview = @{
+            Ticket = [guid]::NewGuid().ToString('N'); Start = [datetime]::UtcNow
+            PowerShell = $ps; Runspace = $null; Async = $async; Disposed = $false
+        }
+        if ($ctx.OnEnrichStarted -is [scriptblock]) { & $ctx.OnEnrichStarted $ctx.Preview }
+        return @{ ticket = $ctx.Preview.Ticket }
+    }
     $h['getRunData'] = {
         param($a, $ctx)
         Read-HybridRunData -Root $ctx.Root -Run $a['run'] -Section $a['section']
@@ -1510,7 +2014,8 @@ function Get-HybridHandlerTable {
         $target = Assert-HybridTargetPath $a['target']
         $pn = ''
         if ($a.ContainsKey('processName')) { $pn = [string]$a['processName'] }
-        $scan = Start-HybridScan -Root $ctx.Root -Target $target -ScanProfile ([string]$a['profile']) -OnlineCve ([bool]$a['onlineCve']) -ProcessName $pn -PackageName ([string]$a['packageName']) -JobStarter $ctx.JobStarter
+        $ai = if ($a.aiEnabled) { Get-HybridAiConfig $a (Get-HybridSavedAi) } else { $null }
+        $scan = Start-HybridScan -AiConfig $ai -Root $ctx.Root -Target $target -ScanProfile ([string]$a['profile']) -OnlineCve ([bool]$a['onlineCve']) -ProcessName $pn -PackageName ([string]$a['packageName']) -JobStarter $ctx.JobStarter
         $ctx['Scan'] = $scan
         $ctx['LastRun'] = $scan.Run
         Send-HybridContextEvent -Context $ctx -Event (New-HybridStateEvent -Scan $scan)
@@ -1536,6 +2041,13 @@ function Get-HybridHandlerTable {
     # page whether they are pending, ready, failed or off.
     $h['getFindings'] = {
         param($a, $ctx)
+        # No run given: the page has just loaded, so tell it about a scan that is under way.
+        if (-not $a['run'] -and (Test-HybridScanActive $ctx.Scan)) {
+            $e = New-HybridStateEvent -Scan $ctx.Scan
+            $e['data']['counts'] = $ctx.Scan.Counts
+            Send-HybridContextEvent -Context $ctx -Event $e
+            Send-HybridContextEvent -Context $ctx -Event (New-HybridProgressEvent -Scan $ctx.Scan)
+        }
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
         $r = [ordered]@{ run = $null; outDir = $null; complete = $false }
         $r['findings'] = @()
@@ -1651,7 +2163,9 @@ function Invoke-HybridTick {
     }
     foreach ($e in @(Step-HybridEnrichment -Context $Context)) { Send-HybridContextEvent -Context $Context -Event $e }
     $left = Remove-HybridParkedJobs -Context $Context
-    $busy = ($null -ne $Context.Enrich) -or ($Context.EnrichParked.Count -gt 0)
+    Step-HybridAiTest $Context
+    Step-HybridPreview $Context
+    $busy = ($null -ne $Context.AiTest) -or ($null -ne $Context.Preview) -or ($null -ne $Context.Enrich) -or ($Context.EnrichParked.Count -gt 0)
     return [bool]((Test-HybridScanActive $Context.Scan) -or $left -gt 0 -or $busy)
 }
 
@@ -1662,6 +2176,8 @@ function Invoke-HybridTick {
 function Close-HybridContext {
     param([Parameter(Mandatory)][hashtable]$Context)
     Stop-HybridEnrichment -Context $Context -Reason 'the window is closing' -NoEvent
+    Stop-HybridAiTest $Context
+    Stop-HybridPreview $Context
     $busyRunspaces = Remove-HybridParkedEnrichment -Context $Context
     $scan = $Context.Scan
     if ($null -ne $scan) {

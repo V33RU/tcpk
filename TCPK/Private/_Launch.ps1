@@ -8,6 +8,10 @@
 function Get-TcpkMainExePath {
     [CmdletBinding()] param([Parameter(Mandatory)][string]$Dir)
     if (-not (Test-Path -LiteralPath $Dir)) { return $null }
+    if (Test-Path -LiteralPath $Dir -PathType Leaf) {
+        if ([IO.Path]::GetExtension($Dir) -ieq '.exe') { return $Dir }
+        return $null
+    }
     $manifest = $null
     try { $manifest = Read-TcpkAppxManifest -ExpandedPath $Dir } catch { }
     if ($manifest) {
@@ -21,9 +25,10 @@ function Get-TcpkMainExePath {
         } catch { }
     }
     $exes = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -ieq '.exe' })
-    $primary = $exes |
-        Where-Object { $_.BaseName -notmatch '(?i)(setup|install|uninstall|update|crashpad|helper|vc_redist|squirrel)' } |
-        Sort-Object Length -Descending | Select-Object -First 1
+    $apps = @($exes | Where-Object { $_.BaseName -notmatch '(?i)(setup|install|uninstall|update|crashpad|crashreport|createdump|helper|elevate|subprocess|webengineprocess|vc_redist|squirrel)' })
+    $want = (Split-Path $Dir -Leaf) -replace '[^\p{L}\p{Nd}]', ''
+    $primary = $apps | Where-Object { $want -and ($_.BaseName -replace '[^\p{L}\p{Nd}]', '') -ieq $want } | Sort-Object Length -Descending | Select-Object -First 1
+    if (-not $primary) { $primary = $apps | Sort-Object Length -Descending | Select-Object -First 1 }
     if (-not $primary -and $exes.Count) { $primary = $exes | Sort-Object Length -Descending | Select-Object -First 1 }
     if ($primary) { return $primary.FullName }
     return $null

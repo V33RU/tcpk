@@ -366,7 +366,14 @@ function Initialize-HybridCore {
     })
     $core.add_ProcessFailed({
         param($s, $e)
-        try { Write-HostLog ('browser process failed: ' + [string]$e.ProcessFailedKind) } catch { }
+        try {
+            $kind = [string]$e.ProcessFailedKind
+            Write-HostLog ('browser process failed: ' + $kind)
+            if ($kind -eq 'RenderProcessExited' -or $kind -eq 'BrowserProcessExited') {
+                $script:FailKind = $kind
+                [void]$script:Form.BeginInvoke($script:RecoverAction)
+            }
+        } catch { }
     })
 
     # Every request that is not under https://tcpk.local/ gets a 403 from the host. The CSP
@@ -418,6 +425,31 @@ function Invoke-HybridInitFailure {
 }
 $script:InitFailureAction = [System.Action]{ try { Invoke-HybridInitFailure } catch { Write-HostLog ('init failure handler failed: ' + $_.Exception.Message) } }
 
+# Reloads the page after a browser crash. The scan runs in its own process and continues.
+$script:Recoveries = New-Object System.Collections.Generic.List[datetime]
+function Restore-HybridPage {
+    if ($script:Form.IsDisposed) { return }
+    $now = Get-Date
+    [void]$script:Recoveries.RemoveAll([Predicate[datetime]]{ param($t) ($now - $t).TotalMinutes -gt 5 })
+    if ($script:Recoveries.Count -ge 3) {
+        [void](Show-HybridBox ('The page keeps crashing. Close the window and start it again.' + "`r`n`r`nDetails: " + $script:LogPath))
+        return
+    }
+    $script:Recoveries.Add($now)
+    $script:MsgQueue.Clear()
+    if ($script:FailKind -eq 'BrowserProcessExited') {
+        $old = $script:WebView
+        $script:Form.Controls.Remove($old)
+        try { $old.Dispose() } catch { }
+        Add-HybridWebView
+        [void]$script:WebView.EnsureCoreWebView2Async($null)
+    } else {
+        $script:WebView.CoreWebView2.Reload()
+    }
+    Write-HostLog 'page restored'
+}
+$script:RecoverAction = [System.Action]{ try { Restore-HybridPage } catch { Write-HostLog ('restoring the page failed: ' + $_.Exception.Message) } }
+
 # --- 7. Window ----------------------------------------------------------------------------
 $script:Form = New-Object System.Windows.Forms.Form
 $script:Form.Text = $script:HybridTitle
@@ -430,6 +462,7 @@ if ([IO.File]::Exists($iconPath)) {
     try { $script:Form.Icon = New-Object System.Drawing.Icon($iconPath) } catch { Write-HostLog ('icon not loaded: ' + $_.Exception.Message) }
 }
 
+function Add-HybridWebView {
 $script:WebView = New-Object Microsoft.Web.WebView2.WinForms.WebView2
 $props = New-Object Microsoft.Web.WebView2.WinForms.CoreWebView2CreationProperties
 $props.UserDataFolder = $script:Layout.DataDir
@@ -460,6 +493,8 @@ $script:WebView.add_CoreWebView2InitializationCompleted({
         try { [void]$script:Form.BeginInvoke($script:InitFailureAction) } catch { }
     }
 })
+}
+Add-HybridWebView
 
 # Polls the worker and the enrichment runspace on the UI thread. One tick never sleeps,
 # waits or pumps messages.

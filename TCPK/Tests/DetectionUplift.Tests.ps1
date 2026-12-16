@@ -21,6 +21,8 @@ $secretCases = @(
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
+    # GitHub repository advisories have their own suite (CveCoverageGaps.Tests.ps1).
+    Mock Get-TcpkRepoAdvisoryMatches -ModuleName TCPK { }
 }
 
 Describe 'New secret provider rules each detect a real positive' {

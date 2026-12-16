@@ -308,7 +308,7 @@ function Get-TcpkNuGetOutdatedPlan {
 #                  whose package id is not known. It replaces the default lead reason.
 #   -MaxChecks     most version index requests sent; the other ids are counted as Capped
 #   -TimeBudgetSec wall-clock limit for the whole run; the ids not reached by then are counted
-#                  as TimeLimited. 0 (default): 2 s per request allowed by -MaxChecks, at least
+#                  as TimeLimited. 0 (default): 2 s per request to send, at least
 #                  60 s. Each request also gets at most the time that is left.
 #   -TimeoutSec    per-request deadline (Invoke-TcpkNuGetJson)
 # One request per id: every shipped version of that id is judged from the same index. A
@@ -327,9 +327,9 @@ function Invoke-TcpkNuGetOutdatedCheck {
         [int]$TimeoutSec = 8
     )
     if ($MaxChecks -lt 0) { $MaxChecks = 0 }
-    if ($TimeBudgetSec -le 0) { $TimeBudgetSec = [Math]::Max(60, 2 * $MaxChecks) }
     $plan = Get-TcpkNuGetOutdatedPlan -Components $Components -Inferred $Inferred
     $order = @($plan.Order)
+    if ($TimeBudgetSec -le 0) { $TimeBudgetSec = [Math]::Max(60, 2 * [Math]::Min($MaxChecks, $order.Count)) }
     $unusable = $plan.Unusable; $pre = $plan.Prerelease
 
     $outdated = New-Object 'System.Collections.Generic.List[object]'

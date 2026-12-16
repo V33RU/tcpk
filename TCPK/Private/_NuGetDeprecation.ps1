@@ -623,7 +623,7 @@ function Get-TcpkNuGetDeprecationResult {
 #                  known (one DLL looked up under several ids). It replaces the default reason.
 #   -MaxChecks     most registration lookups sent; the rest are counted as Capped
 #   -TimeBudgetSec wall-clock limit for the whole run; the packages not reached by then are
-#                  counted as TimeLimited. 0 (default): 2 s per lookup allowed by -MaxChecks,
+#                  counted as TimeLimited. 0 (default): 2 s per lookup to send,
 #                  at least 120 s. Each request also gets at most the time that is left.
 #   -TimeoutSec    per-request timeout (Invoke-TcpkNuGetJson)
 # Package versions are deduplicated on id and normalized version. A package version that no
@@ -645,7 +645,6 @@ function Invoke-TcpkNuGetDeprecationCheck {
         [int]$TimeoutSec = 8
     )
     if ($MaxChecks -lt 0) { $MaxChecks = 0 }
-    if ($TimeBudgetSec -le 0) { $TimeBudgetSec = [Math]::Max(120, 2 * $MaxChecks) }
     $firstSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($fk in @($First)) { if ($fk) { [void]$firstSet.Add("$fk") } }
 
@@ -691,6 +690,7 @@ function Invoke-TcpkNuGetDeprecationCheck {
                                                     @{ Expression = { $_.Id.ToLowerInvariant() } },
                                                     @{ Expression = { $_.Version } })
 
+    if ($TimeBudgetSec -le 0) { $TimeBudgetSec = [Math]::Max(120, 2 * [Math]::Min($MaxChecks, $todo.Count)) }
     $deprecated = New-Object 'System.Collections.Generic.List[object]'
     $checked = 0; $notFound = 0; $failed = 0; $capped = 0; $timeLimited = 0
     $reason = ''
@@ -856,7 +856,7 @@ function New-TcpkNuGetDeprecationGapFinding {
         }
         if ($late -gt 0) {
             $parts.Add("$late after the time limit of $($Result.TimeBudgetSec) s")
-            $fix.Add('Re-run when api.nuget.org answers faster; the time limit is 2 s per lookup allowed by -MaxDeprecationChecks, at least 120 s.')
+            $fix.Add('Re-run when api.nuget.org answers faster; the time limit is 2 s per lookup, at least 120 s.')
         }
         $what = "In this run $($parts.ToArray() -join ', ')."
     } else {

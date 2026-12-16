@@ -9,7 +9,7 @@
  *    hostile text. The text must arrive as text and no script or img element
  *    may ever be created.
  * 2. bridge.js: id format, reply matching, error replies, timeouts, events.
- * 3. index.html is parsed into the fake DOM and the eight scripts run in a vm
+ * 3. index.html is parsed into the fake DOM and the nine scripts run in a vm
  *    context the way the page loads them. A fake host answers the bridge and
  *    sends events, so startup reference errors and the main flows are caught.
  * 4. Every file in web/js is scanned for forbidden sinks.
@@ -469,7 +469,7 @@ function testRenderers() {
   check('row: 5 cells', row.children.length === 5);
   check('row: rule cell text', row.children[2].textContent === HOSTILE);
   check('row: title cell text', row.children[3].textContent === HOSTILE);
-  check('row: file cell text', row.children[4].textContent === HOSTILE);
+  check('row: file cell text', row.children[4].textContent === HOSTILE.split(/[\\/]/).pop() && row.children[4].getAttribute('title') === HOSTILE);
   check('row: severity badge', row.children[0].textContent === 'HIGH' && row.children[0].firstChild.className === 'sev sev-high');
   check('row: title attr is plain text', row.children[3].getAttribute('title') === HOSTILE);
   check('row: data-index', row.getAttribute('data-index') === '0');
@@ -525,6 +525,8 @@ function testRenderers() {
   check('log line text', log.textContent === HOSTILE && log.childNodes.length === 1 && log.firstChild.nodeType === 3);
   var rr = A.renderRecentRun(HOSTILE, function () {});
   check('recent run text', rr.textContent === HOSTILE);
+  var rn = A.renderRecentRun('My.App_1.2.3.0_x64__abc_2026-12-14_10-14-21').firstChild;
+  check('recent run name and date', rn.children[0].textContent === 'My.App 1.2.3.0' && rn.children[1].textContent === '2026-12-14 10:14');
   var chip = A.renderChip(HOSTILE, 3, true, function () {});
   check('chip text', chip.textContent === HOSTILE + '3' && chip.getAttribute('aria-pressed') === 'true');
   var tiles = A.renderCountTiles({ CRITICAL: 2, HIGH: HOSTILE });
@@ -684,6 +686,56 @@ function visible(el) {
   return true;
 }
 
+async function testDashboard() {
+  const P = loadPage(true), $ = P.byId;
+  const run = 'Demo_2026-12-15_08-00-00';
+  const data = {run, complete:true, recentRuns:[run], findings:[
+    {index:0,severity:'LOW',file:'demo.dll',ruleId:'sample',title:'First issue',confidence:'Inferred'},
+    {index:1,severity:'HIGH',file:'app.exe',ruleId:'demo',title:'Priority item',confidence:'Confirmed'}
+  ]};
+  P.reply(P.last('getFindings'), {run:null,findings:[],recentRuns:[run]});
+  await tick();
+  const loads = () => P.posted.filter(m => m.cmd === 'getFindings' || m.cmd === 'getRunData').length;
+  const atStart = loads();
+  P.win.TCPKApp.VIEWS.forEach(v => $('nav-' + v).click());
+  check('start: no view opens a saved run', loads() === atStart && $('triage-run').textContent === '-');
+  $('nav-dashboard').click();
+  $('dashboard-runs').firstChild.firstChild.click();
+  check('overview: opens a picked run', P.last('getFindings').args.run === run);
+  P.reply(P.last('getFindings'), data);
+  await tick();
+  $('nav-dashboard').click();
+  const messages = P.posted.filter(m => m.cmd === 'getRunData');
+  check('overview: saved data reads', messages.length === 3 && messages.every(m=>m.args.run===run));
+  const checks = [{status:'Ran',durationMs:2300,count:3},{status:'GatedNoProcess',durationMs:0,count:0}];
+  const series = P.win.TcpkDashboard.timeline(checks);
+  check('overview: counts actual work before grouping', JSON.stringify(series) === '[[0,0,0],[2.3,1,3]]');
+  check('overview: no invented timings', !P.win.TcpkDashboard.timeline([{status:'Ran'}]).length);
+  const reply = {runtime:{scanProfile:'Full',totals:{ran:1,total:2},checks},
+    recon:{MainExecutable:'Demo.exe',Architecture:'x64'},sbom:{components:[{type:'file'}]}};
+  for (const m of messages) P.reply(m,{text:JSON.stringify(reply[m.args.section]),durationMs:78000});
+  await tick();
+  check('overview: actual metrics', [0,1,2,3].map(n=>$('metric-'+n).textContent).join('|')==='2|1 / 2|1|1m 18s');
+  check('overview: app identity', $('dashboard-target').textContent==='Demo.exe' && $('audit-platform').textContent==='Windows x64');
+  check('overview: ranked preview', $('preview-rows').firstChild.textContent.includes('Priority item'));
+  $('preview-rows').firstChild.children[1].firstChild.click();
+  check('overview: opens original finding index', !$('view-triage').hidden && P.last('getFinding').args.index === 1);
+  $('nav-dashboard').click();
+  $('preview-filter').click();
+  check('overview: filter focuses triage search', P.doc.activeElement===$('search'));
+  $('nav-dashboard').click();
+  $('audit-export').click();
+  check('overview: export opens format picker', !$('view-report').hidden && $('report-run').textContent === run);
+  $('switch-view').click();
+  $('switch-query').value='first issue';
+  $('switch-query').dispatchEvent(makeEvent('input'));
+  $('switch-results').firstChild.click();
+  check('overview: global finding search', P.last('getFinding').args.index===0 && !$('view-triage').hidden);
+  $('online-cve').checked=false;
+  $('online-cve').dispatchEvent(makeEvent('change'));
+  check('overview: footer tracks next scan', $('online-status').textContent === 'Online CVE disabled');
+}
+
 async function testSharedWorkspace() {
   const P = loadPage(true), $ = P.byId;
   const views = require(path.join(JS,'app.js')).VIEWS;
@@ -694,7 +746,7 @@ async function testSharedWorkspace() {
   for (const v of views) {
     $('nav-' + v).click();
     ctrl('k');
-    check('switcher: ' + v, $('switch-dialog').open && $('switch-results').children.length === 18);
+    check('switcher: ' + v, $('switch-dialog').open && $('switch-results').children.length === 19);
     ctrl('PageDown');
     check('modal locks view: ' + v, !$('view-' + v).hidden);
     $('switch-close').click();
@@ -704,7 +756,7 @@ async function testSharedWorkspace() {
     check('exit: ' + v, $(v === 'hex' ? 'view-hex' : 'main').getAttribute('data-expanded') === 'false');
   }
   ctrl('PageDown');
-  check('shared: wrap forward', !$('view-target').hidden);
+  check('shared: wrap forward', !$('view-dashboard').hidden);
   ctrl('PageUp');
   check('shared: wrap backward', !$('view-edit').hidden);
   $('main').scrollTop = 190;
@@ -984,7 +1036,7 @@ async function testPage() {
   }
   check('page: scripts load without error', true);
   var $ = P.byId;
-  check('page: script order', P.scripts.join() === 'js/render.js,js/bridge.js,js/sha256.js,js/evidence.js,js/compare.js,js/workspace.js,js/hex.js,js/app.js', P.scripts.join());
+  check('page: script order', P.scripts.join() === 'js/render.js,js/bridge.js,js/sha256.js,js/evidence.js,js/compare.js,js/workspace.js,js/hex.js,js/dashboard.js,js/graphs.js,js/app.js', P.scripts.join());
   check('page: globals exported', !!(P.win.TCPKRender && P.win.TCPKBridge && P.win.TCPKApp));
   check('page: banner hidden with bridge', $('bridge-banner').hidden === true);
   check('page: target view shown', visible($('view-target')) && !visible($('view-scan')));
@@ -1025,13 +1077,81 @@ async function testPage() {
   check('inventory: malformed report explained', /Cannot display/.test($('data-signing').textContent));
   $('nav-graph').click();
   check('graph: loaded run', $('data-graph').textContent.indexOf(RUN1) >= 0);
+  var graphs = require(path.join(JS, 'graphs.js'));
+  var cdx = {
+    metadata:{component:{'bom-ref':'root',name:'Application'}},
+    components:[{'bom-ref':'a',name:HOSTILE},{'bom-ref':'b',name:'Shared'}, {'bom-ref':'x',name:'Detached'},
+      {'bom-ref':'b',name:'Duplicate'},{name:'No reference'}],
+    dependencies:[{ref:'root',dependsOn:['a','b','b']},{ref:'a',dependsOn:['b','__proto__',null]},
+      {ref:'b',dependsOn:['a','b']},{ref:'__proto__',dependsOn:['z']},null]
+  };
+  var model = graphs.build(cdx);
+  var entryModel = graphs.build({components:[],metadata:{component:{'bom-ref':'app',properties:[{name:'tcpk:entry-point-ref',value:'exe'}]}},
+    dependencies:[{ref:'lib',dependsOn:['other']},{ref:'exe',dependsOn:['lib']}]});
+  check('map: start at recorded executable without adding edges', entryModel.start.ref === 'exe' && entryModel.links.length === 2);
+  check('map: metadata root', model.start.name === 'Application');
+  check('map: deduplicates edges', model.links.length === 7 && model.start.out.size === 2);
+  check('map: unresolved and repeated references', model.note.includes('Unresolved references: 2') && model.note.includes('Repeated references: 1') && model.note.includes('Invalid entries skipped: 2'));
+  check('map: isolated node retained', model.nodes.get('x').incoming.size === 0);
+  var reachable = graphs.reach(model,model.start,'out',true);
+  check('map: shortest paths', reachable.rows.length === 4 && reachable.rows[1].hops === 1 && reachable.rows[3].hops === 3);
+  check('map: indirect route', graphs.route(reachable.rows[3],'out') === '3 hops via '+HOSTILE+' \u2192 __proto__');
+  var reverse = graphs.reach(model,model.nodes.get('z'),'incoming',true);
+  check('map: reverse route', graphs.route(reverse.rows.find(r=>r.node.ref==='root'),'incoming') === '3 hops via '+HOSTILE+' \u2192 __proto__');
+  check('map: cycle away from focus', !reachable.cycle);
+  check('map: cycle at focus', graphs.reach(model,model.nodes.get('a'),'out',true).cycle);
+  check('map: reverse paths', graphs.reach(model,model.nodes.get('z'),'incoming',true).rows.length === 4);
+  check('map: explicit self reference', graphs.reach(model,model.nodes.get('b'),'out',false).cycle);
+  check('map: empty inventory', !graphs.build({components:[]}).start);
+  var chain = graphs.build({components:[],dependencies:Array.from({length:5000},(_,i)=>({ref:String(i),dependsOn:[String(i+1)]}))});
+  check('map: deep chain traversal is iterative', graphs.reach(chain,chain.start,'out',true).rows.length === 5000);
+  P.key(P.doc.body,'f',{ctrlKey:true});
+  check('graph: search shortcut', P.doc.activeElement.getAttribute('aria-label').includes('Search findings'));
+  P.doc.activeElement.value = 'R-3';
+  P.doc.activeElement.dispatchEvent(makeEvent('input'));
+  check('graph: search filters findings', $('data-graph').textContent.includes('a title') && !$('data-graph').textContent.includes('b title'));
+  $('nav-dependencies').click();
+  P.reply(P.last('getRunData'), {text: JSON.stringify(cdx)});
+  await tick();
+  check('map: safe labels', $('data-dependencies').textContent.includes(HOSTILE));
+  check('map: relationship counts', $('data-dependencies').textContent.includes('Depends on (2)'));
+  $('nav-graph').click();
+  check('graph: search retained', !$('data-graph').textContent.includes('b title'));
+  $('nav-dependencies').click();
+  P.reply(P.last('getRunData'), {text: JSON.stringify({components:[{name:'Local only'}]})});
+  await tick();
+  check('map: fallback has no implied edges', $('data-dependencies').textContent.includes('Inventory only') && !$('data-dependencies').textContent.includes('Used by'));
+  $('nav-graph').click();
+  $('nav-dependencies').click();
+  P.reply(P.last('getRunData'), {text: JSON.stringify({components:[],dependencies:{}})});
+  await tick();
+  check('map: invalid relationships explained', $('data-dependencies').textContent.includes('Invalid CycloneDX'));
   $('nav-target').click();
   $('target-path').value = 'C:\\Demo\\Example.exe';
   $('detect-name').click();
-  check('identity: suggests package and process', $('package-name').value === 'Example' && $('process-name').value === 'Example.exe');
+  P.reply(P.last('detectProcess'), { ticket: 'one' });
+  await tick();
+  P.event('identity', { ticket: 'one', name: 'Example', running: true, fields: { Runtime: '.NET', SignatureStatus: 'NotSigned' } });
+  check('identity: partial preview', /Partial/.test($('identity-note').textContent) && /Unsigned/.test($('identity-preview').textContent) && !$('identity-preview').hidden);
+  await tick();
+  check('identity: suggests package and process', $('package-name').value === 'Example' && $('process-name').value === 'Example' && /is running/.test($('identity-note').textContent));
   $('target-path').value = '';
   $('target-path').dispatchEvent(makeEvent('input'));
   check('identity: clears stale suggestions', !$('package-name').value && !$('process-name').value);
+  check('identity: hides stale metadata', $('identity-preview').hidden && !$('identity-preview').textContent);
+  $('target-path').value = 'C:\\Demo\\New (2).msix';
+  $('detect-name').click();
+  P.reply(P.last('detectProcess'), { ticket: 'two' });
+  await tick();
+  $('process-name').value = 'Manual';
+  P.event('identity', { ticket: 'one', fields: { Name: 'Stale' } });
+  check('identity: ignores late replies', $('identity-preview').hidden);
+  P.event('identity', { ticket: 'two', package: 'Actual.Name', name: 'Guess', fields: { Name: HOSTILE } });
+  check('identity: uses manifest and preserves manual process', $('package-name').value === 'Actual.Name' && $('process-name').value === 'Manual');
+  check('identity: displays literal metadata', $('identity-preview').textContent.includes(HOSTILE));
+  $('target-path').value = '';
+  $('target-path').dispatchEvent(makeEvent('input'));
+  $('process-name').value = '';
   check('inventory: boolean values retained', tools.reportTable('hardening', [{ DLL:'a', CFG:false }]).rows[0][4] === 'false');
   check('inventory: explicit links only', tools.reportTable('dependencies', {components:[], dependencies:[{ref:'a', dependsOn:['b']}]}).rows[0][1] === 'b');
   check('inventory: SHA-256 displayed', tools.reportTable('sbom', {components:[{name:'x',hashes:[{alg:'SHA-256',content:'abc'}]}]}).rows[0][4] === 'abc');
@@ -1039,6 +1159,16 @@ async function testPage() {
   check('inventory: runtime context', runtimeInfo.includes('PID 42') && runtimeInfo.includes('Elevated') && runtimeInfo.includes('Online CVE enabled'));
   check('inventory: name alone does not establish attachment', tools.reportTable('runtime', {checks:[],processAttached:'SyntheticDesk',attachedPid:null}).caption.includes('attachment unconfirmed'));
   check('inventory: runtime coverage', tools.reportTable('runtime', {checks:[{name:'Example', count:0}]}).rows[0][2] === '0');
+  var oldEv = 'nuget.org: Pkg.A 7.1.2 shipped; latest stable 8.25.0; newest 7.x 7.7.3; 1 major(s) behind; package: security';
+  var outdated = tools.outdatedTable([
+    {index:1,ruleId:'deps.nuget-deprecated',title:'x',confidence:'Confirmed',file:'C:\\a\\App.deps.json',evidence:'nuget.org: Pkg.A 7.1.2 deprecated; reasons: Legacy; message: none'},
+    {index:2,ruleId:'deps.nuget-outdated',title:'x',confidence:'Confirmed',file:'C:\\a\\App.deps.json',evidence:oldEv},
+    {index:3,ruleId:'deps.nuget-outdated',title:HOSTILE,evidence:'changed'},
+    {index:4,ruleId:'other',title:'no'}], true, ['NuGet version check: checked 30 of 151 package id(s)']);
+  check('outdated: merges one package', outdated.rows.length === 2 && outdated.rows[0].join('|') === 'Pkg.A|7.1.2|8.25.0|7.7.3|1|Outdated, Deprecated (Legacy)|Confirmed|App.deps.json' && outdated.rows[0].index === 2);
+  check('outdated: unknown evidence keeps the title', outdated.rows[1][0] === HOSTILE);
+  check('outdated: coverage shown', outdated.caption.includes('30 of 151'));
+  check('outdated: offline is not a clean result', tools.outdatedTable([], false).caption.includes('were not checked'));
   var hexApi = require(path.join(JS, 'hex.js'));
   var pickHex = function (file) {
     $('file-hex').files = [file];
@@ -1322,6 +1452,8 @@ async function testPage() {
   check('nav: focus move does not open the view', visible($('view-target')));
   P.key($('nav-scan'), 'ArrowUp');
   P.key($('nav-target'), 'ArrowUp');
+  check('nav: ArrowUp focuses dashboard', P.doc.activeElement === $('nav-dashboard'));
+  P.key($('nav-dashboard'), 'ArrowUp');
   check('nav: ArrowUp wraps to Live Edit', P.doc.activeElement === $('nav-edit'));
   P.key($('nav-edit'), 'Home');
   $('nav-logs').click();
@@ -1359,6 +1491,11 @@ async function testPage() {
   check('display: font applied and saved', P.doc.documentElement.getAttribute('data-ui-font') === 'consolas' && P.store.get('tcpk-hybrid-ui-font') === 'consolas');
   check('display: size applied and saved', P.doc.documentElement.getAttribute('data-ui-size') === '16' && P.store.get('tcpk-hybrid-ui-size') === '16');
 
+  $('ui-accent').value = 'iris';
+  $('ui-accent').dispatchEvent(makeEvent('change'));
+  check('display: accent saved', P.store.get('tcpk-hybrid-ui-accent') === 'iris');
+  $('display-reset').click();
+  check('display: reset saved', P.store.get('tcpk-hybrid-ui-accent') === 'mint' && $('ui-size').value === '14' && $('ui-font').value === 'system' && $('ui-density').value === 'normal');
   // target: pick, validation, start errors
   $('btn-browse-folder').click();
   var pk = P.last('pickTarget');
@@ -1373,10 +1510,19 @@ async function testPage() {
 
   $('target-search').click();
   check('target: picked folder in recent paths', $('path-results').firstChild.textContent === 'C:\\Program Files\\App');
+  P.reply(P.last('getInstalledApps'), { pending: false, apps: [
+    { name: 'Helper <b>', path: 'C:\\Tools\\Helper', exes: ['my7zFM.exe'] },
+    { name: '7-Zip', path: 'C:\\Program Files\\7-Zip', exes: ['7z.exe', '7zFM.exe'] }] });
+  await tick();
+  ['7zfm.exe', '7ZFM'].forEach(function (q) {
+    $('path-query').value = q;
+    $('path-query').dispatchEvent(makeEvent('input'));
+    check('target: installed app by exe ' + q, $('path-results').children.length === 2 && /^7-Zip \(7zFM\.exe\)C:\\Program Files\\7-Zip$/.test($('path-results').firstChild.textContent));
+  });
   $('path-query').value = 'missing';
   $('path-query').dispatchEvent(makeEvent('input'));
   check('target: no matches', !$('path-results').firstChild && /No matching/.test($('path-message').textContent));
-  $('path-query').value = 'PROGRAM';
+  $('path-query').value = 'FILES\\APP';
   $('path-query').dispatchEvent(makeEvent('input'));
   $('target-path').value = '';
   var beforePick = P.posted.length;
@@ -1407,13 +1553,51 @@ async function testPage() {
   await tick();
   check('target: host error shown as text', $('target-error').textContent === HOSTILE && $('btn-start').disabled === false);
 
+  $('ai-enabled').checked = true;
+  $('ai-enabled').dispatchEvent(makeEvent('change'));
+  P.reply(P.last('getAiProviders'), { saved: { provider:'ollama', model:'local-model' }, providers: [
+    { Provider:'claude', DefaultModel:'c1', NeedsKey:true, Cloud:true, BaseUrl:'https://api.example.test' },
+    { Provider:'ollama', DefaultModel:'q', NeedsKey:false, Cloud:false, BaseUrl:'http://localhost:11434/v1' }] });
+  await tick();
+  check('ai: settings shown with saved model', visible($('ai-settings')) && $('ai-model').value === 'local-model' && !visible($('ai-consent-row')));
+  $('ai-url').value = 'http://localhost.evil.test/v1';
+  $('ai-url').dispatchEvent(makeEvent('input'));
+  check('ai: look-alike host needs consent', visible($('ai-consent-row')));
+  $('ai-provider').value = 'claude';
+  $('ai-provider').dispatchEvent(makeEvent('change'));
+  check('ai: cloud needs consent', visible($('ai-consent-row')) && !$('ai-consent').checked && $('ai-model').value === 'c1');
+  nPosts = P.posted.length;
+  $('ai-test').click();
+  check('ai: key required', P.posted.length === nPosts && /API key/.test($('ai-status').textContent));
+  $('ai-key').value = 'test-key';
+  $('btn-start').click();
+  check('ai: scan needs consent', P.posted.length === nPosts && /Allow sending/.test($('target-error').textContent));
+  $('ai-consent').checked = true;
+  $('ai-test').click();
+  var aiReq = P.last('testAi');
+  check('ai: test arguments', aiReq.args.aiProvider === 'claude' && aiReq.args.aiKey === 'test-key' && aiReq.args.aiConsent === true && $('ai-test').disabled);
+  P.reply(aiReq, { ticket:'t1' });
+  await tick();
+  P.event('aiTest', { ticket:'old', ok:true, message:'stale', models:[] });
+  check('ai: ignores stale results', !/stale/.test($('ai-status').textContent));
+  P.event('aiTest', { ticket:'t1', ok:true, message:HOSTILE, models:['m1', HOSTILE] });
+  check('ai: result and models', $('ai-status').textContent.includes(HOSTILE) && $('ai-models').children.length === 2 && !$('ai-test').disabled);
+  $('target-path').value = 'C:\\App';
+  $('btn-start').click();
+  ss = P.last('startScan');
+  check('ai: scan arguments', ss.args.aiEnabled === true && ss.args.aiModel === 'c1' && ss.args.aiKey === 'test-key');
+  P.replyErr(ss, 'stop');
+  await tick();
+  $('ai-enabled').checked = false;
+  $('ai-enabled').dispatchEvent(makeEvent('change'));
+
   $('target-path').value = 'C:\\Program Files\\App';
   $('process-name').value = 'app.exe';
   $('profile').value = 'Full';
   $('online-cve').checked = false;
   $('btn-start').click();
   ss = P.last('startScan');
-  check('target: startScan full args', ss.args.profile === 'Full' && ss.args.onlineCve === false && ss.args.processName === 'app.exe');
+  check('target: startScan full args', ss.args.profile === 'Full' && ss.args.onlineCve === false && ss.args.processName === 'app.exe' && !('aiKey' in ss.args));
   var RUN2 = 'App_2026-12-11_11-00-00';
   P.reply(ss, { run: RUN2, outDir: 'C:\\tcpk\\work\\out\\' + RUN2, total: 110 });
   await tick();
@@ -1426,13 +1610,16 @@ async function testPage() {
   // events
   P.event('state', { state: 'starting', run: RUN2, outDir: 'C:\\o', target: HOSTILE });
   check('scan: target as text', $('scan-target').textContent === HOSTILE);
-  P.event('progress', { done: 5, total: 110, percent: 4, phase: 'checks', currentCheck: HOSTILE, elapsedSec: 30, etaSec: 630 });
+  P.event('progress', { done: 5, total: 110, percent: 4, phase: 'checks', currentCheck: HOSTILE, elapsedSec: 30, activeSec: 25, cpuPercent: 12.3, ramMiB: 102.4, peakMiB: 125, etaSec: 630 });
   check('scan: progress count', $('scan-count').textContent === '5 / 110 checks');
   check('scan: percent', $('scan-percent').textContent === '4%' && $('scan-progress').value === 4);
   check('scan: current check text', $('scan-current').textContent === HOSTILE);
   check('scan: eta', $('scan-eta').textContent === '10:30');
+  check('scan: footer worker usage', !$('live-usage').hidden && $('live-usage').textContent.includes('12.3%') && $('live-usage').textContent.includes('0:30'));
+  check('scan: worker stats', $('worker-ram').textContent === '102 MiB' && $('worker-peak').textContent === '125 MiB' && $('worker-meter').value === 12.3 && $('scan-active').textContent === '0:25');
   check('scan: elapsed', $('scan-elapsed').textContent === '0:30');
   P.event('progress', { done: 5, total: 110, percent: 2, phase: 'checks', currentCheck: '', elapsedSec: 31, etaSec: null });
+  check('scan: unavailable usage', $('worker-cpu').textContent === '-' && $('worker-meter').hidden);
   check('scan: percent never goes back', $('scan-percent').textContent === '4%');
   check('scan: empty currentCheck keeps last', $('scan-current').textContent === HOSTILE);
   check('scan: eta null shows dash', $('scan-eta').textContent === '-');
@@ -1447,10 +1634,10 @@ async function testPage() {
   P.reply(ps, { paused: true });
   await tick();
   P.event('state', { state: 'pausing', run: RUN2 });
-  check('scan: still Pausing... in pausing state', $('btn-pause').textContent === 'Pausing...');
+  check('scan: a pending pause can be undone', $('btn-pause').textContent === 'Resume' && !$('btn-pause').disabled);
   P.event('state', { state: 'paused', run: RUN2 });
   check('scan: Resume after paused', $('btn-pause').textContent === 'Resume' && $('btn-pause').disabled === false && $('scan-state').textContent === 'Paused');
-  check('scan: ticker stops while paused', P.timers.intervals.every(function (t) { return !t.live; }));
+  check('scan: wall clock continues while paused', P.timers.intervals.some(function (t) { return t.live; }));
   $('btn-pause').click();
   ps = P.last('pauseScan');
   check('scan: resume posted', ps.args.paused === false && $('btn-pause').textContent === 'Resuming...');
@@ -1523,15 +1710,17 @@ async function testPage() {
   check('scan: done summary', $('scan-done-text').textContent === 'Scan cancelled.' && visible($('scan-done')));
   check('scan: done error as text', $('scan-error').textContent === 'Error: ' + HOSTILE);
   check('scan: counts from done', $('count-info').textContent === '1');
+  check('scan: footer clears', $('live-usage').hidden && !$('live-usage').textContent);
   check('scan: ticker stopped', P.timers.intervals.every(function (t) { return !t.live; }));
   check('scan: start enabled again', $('btn-start').disabled === false);
   var g2 = P.last('getFindings');
   check('scan: done loads findings of the run', g2 && g2.args.run === RUN2);
   P.reply(g2, { run: RUN2, outDir: 'C:\\o', complete: false, findings: [], recentRuns: [RUN2, RUN1] });
   await tick();
-  check('scan: Open in Triage offered', !$('btn-open-triage').hidden);
-  $('btn-open-triage').click();
-  check('triage: no findings yet state', visible($('view-triage')) && $('triage-status').textContent === 'No findings yet: this run has not written findings.json.' && $('triage-main').hidden);
+  check('scan: Open in Triage not offered without saved findings', $('btn-open-triage').hidden);
+  check('scan: partial counts kept', $('report-counts').children[0].textContent.indexOf('1') === 0 && !$('report-partial').hidden);
+  $('nav-triage').click();
+  check('triage: no findings yet state', visible($('view-triage')) && $('triage-status').textContent === 'This scan did not finish, so it has no saved findings.' && $('triage-main').hidden);
   check('triage: selection cleared for new run', $('detail-empty').textContent.indexOf('Select a finding') === 0);
   P.key(P.doc.body, '4', { altKey: true });
   check('prove: empty state after run change', visible($('prove-empty')) && $('prove-empty').textContent === 'Select a finding in Triage first.');
@@ -1564,7 +1753,7 @@ async function testPage() {
   check('page: junk events handled', true);
 
   var scripts = allElements(P.doc.body).filter(function (e) { return e.localName === 'script'; });
-  check('page: only the 8 parsed scripts exist', scripts.length === 8 && scripts.every(function (s) { return s.hasAttribute('src') && s.textContent === ''; }));
+  check('page: only the 10 parsed scripts exist', scripts.length === 10 && scripts.every(function (s) { return s.hasAttribute('src') && s.textContent === ''; }));
   check('page: no img element exists', allElements(P.doc).every(function (e) { return e.localName !== 'img'; }));
   noScriptOrImg(P.doc, 'page');
 
@@ -1644,6 +1833,7 @@ async function testReviewFixes() {
   cat.focus();
   cat.click();
   check('fix: category chip in place', inDoc(P, cat) && cat.getAttribute('aria-pressed') === 'true');
+  check('fix: category count shown', $('cat-summary').textContent === 'Category (1 selected)');
   cat.click();
   chip.click();
   check('fix: chips released in place', chip.getAttribute('aria-pressed') === 'false' && cat.getAttribute('aria-pressed') === 'false');
@@ -1901,7 +2091,7 @@ var SINKS = [
 
 function testStatic() {
   var files = fs.readdirSync(JS).filter(function (f) { return /\.js$/.test(f); });
-  check('static: web/js holds the eight scripts', ['app.js', 'bridge.js', 'sha256.js', 'evidence.js', 'compare.js', 'workspace.js', 'hex.js', 'render.js'].every(function (f) { return files.indexOf(f) >= 0; }), files.join());
+  check('static: web/js holds the ten scripts', ['app.js', 'bridge.js', 'sha256.js', 'evidence.js', 'compare.js', 'workspace.js', 'hex.js', 'dashboard.js', 'graphs.js', 'render.js'].every(function (f) { return files.indexOf(f) >= 0; }), files.join());
   files.forEach(function (f) {
     var text = fs.readFileSync(path.join(JS, f), 'utf8');
     var lines = text.split('\n');
@@ -1947,6 +2137,7 @@ process.on('exit', function () {
     ['renderers', testRenderers],
     ['bridge', testBridge],
     ['page', testPage],
+    ['dashboard', testDashboard],
     ['shared workspace', testSharedWorkspace],
     ['workspace', testWorkspace],
     ['comparison', testComparison],

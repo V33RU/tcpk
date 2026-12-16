@@ -6,7 +6,9 @@ function Export-TcpkSbom {
 .DESCRIPTION
     Inventories every PE (EXE/DLL) shipped under -Path and emits a CycloneDX JSON
     SBOM: name, version, publisher, SHA-256 hash, and a purl per component. This
-    is a standard deliverable for compliance and feeds CVE/dependency tracking.
+    includes direct static relationships between shipped files from PE imports,
+    delay imports and .NET assembly references. Missing links do not establish
+    that a file has no dependencies.
 
 .PARAMETER Path
     Install directory (or single file). The PE inventory is built from this.
@@ -21,6 +23,11 @@ function Export-TcpkSbom {
 
 .PARAMETER Profile
     Optional Get-TcpkTargetProfile object (drives metadata.component = the app).
+
+.PARAMETER ProcessName
+    Optional running application name. Records a snapshot of loaded shipped modules
+    only for processes whose executable exactly matches the inventory. Observed
+    edges represent process membership, not loader attribution or continuous tracing.
 
 .PARAMETER CveLookup
     Optional Get-TcpkCveLookupSummary output, the same object the HTML report gets. Its State
@@ -38,10 +45,30 @@ function Export-TcpkSbom {
         [Parameter(Mandatory)][string]$OutFile,
         [object]$Profile = $null,
         [object[]]$CveMatches = @(),
-        [object]$CveLookup = $null
+        [object]$CveLookup = $null,
+        [string]$ProcessName = ''
     )
 
     $inventory = if ($PSCmdlet.ParameterSetName -eq 'FromComponents') { @($Components) } else { @(Get-TcpkSbomComponents -Path $Path) }
+
+    # Distinct files can have the same package name and version. Keep the
+    # original reference where possible, without modifying a caller's inventory.
+    $usedRefs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $suffixes = @{}
+    $inventory = @(foreach ($item in $inventory) {
+        $base = [string]$item.BomRef
+        if (!$base) { $base = "$($item.Name)@$($item.Version)" }
+        $key = $base
+        while (!$usedRefs.Add($key)) {
+            $suffixes[$base] = 1 + [int]$suffixes[$base]
+            $key = "$base#$($suffixes[$base])"
+        }
+        if ($key -cne $item.BomRef) {
+            $copy = $item | Select-Object * -ExcludeProperty BomRef
+            $copy | Add-Member -NotePropertyName BomRef -NotePropertyValue $key
+            $copy
+        } else { $item }
+    })
 
     # NB: local name must differ from the [object[]]$Components parameter -- PS vars
     # are case-insensitive, so reusing $components would coerce this List into a
@@ -67,11 +94,21 @@ function Export-TcpkSbom {
     # metadata.component = the application itself
     $appComp = $null
     if ($Profile) {
+        $appRef = "$($Profile.Name)@$($Profile.Version)"
+        while ($usedRefs.Contains($appRef)) { $appRef = 'app:' + $appRef }
         $appComp = [ordered]@{
             type      = 'application'
-            'bom-ref' = "$($Profile.Name)@$($Profile.Version)"
+            'bom-ref' = $appRef
             name      = "$($Profile.Name)"
             version   = "$($Profile.Version)"
+        }
+        # Keep the application descriptor separate from its entry binary.
+        # A profile selection is navigation metadata, not an imported library.
+        if ($Profile.MainExecutable) {
+            $entry = @($inventory | Where-Object { [IO.Path]::GetFileName($_.Path) -eq $Profile.MainExecutable })
+            if ($entry.Count -eq 1) {
+                $appComp.properties = @([ordered]@{ name = 'tcpk:entry-point-ref'; value = $entry[0].BomRef })
+            }
         }
         if ($Profile.Publisher) { $appComp.publisher = "$($Profile.Publisher)" }
     }
@@ -92,6 +129,28 @@ function Export-TcpkSbom {
     # NOTE: assigning a List[object] via @(...) INSIDE the [ordered]@{} literal
     # throws "Argument types do not match" in PS 5.1 -- set it via the indexer instead.
     $bom['components'] = @($cdxComps.ToArray())
+    $links = @(Get-TcpkSbomDependencies -Inventory $inventory)
+    $runtime = Get-TcpkSbomRuntimeDependencies -Inventory $inventory -ProcessName $ProcessName
+    $merged = @{}
+    foreach ($edge in @($links) + @($runtime.Rows)) {
+        if (!$merged.ContainsKey($edge.ref)) {
+            $merged[$edge.ref] = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        }
+        foreach ($target in $edge.dependsOn) { [void]$merged[$edge.ref].Add($target) }
+    }
+    $links = @(foreach ($ref in @($merged.Keys | Sort-Object -CaseSensitive)) {
+        if ($merged[$ref].Count) { [ordered]@{ ref=$ref; dependsOn=@($merged[$ref] | Sort-Object -CaseSensitive) } }
+    })
+    if ($links.Count) { $bom['dependencies'] = $links }
+    foreach ($comp in $cdxComps) {
+        $observations = @($runtime.Rows | Where-Object { $_.ref -ceq $comp.'bom-ref' })
+        if ($observations.Count) {
+            $comp.properties += [ordered]@{
+                name='tcpk:runtime-modules'
+                value=(ConvertTo-Json -InputObject $observations -Depth 5 -Compress)
+            }
+        }
+    }
 
     # CVE-LOOKUP PROVENANCE. An SBOM is a machine-readable artifact another pipeline ingests
     # as truth, and in CycloneDX an absent or empty vulnerabilities[] reads as "checked,
@@ -142,6 +201,7 @@ function Export-TcpkSbom {
     # Matching can finish while the KEV list fails: a KEV flag absent from a match is then unknown.
     if ($lk -and $lk.KevFailed) { $props.Add([ordered]@{ name = 'tcpk:kev-lookup'; value = 'failed' }) }
     if (-not $bom.metadata.Contains('properties')) { $bom.metadata['properties'] = @() }
+    $props.Add([ordered]@{ name='tcpk:runtime-dependencies'; value=$runtime.State })
     $bom.metadata['properties'] = @($props.ToArray())
 
     # CycloneDX vulnerabilities array: TCPK's own CVE matches, linked to the affected

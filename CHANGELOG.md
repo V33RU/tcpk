@@ -4,6 +4,19 @@ Release history for TCPK. Newest first.
 
 ## Unreleased
 
+Hybrid GUI: the page recovers after a browser crash while the scan keeps running, a pending pause can
+be undone, and an unfinished run shows partial counts. Cleaner header, menu, run list and triage table. A new
+Outdated tab lists old and deprecated packages. Scans now check up to 1000 NuGet packages for both
+(was 30 and 60). The hybrid GUI can AI-verify findings. Target search finds installed apps by app or exe name.
+Each window starts empty; saved runs open only when picked.
+
+Auto-detect in both GUIs picks the running process, else the main exe, including in subfolders.
+
+CVE matching now finds SQLite in an `e_sqlite3.dll` with no file version, and NuGet advisories
+published only on the package's GitHub repository (`-SkipRepoAdvisories` turns that off). A native
+library with no readable version is a warning, not a silent skip. The .NET runtime lead lists every
+advisory.
+
 CVSS scores only proven findings. The score used to come from the severity badge alone, so an
 unverified pattern match badged HIGH printed "8.5 (High)" exactly like a proven bug, and so did
 a hit the IL prover had already marked a likely false positive. Now only a finding whose

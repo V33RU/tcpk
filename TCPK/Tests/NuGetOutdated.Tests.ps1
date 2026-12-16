@@ -20,6 +20,8 @@ BeforeAll {
     $script:repo = Split-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) -Parent
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
+    # GitHub repository advisories have their own suite (CveCoverageGaps.Tests.ps1).
+    Mock Get-TcpkRepoAdvisoryMatches -ModuleName TCPK { }
 
     Mock Invoke-TcpkNuGetHttpGet -ModuleName TCPK { throw 'network must not be used (test)' }
     Mock Invoke-WebRequest -ModuleName TCPK { throw 'network must not be used (test)' }
@@ -680,20 +682,26 @@ Describe 'the run over all packages (Invoke-TcpkNuGetOutdatedCheck)' {
         $r.Line.Text | Should -Be ('NuGet version check: checked 1 of 3 package id(s): 0 outdated package version(s), 0 not on nuget.org, 0 not answered, ' +
                                    '0 not checked (cap 30), 2 not checked (time limit 1 s)')
     }
-    It 'the default time limit is 2 s per allowed request, at least 60 s, and a request gets the per-request timeout when that is less' {
+    It 'the default time limit is 2 s per request to send, at least 60 s, and a request gets the per-request timeout when that is less' {
         $r = InModuleScope TCPK {
             $script:TcpkTestTo = New-Object 'System.Collections.Generic.List[int]'
             Mock Invoke-TcpkNuGetJson { $script:TcpkTestTo.Add($TimeoutSec); Invoke-TcpkTestFlatFake -Uri $Uri }
             $c = @(@{ Name = 'Newtonsoft.Json'; Version = '13.0.3'; File = 'App.deps.json' })
             Invoke-TcpkNuGetOutdatedCheck -Components $c
             $a = (Get-TcpkNuGetOutdatedResult).TimeBudgetSec
-            Invoke-TcpkNuGetOutdatedCheck -Components $c -MaxChecks 45
+            Invoke-TcpkNuGetOutdatedCheck -Components $c -MaxChecks 1000
             $b = (Get-TcpkNuGetOutdatedResult).TimeBudgetSec
             Invoke-TcpkNuGetOutdatedCheck -Components $c -MaxChecks 0
             $z = (Get-TcpkNuGetOutdatedResult).TimeBudgetSec
-            @{ Budgets = @($a, $b, $z); To = $script:TcpkTestTo.ToArray(); Line = (Format-TcpkNuGetOutdatedSummary -Result (Get-TcpkNuGetOutdatedResult)).Text }
+            $many = @(1..50 | ForEach-Object { @{ Name = "Budget.Pkg$_"; Version = '1.0.0'; File = 'App.deps.json' } })
+            $to = $script:TcpkTestTo.ToArray()
+            $line = (Format-TcpkNuGetOutdatedSummary -Result (Get-TcpkNuGetOutdatedResult)).Text
+            Mock Invoke-TcpkNuGetJson { $null }
+            Invoke-TcpkNuGetOutdatedCheck -Components $many -MaxChecks 1000
+            $m = (Get-TcpkNuGetOutdatedResult).TimeBudgetSec
+            @{ Budgets = @($a, $b, $z, $m); To = $to; Line = $line }
         }
-        $r.Budgets | Should -Be @(60, 90, 60)
+        $r.Budgets | Should -Be @(60, 60, 60, 100)
         $r.To | Should -Be @(8, 8)
         $r.Line | Should -Not -Match 'time limit'
     }
@@ -741,7 +749,7 @@ Describe 'Get-TcpkCveMatches' {
         @($on.Calls | ForEach-Object { ($_ -split '/')[-2] }) | Should -Be @(
             'azure.identity', 'microsoft.aspnetcore.authentication.jwtbearer', 'microsoft.identitymodel.tokens',
             'microsoft.web.webview2', 'system.security.cryptography.protecteddata', 'newtonsoft.json')
-        ($on.Info -join ' | ') | Should -Match ([regex]::Escape('[TCPK] NuGet version check (api.nuget.org): 6 package id(s) to look up, at most 30. Only the package id is sent to api.nuget.org'))
+        ($on.Info -join ' | ') | Should -Match ([regex]::Escape('[TCPK] NuGet version check (api.nuget.org): 6 package id(s) to look up, at most 1000. Only the package id is sent to api.nuget.org'))
 
         $off.Calls.Count | Should -Be 0
         $off.Old.Ran | Should -BeFalse
@@ -809,7 +817,7 @@ Describe 'Get-TcpkCveMatches' {
         @($r.Calls | ForEach-Object { ($_ -split '/')[-2] }) | Should -Be @('dapper', 'newtonsoft.json')
         $line = @($r.Info | Where-Object { $_ -like '*NuGet version check*' })
         $line.Count | Should -Be 1
-        $line[0] | Should -Be ('[TCPK] NuGet version check (api.nuget.org): 2 package id(s) to look up, at most 30; not looked up: ' +
+        $line[0] | Should -Be ('[TCPK] NuGet version check (api.nuget.org): 2 package id(s) to look up, at most 1000; not looked up: ' +
                                '2 id(s) shipped only as prerelease versions (never compared); 2 component(s) with no NuGet id or version to send. ' +
                                'Only the package id is sent to api.nuget.org; an id read from a DLL is its assembly name.')
         $r.Old.Candidates | Should -Be 2
@@ -1079,7 +1087,7 @@ Describe 'module load, parameters and the front ends' {
         # TCPK.psm1 dot-sources every TCPK\Private\*.ps1; a dot-source of its own would load it twice.
         (Get-Content -Raw -LiteralPath (Join-Path $script:repo 'TCPK/TCPK.psm1')) | Should -Not -Match '_NuGetMeta'
     }
-    It 'Get-TcpkCveMatches and Invoke-TcpkAudit take the new parameters with a default of 30' {
+    It 'Get-TcpkCveMatches and Invoke-TcpkAudit take the new parameters with a default of 1000' {
         foreach ($cmd in 'Get-TcpkCveMatches', 'Invoke-TcpkAudit') {
             $p = (Get-Command $cmd).Parameters['MaxOutdatedChecks']
             $p | Should -Not -BeNullOrEmpty
@@ -1091,9 +1099,9 @@ Describe 'module load, parameters and the front ends' {
         }
         (Get-Command Get-TcpkCveMatches).Parameters['SkipOutdatedCheck'].SwitchParameter | Should -BeTrue
         $d = (Get-Command Get-TcpkCveMatches).ScriptBlock.Ast.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'MaxOutdatedChecks' }
-        "$($d.DefaultValue)" | Should -Be '30'
+        "$($d.DefaultValue)" | Should -Be '1000'
         $a = (Get-Command Invoke-TcpkAudit).ScriptBlock.Ast.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'MaxOutdatedChecks' }
-        "$($a.DefaultValue)" | Should -Be '30'
+        "$($a.DefaultValue)" | Should -Be '1000'
     }
     It 'the MCP CVE tool skips the version check, and the MCP audit tool names it' {
         $mcp = Get-Content -Raw -LiteralPath (Join-Path $script:repo 'Start-TcpkMcpServer.ps1')

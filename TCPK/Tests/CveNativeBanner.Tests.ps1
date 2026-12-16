@@ -7,6 +7,8 @@
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
+    # GitHub repository advisories have their own suite (CveCoverageGaps.Tests.ps1).
+    Mock Get-TcpkRepoAdvisoryMatches -ModuleName TCPK { }
 
     $script:work = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-cveb-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $script:work -Force | Out-Null

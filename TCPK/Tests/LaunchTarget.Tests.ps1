@@ -22,6 +22,41 @@ Describe 'Get-TcpkMainExePath' {
     }
 }
 
+Describe 'Process name detection' {
+    BeforeAll {
+        function New-TestApp([string]$Name, [hashtable]$Exes) {
+            $d = Join-Path $script:work $Name
+            foreach ($k in $Exes.Keys) {
+                $f = Join-Path $d $k
+                New-Item -ItemType Directory -Path (Split-Path $f) -Force | Out-Null
+                [IO.File]::WriteAllBytes($f, (New-Object byte[] $Exes[$k]))
+            }
+            $d
+        }
+        function Get-Guess([string]$P) { InModuleScope TCPK -Parameters @{ p = $P } { param($p) Get-TcpkProcessNameGuess -Path $p } }
+    }
+    It 'prefers the exe named like the folder over a larger one' {
+        (Get-Guess (New-TestApp 'My Tool' @{ 'MyTool.exe' = 10; 'engine.exe' = 900 })).Name | Should -Be 'MyTool'
+    }
+    It 'finds an exe in a subfolder and skips helpers' {
+        (Get-Guess (New-TestApp 'Vendor1' @{ 'a\createdump.exe' = 900; 'bin\Viewer.exe' = 10 })).Name | Should -Be 'Viewer'
+    }
+    It 'uses the target itself when it is an exe, and nothing for a package file' {
+        $d = New-TestApp 'Vendor2' @{ 'One.exe' = 10; 'Two.exe' = 900; 'p.msix' = 5 }
+        (Get-Guess (Join-Path $d 'One.exe')).Name | Should -Be 'One'
+        (Get-Guess (Join-Path $d 'p.msix')).Name | Should -Be ''
+    }
+    It 'prefers the running main exe over another running exe' {
+        $d = New-TestApp 'Zed' @{ 'Agent.exe' = 900; 'Zed.exe' = 10 }
+        $r = InModuleScope TCPK -Parameters @{ d = $d } { param($d)
+            Mock Get-Process { [pscustomobject]@{ ProcessName = 'Agent'; Id = 1 }; [pscustomobject]@{ ProcessName = 'Zed'; Id = 2 } }
+            Mock Get-TcpkProcessImagePath { Join-Path $d "$($Process.ProcessName).exe" }
+            Get-TcpkProcessNameGuess -Path $d }
+        $r.Name | Should -Be 'Zed'
+        $r.Running | Should -BeTrue
+    }
+}
+
 Describe 'Start/Stop-TcpkTargetProcess' {
     It 'launches a benign process and then stops it' -Skip:($IsWindows -eq $false) {
         $bat = Join-Path $script:work 'sleeper.cmd'
