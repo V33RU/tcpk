@@ -1342,6 +1342,21 @@ async function testPage() {
   check('triage: search covers evidence from the summary row', order() === '1', order());
   P.key(search, 'Escape');
 
+  // AI query row
+  check('triage: ai query row visible when findings loaded', !$('ai-query-row').hidden);
+  check('triage: ai query input exists', $('ai-query').localName === 'input');
+  check('triage: ai query button exists', $('ai-query-btn').localName === 'button');
+  check('triage: ai query answer hidden initially', $('ai-query-answer').hidden);
+  $('ai-query').value = 'Which findings are critical?';
+  $('ai-query-btn').click();
+  var qf = P.last('queryFindings');
+  check('triage: query sends question', qf && qf.args.question === 'Which findings are critical?');
+  check('triage: query button disabled while pending', $('ai-query-btn').disabled);
+  P.reply(qf, { answer: 'There is 1 critical finding.' });
+  await tick();
+  check('triage: query answer shown', !$('ai-query-answer').hidden && $('ai-query-answer').textContent === 'There is 1 critical finding.');
+  check('triage: query button re-enabled', !$('ai-query-btn').disabled);
+
   // keyboard: Alt+3 opens triage and focuses heading; '/' focuses search
   P.key(P.doc.body, '3', { altKey: true });
   check('nav: Alt+3 opens Triage', visible($('view-triage')) && P.doc.activeElement === $('h-triage'));

@@ -276,6 +276,12 @@
           <input type="search" id="search" class="grow" spellcheck="false" autocomplete="off" placeholder="Title, rule, file or evidence. Press / to focus, Esc to clear.">
           <span id="triage-count" class="muted" role="status"></span>
         </div>
+        <div class="row" id="ai-query-row" hidden>
+          <label for="ai-query" class="label">Ask AI</label>
+          <input type="text" id="ai-query" class="grow" spellcheck="false" autocomplete="off" placeholder="Ask a question about these findings...">
+          <button type="button" id="ai-query-btn" class="btn">Ask</button>
+        </div>
+        <div id="ai-query-answer" class="block" hidden></div>
       </div>
       <p id="triage-status" class="empty">No run loaded. Start a scan, or open a recent run from Target.</p>
       <div id="triage-main" class="triage-grid" hidden>

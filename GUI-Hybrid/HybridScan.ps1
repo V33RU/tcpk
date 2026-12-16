@@ -2077,6 +2077,15 @@ function Get-HybridHandlerTable {
         $text = Invoke-TcpkLlmNarrative -Finding $d
         return [ordered]@{ narrative = $text }
     }
+    $h['queryFindings'] = {
+        param($a, $ctx)
+        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
+        if ($null -eq $t) { throw 'no run is loaded' }
+        $set = Get-HybridFindingSet -RunDir $t.Dir -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
+        if ($null -eq $set -or $set.Raw.Count -eq 0) { throw 'no findings to query' }
+        $text = Invoke-TcpkLlmQuery -Question $a['question'] -Findings $set.Raw
+        return [ordered]@{ answer = $text }
+    }
     $h['openOutputFolder'] = {
         param($a, $ctx)
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a

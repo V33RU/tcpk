@@ -2038,6 +2038,7 @@
       R.setText(status, msg);
       status.hidden = !msg;
       byId('triage-main').hidden = !t.run || !t.findings.length;
+      byId('ai-query-row').hidden = !t.run || !t.findings.length;
       R.setText(byId('triage-count'), t.findings.length ? rows.length + ' of ' + t.findings.length + ' shown' : '');
       Object.keys(SORT_KEYS).forEach(function (k) {
         var th = byId('th-' + k);
@@ -2376,6 +2377,32 @@
         if (t.sortKey === k) { t.sortDir = t.sortDir === 'asc' ? 'desc' : 'asc'; } else { t.sortKey = k; t.sortDir = SORT_KEYS[k].dir; }
         renderTable();
       });
+    });
+
+    var queryInput = byId('ai-query');
+    var queryBtn = byId('ai-query-btn');
+    var queryAnswer = byId('ai-query-answer');
+    function submitQuery() {
+      var q = str(queryInput.value);
+      if (!q) { return; }
+      queryBtn.disabled = true;
+      queryBtn.textContent = 'Thinking...';
+      queryAnswer.hidden = true;
+      var args = { question: q };
+      if (S.tri.run) { args.run = S.tri.run; }
+      bridge.request('queryFindings', args).then(function (r) {
+        R.setText(queryAnswer, (r && r.answer) ? r.answer : 'No answer returned.');
+      }, function (err) {
+        R.setText(queryAnswer, 'Error: ' + errText(err));
+      }).then(function () {
+        queryAnswer.hidden = false;
+        queryBtn.disabled = false;
+        queryBtn.textContent = 'Ask';
+      });
+    }
+    queryBtn.addEventListener('click', submitQuery);
+    queryInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); submitQuery(); }
     });
 
     byId('btn-open-folder').addEventListener('click', openFolder);
