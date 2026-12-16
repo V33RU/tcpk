@@ -188,6 +188,10 @@ function Get-HybridCommandSpec {
             index = @{ Type = 'int'; Required = $true; Min = 0 }
             run   = $run
         }
+        explainFinding = @{
+            index = @{ Type = 'int'; Required = $true; Min = 0 }
+            run   = $run
+        }
         openOutputFolder = @{
             run = $run
         }

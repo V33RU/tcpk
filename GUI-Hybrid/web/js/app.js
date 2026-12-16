@@ -346,6 +346,15 @@
       proveBtn = h('button', { type: 'button', className: 'btn' }, 'Manual verification steps');
       proveBtn.addEventListener('click', function () { opts.onProve(); });
     }
+    var explainBtn = null;
+    if (typeof opts.onExplain === 'function') {
+      explainBtn = h('button', { type: 'button', className: 'btn' }, 'Explain');
+      explainBtn.addEventListener('click', function () { opts.onExplain(explainBtn); });
+    }
+    var explainBlock = null;
+    if (str(d.explanation)) {
+      explainBlock = h('div', { className: 'block' }, h('h4', null, 'AI explanation'), h('p', { className: 'para' }, str(d.explanation)));
+    }
     return h('div', { className: 'detail' },
       h('h3', { className: 'detail-title' }, str(d.title) || '(no title)'),
       h('dl', { className: 'kv' },
@@ -368,7 +377,8 @@
       block('Impact', d.impact),
       block('Fix', d.fix),
       block('Attribution basis', d.attributionBasis),
-      proveBtn ? h('div', { className: 'row' }, proveBtn) : null);
+      explainBlock,
+      h('div', { className: 'row' }, proveBtn, explainBtn));
   }
 
   function renderProve(d, opts) {
@@ -635,7 +645,7 @@
       var hdr0 = view.getUint32(0, true);
       if (hdr0 !== 4) { throw new Error('Not an ASAR archive (expected header 4, got ' + hdr0 + ').'); }
       var length = view.getUint32(12, true);
-      if (length > bytes.length - 16) { throw new Error('ASAR index truncated. Header says ' + length + ' bytes but only ' + (bytes.length - 16) + ' were read.'); }
+      if (length > bytes.length - 16) { throw new Error('ASAR index truncated (header claims ' + length + ' bytes, file has ' + (bytes.length - 16) + ').'); }
       var index = JSON.parse(new TextDecoder().decode(bytes.subarray(16, 16 + length)));
       var budget = 5000;
       function walk(tree, prefix, depth) {
@@ -665,7 +675,7 @@
       var field = doc.getElementById('file-' + kind);
       var status = doc.getElementById('status-' + kind);
       var output = doc.getElementById('output-' + kind);
-      var limit = { pcap: 28, asar: 16777232, edit: 1048576 }[kind];
+      var limit = { pcap: 28, edit: 1048576 }[kind];
       var version = 0;
       var button = doc.getElementById('copy-' + kind);
       var copied = doc.getElementById('copy-status-' + kind);
@@ -685,23 +695,41 @@
         if (kind === 'edit' && file.size > limit) { R.setText(status, 'File exceeds 1 MiB.'); return; }
         var before = draft.value;
         R.setText(status, 'Reading local preview...');
-        file.slice(0, limit).arrayBuffer().then(function (buf) {
-          if (ticket !== version) { return; }
-          if (kind === 'edit') {
-            var text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-            JSON.parse(text);
-            if (draft.value !== before || before) {
-              field.value = '';
-              R.setText(status, 'Existing draft retained. Clear it before opening another file.');
-              return;
-            }
-            draft.value = text;
-          } else {
+        var readPromise;
+        if (kind === 'asar') {
+          readPromise = file.slice(0, 16).arrayBuffer().then(function (hdrBuf) {
+            if (ticket !== version) return;
+            var hdr = new DataView(hdrBuf);
+            if (hdrBuf.byteLength < 16) throw new Error('File too small for an ASAR archive.');
+            if (hdr.getUint32(0, true) !== 4) throw new Error('Not an ASAR archive (expected header 4, got ' + hdr.getUint32(0, true) + ').');
+            var idxLen = hdr.getUint32(12, true);
+            return file.slice(0, 16 + idxLen).arrayBuffer();
+          }).then(function (buf) {
+            if (!buf || ticket !== version) return;
             R.setText(output, previewBytes(kind, new Uint8Array(buf)));
             button.hidden = output.hidden = false;
-          }
-          R.setText(status, file.name + ' / ' + file.size + ' bytes');
-        }).catch(function (err) {
+            R.setText(status, file.name + ' / ' + file.size + ' bytes');
+          });
+        } else {
+          readPromise = file.slice(0, limit).arrayBuffer().then(function (buf) {
+            if (ticket !== version) { return; }
+            if (kind === 'edit') {
+              var text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+              JSON.parse(text);
+              if (draft.value !== before || before) {
+                field.value = '';
+                R.setText(status, 'Existing draft retained. Clear it before opening another file.');
+                return;
+              }
+              draft.value = text;
+            } else {
+              R.setText(output, previewBytes(kind, new Uint8Array(buf)));
+              button.hidden = output.hidden = false;
+            }
+            R.setText(status, file.name + ' / ' + file.size + ' bytes');
+          });
+        }
+        readPromise.catch(function (err) {
           if (ticket === version) { R.setText(status, 'Preview unavailable. ' + errText(err)); }
         });
       };
@@ -2111,7 +2139,19 @@
         return;
       }
       empty.hidden = true;
-      R.replace(body, renderDetail(d, { enrich: t.enrich, onProve: function () { showView('prove'); } }));
+      R.replace(body, renderDetail(d, { enrich: t.enrich, onProve: function () { showView('prove'); },
+        onExplain: function (btn) {
+          btn.disabled = true;
+          btn.textContent = 'Explaining...';
+          var args = { index: t.selected };
+          if (t.run) { args.run = t.run; }
+          bridge.request('explainFinding', args).then(function (r) {
+            if (r && r.explanation) { d.explanation = r.explanation; }
+            else { d.explanation = 'No explanation returned.'; }
+          }, function (err) {
+            d.explanation = 'Error: ' + errText(err);
+          }).then(function () { renderDetailPane(); });
+        } }));
       body.hidden = false;
     }
 
