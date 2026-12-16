@@ -20,7 +20,7 @@ Describe 'Finding AI commands' {
     BeforeEach { Set-Ai }
 
     It 'are exported' {
-        foreach ($n in 'Invoke-TcpkLlmExplain', 'Invoke-TcpkLlmNarrative', 'Invoke-TcpkLlmQuery') { Get-Command $n -Module TCPK | Should -Not -BeNullOrEmpty }
+        foreach ($n in 'Invoke-TcpkLlmExplain', 'Invoke-TcpkLlmNarrative', 'Invoke-TcpkLlmQuery', 'Invoke-TcpkLlmSummary') { Get-Command $n -Module TCPK | Should -Not -BeNullOrEmpty }
     }
 
     It 'masks <Text>' -ForEach @(
@@ -102,6 +102,86 @@ Describe 'Invoke-TcpkLlmQuery coverage' {
             Mock Invoke-TcpkLlm { 'answer' }
             [void](Invoke-TcpkLlmQuery -Question q -Findings $Rows)
             Should -Invoke Invoke-TcpkLlm -Times 1 -Exactly
+        }
+    }
+}
+
+Describe 'Invoke-TcpkLlmSummary coverage' {
+
+    It 'throws when AI is not enabled' {
+        InModuleScope TCPK -Parameters @{ Rows = (New-Rows 3) } {
+            $script:TcpkLlmConfig = [pscustomobject]@{ enabled = $false }
+            { Invoke-TcpkLlmSummary -Findings $Rows } | Should -Throw '*not enabled*'
+        }
+    }
+
+    It 'uses one request when the findings fit and reports the count read and used' {
+        Set-Ai
+        InModuleScope TCPK -Parameters @{ Rows = (New-Rows 5) } {
+            Mock Invoke-TcpkLlm { 'summary' }
+            Invoke-TcpkLlmSummary -Findings $Rows | Should -Match 'Read all 5 findings; summarized from 5\.'
+            Should -Invoke Invoke-TcpkLlm -Times 1 -Exactly
+        }
+    }
+
+    It 'anchors the totals line on the real severity counts' {
+        Set-Ai
+        InModuleScope TCPK -Parameters @{ Rows = (New-Rows 10) } {
+            $script:final = ''
+            Mock Invoke-TcpkLlm { $script:final = $User; 'summary' }
+            [void](Invoke-TcpkLlmSummary -Findings $Rows)
+            $script:final | Should -Match '10 findings: CRITICAL 5, HIGH 0, MEDIUM 0, LOW 0, INFO 5'
+        }
+    }
+
+    It 'makes the totals header equal the sum of the severity buckets when a severity is off-list' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:final = ''
+            Mock Invoke-TcpkLlm { $script:final = $User; 'summary' }
+            $rows = @(
+                @{ Severity = 'WEIRD'; RuleId = 'r1'; Title = 't'; File = 'C:\App\a.dll'; Confidence = 'x' }
+                @{ Severity = 'CRITICAL'; RuleId = 'r2'; Title = 't2'; File = 'C:\App\b.dll'; Confidence = 'y' }
+            )
+            [void](Invoke-TcpkLlmSummary -Findings $rows)
+            $line = ($script:final -split "`n")[0]
+            if ($line -notmatch '(\d+) findings:') { throw "no totals header: $line" }
+            $header = [int]$Matches[1]
+            $sum = ([regex]::Matches($line, '[A-Z]+ (\d+)') | ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Sum).Sum
+            $header | Should -Be 2
+            $sum | Should -Be $header
+        }
+    }
+
+    It 'keeps the most severe that fit on a local model and says the rest were not read' {
+        Set-Ai
+        InModuleScope TCPK -Parameters @{ Rows = (New-Rows 200) } {
+            $script:final = ''
+            Mock Invoke-TcpkLlm { $script:final = $User; 'summary' }
+            Invoke-TcpkLlmSummary -Findings $Rows | Should -Match 'only the \d+ most severe fit, so the rest were not read'
+            $script:final | Should -Not -Match '\[INFO\]'
+        }
+    }
+
+    It 'masks a secret in a finding before it reaches the model' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:final = ''
+            Mock Invoke-TcpkLlm { $script:final = $User; 'summary' }
+            $rows = @(@{ Severity = 'CRITICAL'; RuleId = 'r'; Title = 'password=hunter2abc'; File = 'C:\App\x.dll'; Confidence = 'Proven' })
+            [void](Invoke-TcpkLlmSummary -Findings $rows)
+            $script:final | Should -Not -Match 'hunter2abc'
+        }
+    }
+
+    It 'sends the repeated folder once as ~ and restores it in the answer' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:final = ''
+            Mock Invoke-TcpkLlm { $script:final = $User; 'see ~\a.dll' }
+            $rows = 'a', 'b' | ForEach-Object { @{ Severity = 'LOW'; RuleId = 'r'; Title = 't'; File = "C:\Program Files\App\$_.dll"; Confidence = 'x' } }
+            Invoke-TcpkLlmSummary -Findings $rows | Should -Match ([regex]::Escape('see C:\Program Files\App\a.dll'))
+            $script:final | Should -Not -Match 'Program Files'
         }
     }
 }

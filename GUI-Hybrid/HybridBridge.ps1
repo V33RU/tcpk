@@ -200,6 +200,9 @@ function Get-HybridCommandSpec {
             question = @{ Type = 'string'; Required = $true; Validator = { param($v) $v.Trim() -and $v.Length -le 2000 }; Problem = 'the question must be 1 to 2000 characters' }
             run      = $run
         }
+        aiSummary = @{
+            run = $run
+        }
         openOutputFolder = @{
             run = $run
         }
@@ -211,7 +214,7 @@ function Get-HybridCommandSpec {
             run    = $run
         }
     }
-    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'queryFindings') {
+    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'queryFindings', 'aiSummary') {
         foreach ($key in $ai.Keys) { $spec[$cmd][$key] = $ai[$key] }
     }
     return $spec
