@@ -351,9 +351,18 @@
       explainBtn = h('button', { type: 'button', className: 'btn' }, 'Explain');
       explainBtn.addEventListener('click', function () { opts.onExplain(explainBtn); });
     }
+    var narrateBtn = null;
+    if (typeof opts.onNarrate === 'function') {
+      narrateBtn = h('button', { type: 'button', className: 'btn' }, 'Attack narrative');
+      narrateBtn.addEventListener('click', function () { opts.onNarrate(narrateBtn); });
+    }
     var explainBlock = null;
     if (str(d.explanation)) {
       explainBlock = h('div', { className: 'block' }, h('h4', null, 'AI explanation'), h('p', { className: 'para' }, str(d.explanation)));
+    }
+    var narrateBlock = null;
+    if (str(d.narrative)) {
+      narrateBlock = h('div', { className: 'block' }, h('h4', null, 'Attack narrative'), h('pre', { className: 'pre' }, str(d.narrative)));
     }
     return h('div', { className: 'detail' },
       h('h3', { className: 'detail-title' }, str(d.title) || '(no title)'),
@@ -378,7 +387,8 @@
       block('Fix', d.fix),
       block('Attribution basis', d.attributionBasis),
       explainBlock,
-      h('div', { className: 'row' }, proveBtn, explainBtn));
+      narrateBlock,
+      h('div', { className: 'row' }, proveBtn, explainBtn, narrateBtn));
   }
 
   function renderProve(d, opts) {
@@ -2150,6 +2160,18 @@
             else { d.explanation = 'No explanation returned.'; }
           }, function (err) {
             d.explanation = 'Error: ' + errText(err);
+          }).then(function () { renderDetailPane(); });
+        },
+        onNarrate: function (btn) {
+          btn.disabled = true;
+          btn.textContent = 'Generating...';
+          var args = { index: t.selected };
+          if (t.run) { args.run = t.run; }
+          bridge.request('narrateFinding', args).then(function (r) {
+            if (r && r.narrative) { d.narrative = r.narrative; }
+            else { d.narrative = 'No narrative returned.'; }
+          }, function (err) {
+            d.narrative = 'Error: ' + errText(err);
           }).then(function () { renderDetailPane(); });
         } }));
       body.hidden = false;

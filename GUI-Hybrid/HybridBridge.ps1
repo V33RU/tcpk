@@ -192,6 +192,10 @@ function Get-HybridCommandSpec {
             index = @{ Type = 'int'; Required = $true; Min = 0 }
             run   = $run
         }
+        narrateFinding = @{
+            index = @{ Type = 'int'; Required = $true; Min = 0 }
+            run   = $run
+        }
         openOutputFolder = @{
             run = $run
         }

@@ -512,6 +512,19 @@ function testRenderers() {
   check('detail: explanation block rendered', detWithExpl.textContent.indexOf('Test explanation text') >= 0);
   check('detail: explanation heading', detWithExpl.textContent.indexOf('AI explanation') >= 0);
 
+  var narrateClicked = false;
+  var detNarrate = A.renderDetail(hostileDetail(0), { onNarrate: function () { narrateClicked = true; } });
+  var narrateBtn = allElements(detNarrate).filter(function (e) { return e.localName === 'button' && e.textContent === 'Attack narrative'; });
+  check('detail: narrate button present when onNarrate given', narrateBtn.length === 1);
+  narrateBtn[0].click();
+  check('detail: narrate callback fired', narrateClicked);
+  var detNoNarr = A.renderDetail(hostileDetail(0), {});
+  var noNarrBtn = allElements(detNoNarr).filter(function (e) { return e.localName === 'button' && e.textContent === 'Attack narrative'; });
+  check('detail: no narrate button without onNarrate', noNarrBtn.length === 0);
+  var detWithNarr = A.renderDetail(Object.assign({}, hostileDetail(0), { narrative: '1. Step one\n2. Step two' }), {});
+  check('detail: narrative block rendered', detWithNarr.textContent.indexOf('1. Step one') >= 0);
+  check('detail: narrative heading', detWithNarr.textContent.indexOf('Attack narrative') >= 0);
+
   // prove
   var prove = A.renderProve(hostileDetail(0), { onCopy: function () {} });
   var proveEls = allElements(prove);
