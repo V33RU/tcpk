@@ -70,7 +70,7 @@ main { padding: clamp(14px,1.4vw,26px); background: var(--bg); }
 .view, #view-target, #view-scan, #view-report { max-width: 1740px; }
 .view h2 { font-size: 2rem; letter-spacing: -.03em; line-height: 1.23; }
 .view h3 { font-size: 1.44rem; letter-spacing: -.015em; }
-.panel, .tile, .display-settings, dialog {
+.panel, .display-settings, dialog {
   background: var(--card); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glint) 62%, transparent);
 }
@@ -86,7 +86,6 @@ input[type="checkbox"], progress { accent-color: var(--accent); }
 .tile-medium, .sev-medium { --tone: var(--sev-medium); }
 .tile-low, .sev-low { --tone: var(--sev-low); }
 .tile-info, .sev-info { --tone: var(--sev-info); }
-.tile { border-top: 2px solid var(--tone); }
 .tile-n { color: var(--tone); }
 .sev {
   display: inline-flex; align-items: center; gap: .45rem; font-size: .93rem;

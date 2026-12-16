@@ -966,23 +966,6 @@ function Stop-HybridScan {
 
 # --- finished runs ------------------------------------------------------------------------
 
-function Get-HybridRecentRuns {
-    param([Parameter(Mandatory)][string]$Root, [int]$Max = 20)
-    $names = New-Object System.Collections.Generic.List[string]
-    $outRoot = Get-HybridOutRoot -Root $Root
-    if (-not [IO.Directory]::Exists($outRoot)) { return , ([object[]]$names.ToArray()) }
-    $items = New-Object System.Collections.Generic.List[object]
-    try {
-        foreach ($d in (New-Object IO.DirectoryInfo($outRoot)).GetDirectories()) {
-            if (Get-HybridRunNameProblem $d.Name) { continue }
-            $fj = [IO.Path]::Combine($d.FullName, 'findings.json')
-            if (-not [IO.File]::Exists($fj)) { continue }
-            $items.Add([pscustomobject]@{ Name = $d.Name; Time = [IO.File]::GetLastWriteTimeUtc($fj) })
-        }
-    } catch { }
-    foreach ($i in @($items.ToArray() | Sort-Object -Property Time -Descending | Select-Object -First $Max)) { $names.Add([string]$i.Name) }
-    return , ([object[]]$names.ToArray())
-}
 
 # Category and CVSS for every finding in one call through the engine module's scope (both
 # functions are private to the module). Runs in the enrichment runspace only, never on the
@@ -2067,7 +2050,6 @@ function Get-HybridHandlerTable {
         }
         Request-HybridEnrichment -Context $ctx -Set $set -Run $run
         $r['enrichment'] = Get-HybridEnrichStatus $set
-        $r['recentRuns'] = Get-HybridRecentRuns -Root $ctx.Root -Max 20
         if ($null -ne $t) { $r['reports'] = Get-HybridReportAvailability -RunDir $t.Dir } else { $r['reports'] = $null }
         return $r
     }

@@ -370,25 +370,6 @@ input.mono { font-family: Consolas, "Cascadia Mono", monospace; }
 .hint { display: block; margin-top: 3px; color: var(--muted); font-size: 0.929rem; font-weight: 400; }
 #btn-start { padding-inline: 22px; white-space: nowrap; }
 .primary:hover:not(:disabled) { filter: brightness(1.07); }
-#recent-empty { text-align: center; margin: 12px auto; font-size: 0.929rem; }
-#recent-empty .icon { width: 28px; height: 28px; display: block; margin: 0 auto 10px; }
-#recent-empty strong { display: block; color: var(--text); font-size: 1.071rem; }
-.runs { list-style: none; margin: 0; padding: 0; }
-.runs li { margin: 2px 0; }
-
-.run-link {
-  background: transparent;
-  border: 0;
-  color: var(--accent-text);
-  display: block;
-  width: 100%;
-  border-radius: 6px;
-  cursor: pointer;
-  padding: 10px 12px;
-  font-size: 0.929rem;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
 
 /* ------------------------------------------------------------ scan */
 
@@ -409,26 +390,36 @@ progress {
   font-weight: 600;
 }
 
-.tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 12px; }
+.tiles { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 12px; }
 
 .tile {
-  flex: 1 1 110px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-top: 3px solid var(--sev-info);
-  border-radius: 10px;
-  padding: 12px 16px;
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  background: var(--tone, var(--sev-info));
+  border-radius: 0;
+  padding: 0;
+  overflow: hidden;
 }
 
-.tile-n { font-size: 2rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-.tile-l { color: var(--muted); }
-.tile-critical { border-top-color: var(--sev-critical); }
-.tile-high { border-top-color: var(--sev-high); }
-.tile-medium { border-top-color: var(--sev-medium); }
-.tile-low { border-top-color: var(--sev-low); }
-.tile-info { border-top-color: var(--sev-info); }
+.tile-n {
+  font-size: 1rem; font-weight: 700; font-variant-numeric: tabular-nums;
+  color: var(--tone, var(--text));
+  background: color-mix(in srgb, var(--tone, var(--sev-info)) 10%, transparent);
+  padding: 5px 10px;
+}
+.tile-l {
+  font-size: .75rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em;
+  color: var(--sev-critical-fg, #121416);
+  padding: 6px 10px;
+}
+.tile-critical .tile-l, .tile-high .tile-l, .tile-low .tile-l, .tile-info .tile-l { color: rgba(255,255,255,.85); }
+.tile-medium .tile-l { color: #412402; }
+.tile-critical { --tone: var(--sev-critical); }
+.tile-high { --tone: var(--sev-high); }
+.tile-medium { --tone: var(--sev-medium); }
+.tile-low { --tone: var(--sev-low); }
+.tile-info { --tone: var(--sev-info); }
 
 .feed { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; }
 .feed-item { padding: 3px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
@@ -659,7 +650,7 @@ html[data-ui-size="18"] { font-size: 18px; }
   color: var(--muted); font-size: .93rem;
 }
 * { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
-.run-link { font: inherit; display: flex; justify-content: space-between; gap: 16px; width: 100%; }
+.run-link { font: inherit; display: flex; justify-content: space-between; gap: 16px; width: 100%; background: transparent; border: 0; color: var(--accent-text); border-radius: 6px; cursor: pointer; padding: 10px 12px; font-size: 0.929rem; text-align: left; overflow-wrap: anywhere; }
 .header-status[data-state="running"], .header-status[data-state="starting"] { color: var(--accent-text); }
 .header-status[data-state="failed"] { color: var(--error); }
 .display-settings select { padding: 6px 8px; }
@@ -677,6 +668,10 @@ html[data-ui-size="18"] { font-size: 18px; }
 .matrix th { padding: 10px 8px; }
 .matrix td { min-width: 90px; max-width: 360px; overflow-wrap: anywhere; }
 .matrix td:first-child { min-width: 160px; }
+.cell-pass { color: var(--sev-low); font-weight: 600; }
+.cell-fail { color: var(--sev-critical); font-weight: 600; }
+.cell-warn { color: var(--sev-medium); font-weight: 600; }
+.cell-dim  { color: var(--muted); }
 .hex-tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
 .hex-tools .field { margin: 0; min-width: 0; }
 .hex-tools input[type="file"] { margin: 6px 0 0; }

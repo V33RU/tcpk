@@ -277,7 +277,7 @@ The page sends `{ id, cmd, args }` with `window.chrome.webview.postMessage`; the
 | `getRunData` | `run`, `section` (recon, sbom, hardening, signing, runtime) | Saved report data, up to 8 MiB per file |
 | `pauseScan` | `paused` (bool) | `{ paused }`; a pause is refused once the checks are done |
 | `cancelScan` | none | `{ cancelled: true }` |
-| `getFindings` | `run` (optional) | `{ run, outDir, complete, findings, recentRuns, reports }` |
+| `getFindings` | `run` (optional) | `{ run, outDir, complete, findings, reports }` |
 | `getFinding` | `index`, `run` (optional) | `{ finding }` |
 | `openOutputFolder` | `run` (optional) | `{ opened: true }` |
 | `exportReport` | `format`: html/intel/markdown/excel/sarif/json, `run` (optional) | `{ saved }` (null when cancelled) |

@@ -518,15 +518,11 @@ function testRenderers() {
   check('meaning: Likely-FP', /^Likely false positive/.test(A.confidenceMeaning('Likely-FP (LLM)')));
   check('meaning: hostile grade not echoed', A.confidenceMeaning(HOSTILE).indexOf('<') < 0);
 
-  // feed, log, recent run, chip, tiles, format row
+  // feed, log, chip, tiles, format row
   var feed = A.renderFeedItem({ severity: 'CRITICAL', confidence: HOSTILE, ruleId: HOSTILE, title: HOSTILE });
   check('feed item text', feed.textContent.indexOf(HOSTILE) >= 0 && allElements(feed).every(function (e) { return e.localName !== 'script'; }));
   var log = A.renderLogLine(HOSTILE);
   check('log line text', log.textContent === HOSTILE && log.childNodes.length === 1 && log.firstChild.nodeType === 3);
-  var rr = A.renderRecentRun(HOSTILE, function () {});
-  check('recent run text', rr.textContent === HOSTILE);
-  var rn = A.renderRecentRun('My.App_1.2.3.0_x64__abc_2026-12-14_10-14-21').firstChild;
-  check('recent run name and date', rn.children[0].textContent === 'My.App 1.2.3.0' && rn.children[1].textContent === '2026-12-14 10:14');
   var chip = A.renderChip(HOSTILE, 3, true, function () {});
   check('chip text', chip.textContent === HOSTILE + '3' && chip.getAttribute('aria-pressed') === 'true');
   var tiles = A.renderCountTiles({ CRITICAL: 2, HIGH: HOSTILE });
@@ -689,19 +685,17 @@ function visible(el) {
 async function testDashboard() {
   const P = loadPage(true), $ = P.byId;
   const run = 'Demo_2026-12-15_08-00-00';
-  const data = {run, complete:true, recentRuns:[run], findings:[
+  const data = {run, complete:true, findings:[
     {index:0,severity:'LOW',file:'demo.dll',ruleId:'sample',title:'First issue',confidence:'Inferred'},
     {index:1,severity:'HIGH',file:'app.exe',ruleId:'demo',title:'Priority item',confidence:'Confirmed'}
   ]};
-  P.reply(P.last('getFindings'), {run:null,findings:[],recentRuns:[run]});
+  P.reply(P.last('getFindings'), {run:null,findings:[]});
   await tick();
   const loads = () => P.posted.filter(m => m.cmd === 'getFindings' || m.cmd === 'getRunData').length;
   const atStart = loads();
   P.win.TCPKApp.VIEWS.forEach(v => $('nav-' + v).click());
   check('start: no view opens a saved run', loads() === atStart && $('triage-run').textContent === '-');
-  $('nav-dashboard').click();
-  $('dashboard-runs').firstChild.firstChild.click();
-  check('overview: opens a picked run', P.last('getFindings').args.run === run);
+  P.win.TCPKApp._app.loadRun(run, true, function(){});
   P.reply(P.last('getFindings'), data);
   await tick();
   $('nav-dashboard').click();
@@ -1050,7 +1044,7 @@ async function testPage() {
     { index: 1, severity: 'CRITICAL', confidence: 'Inferred', ruleId: 'R-2', title: 'b title', file: 'b.dll', evidence: 'LoadLibraryW("version.dll") without a full path', category: ['DLL'], cvss: null, origin: 'x' },
     { index: 2, severity: 'LOW', confidence: 'Skipped', ruleId: 'R-3', title: 'a title', file: 'a.dll', category: [], cvss: null, origin: 'x' }
   ];
-  P.reply(g0, { run: RUN1, outDir: 'C:\\tcpk\\work\\out\\' + RUN1, complete: true, findings: findings, recentRuns: [RUN1, HOSTILE] });
+  P.reply(g0, { run: RUN1, outDir: 'C:\\tcpk\\work\\out\\' + RUN1, complete: true, findings: findings });
   await tick();
 
   var tools = P.win.TCPKApp;
@@ -1323,10 +1317,6 @@ async function testPage() {
   $('format-json').click();
   check('edit: JSON draft formatted', $('json-draft').value.indexOf('\n') >= 0);
 
-  // recent runs
-  var recent = $('recent-runs').children;
-  check('page: recent runs listed', recent.length === 2 && recent[1].textContent === HOSTILE);
-  check('page: recent empty state hidden', $('recent-empty').hidden === true);
 
   // triage table
   var body = $('findings-body');
@@ -1715,7 +1705,7 @@ async function testPage() {
   check('scan: start enabled again', $('btn-start').disabled === false);
   var g2 = P.last('getFindings');
   check('scan: done loads findings of the run', g2 && g2.args.run === RUN2);
-  P.reply(g2, { run: RUN2, outDir: 'C:\\o', complete: false, findings: [], recentRuns: [RUN2, RUN1] });
+  P.reply(g2, { run: RUN2, outDir: 'C:\\o', complete: false, findings: [] });
   await tick();
   check('scan: Open in Triage not offered without saved findings', $('btn-open-triage').hidden);
   check('scan: partial counts kept', $('report-counts').children[0].textContent.indexOf('1') === 0 && !$('report-partial').hidden);
@@ -1725,30 +1715,20 @@ async function testPage() {
   P.key(P.doc.body, '4', { altKey: true });
   check('prove: empty state after run change', visible($('prove-empty')) && $('prove-empty').textContent === 'Select a finding in Triage first.');
 
-  // recent run opens triage
-  P.key(P.doc.body, '1', { altKey: true });
-  $('recent-runs').children[1].firstChild.click();
-  var g3 = P.last('getFindings');
-  check('target: recent run click asks for that run', g3.args.run === RUN1);
-  P.reply(g3, { run: RUN1, outDir: 'C:\\o1', complete: true, findings: [], recentRuns: [RUN2, RUN1] });
-  await tick();
-  check('target: recent run opens Triage', visible($('view-triage')) && $('triage-status').textContent === 'This run has no findings.');
-
   // a second scan resets the scan view
   P.event('state', { state: 'starting', run: 'Next_2026-12-11_12-00-00', target: 'C:\\y' });
   check('scan: new run resets feed and log', $('scan-feed').children.length === 0 && $('scan-log').children.length === 0 && $('count-info').textContent === '0' && $('scan-done').hidden);
   P.event('done', { state: 'failed', run: 'Next_2026-12-11_12-00-00', findingsCount: 0, counts: {}, error: null });
   check('scan: failed summary', $('scan-done-text').textContent === 'Scan failed.' && $('scan-error').hidden);
-  P.reply(P.last('getFindings'), { run: 'Next_2026-12-11_12-00-00', complete: false, findings: [], recentRuns: [] });
+  P.reply(P.last('getFindings'), { run: 'Next_2026-12-11_12-00-00', complete: false, findings: [] });
   await tick();
-  check('target: empty recent runs state', !$('recent-empty').hidden && $('recent-runs').children.length === 0);
 
   // junk from the host never throws
   P.event('state', { state: HOSTILE });
   P.event('progress', { done: HOSTILE, percent: HOSTILE, total: -1, elapsedSec: '9' });
   P.event('finding', null);
   P.event('done', {});
-  P.reply(P.last('getFindings'), { run: { x: 1 }, findings: 'nope', recentRuns: [1, null, HOSTILE] });
+  P.reply(P.last('getFindings'), { run: { x: 1 }, findings: 'nope' });
   await tick();
   check('page: junk events handled', true);
 
@@ -1791,7 +1771,7 @@ async function testReviewFixes() {
       file: 'f' + i + '.dll', evidence: 'ev ' + i, affected: [], cwe: [], impact: '', fix: '', attributionBasis: '', origin: 'x',
       subject: '', category: ['DLL'], cvss: null, verifyHint: 'steps for ' + i };
   };
-  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, recentRuns: [RUN],
+  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows,
     reports: { html: true, intel: true, markdown: true, excel: true, sarif: true, json: true } });
   await tick();
 
@@ -1874,7 +1854,7 @@ async function testReviewFixes() {
   var RUN3 = 'Third_2026-12-11_12-00-00';
   P.event('state', { state: 'starting', run: RUN3, outDir: 'C:\\o3', target: 'C:\\app' });
   P.event('done', { state: 'done', run: RUN3, outDir: 'C:\\o3', findingsCount: 0, counts: {}, error: null });
-  P.reply(P.last('getFindings'), { run: RUN3, outDir: 'C:\\o3', complete: true, findings: [], recentRuns: [RUN3] });
+  P.reply(P.last('getFindings'), { run: RUN3, outDir: 'C:\\o3', complete: true, findings: [] });
   for (var j = 0; j < 4; j++) { await tick(); }
   check('fix: Open in Triage offered for the finished run', $('btn-open-triage').hidden === false && $('triage-run').textContent === RUN3);
   noScriptOrImg(P.doc, 'review fixes page');
@@ -1920,7 +1900,7 @@ async function testEnrichment() {
       verifyHint: null, enrichment: state };
   };
   var pend = function (v) { return { state: 'pending', error: null, version: v }; };
-  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, recentRuns: [RUN, 'Two_2026-12-11_10-00-01', 'Three_2026-12-11_10-00-02', 'Four_2026-12-11_10-00-03'], enrichment: pend('v1') });
+  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, enrichment: pend('v1') });
   await tick();
   var status = $('enrich-status');
   var pendingText = 'Category and CVSS are still being worked out; they fill in when ready. The list can be used meanwhile.';
@@ -1947,14 +1927,14 @@ async function testEnrichment() {
 
   // an event that arrives while getFindings is on its way waits for the reply
   var nFind = P.posted.filter(function (m) { return m.cmd === 'getFindings'; }).length;
-  $('recent-runs').children[0].firstChild.click();
+  P.win.TCPKApp._app.loadRun(RUN, true, function(){});
   var gl = P.last('getFindings');
   check('enrich: reload of the same run posted', P.posted.filter(function (m) { return m.cmd === 'getFindings'; }).length === nFind + 1 && gl.args.run === RUN);
   P.event('enriched', { run: RUN, state: 'ready', version: 'v1', count: 3, error: null, names: ['DLL loading', HOSTILE], cats: '0;0,1;', scores: '7.5;;9.1' });
   await tick();
   check('enrich: event held while the load is on its way', status.textContent === pendingText && $('chips-cat').textContent === 'pending');
   var nDet = P.posted.filter(function (m) { return m.cmd === 'getFinding'; }).length;
-  P.reply(gl, { run: RUN, outDir: 'C:\\o', complete: true, findings: rows.map(function (r) { return JSON.parse(JSON.stringify(r)); }), recentRuns: [RUN], enrichment: pend('v1') });
+  P.reply(gl, { run: RUN, outDir: 'C:\\o', complete: true, findings: rows.map(function (r) { return JSON.parse(JSON.stringify(r)); }), enrichment: pend('v1') });
   await tick();
   check('enrich: held event applied after the reply: status cleared', status.hidden === true && status.textContent === '', status.textContent);
   var catChips = $('chips-cat').children;
@@ -1976,8 +1956,8 @@ async function testEnrichment() {
   check('enrich: a late event after ready changes nothing', status.hidden === true);
 
   // failed: the reason is shown as text, the list stays
-  $('recent-runs').children[0].firstChild.click();
-  P.reply(P.last('getFindings'), { run: 'Two_2026-12-11_10-00-01', outDir: 'C:\\o2', complete: true, findings: rows, recentRuns: [RUN, 'Two_2026-12-11_10-00-01', 'Three_2026-12-11_10-00-02', 'Four_2026-12-11_10-00-03'], enrichment: pend('v2') });
+  P.win.TCPKApp._app.loadRun(RUN, true, function(){});
+  P.reply(P.last('getFindings'), { run: 'Two_2026-12-11_10-00-01', outDir: 'C:\\o2', complete: true, findings: rows, enrichment: pend('v2') });
   await tick();
   P.event('enriched', { run: 'Two_2026-12-11_10-00-01', state: 'failed', version: 'v2', count: 3, error: HOSTILE });
   await tick();
@@ -1986,16 +1966,16 @@ async function testEnrichment() {
   check('enrich: list kept after failure', $('findings-body').children.length === 3);
 
   // cancelled: a new scan stopped the work
-  $('recent-runs').children[2].firstChild.click();
-  P.reply(P.last('getFindings'), { run: 'Three_2026-12-11_10-00-02', outDir: 'C:\\o3', complete: true, findings: rows, recentRuns: [RUN, 'Two_2026-12-11_10-00-01', 'Three_2026-12-11_10-00-02', 'Four_2026-12-11_10-00-03'], enrichment: pend('v3') });
+  P.win.TCPKApp._app.loadRun('Three_2026-12-11_10-00-02', true, function(){});
+  P.reply(P.last('getFindings'), { run: 'Three_2026-12-11_10-00-02', outDir: 'C:\\o3', complete: true, findings: rows, enrichment: pend('v3') });
   await tick();
   P.event('enriched', { run: 'Three_2026-12-11_10-00-02', state: 'cancelled', version: 'v3', count: 3, error: null });
   await tick();
   check('enrich: cancelled says so', visible(status) && status.className === 'muted' && status.textContent.indexOf('stopped when a new scan started') >= 0, status.textContent);
 
   // ready, but the lists do not fit: read the run again instead of guessing
-  $('recent-runs').children[3].firstChild.click();
-  P.reply(P.last('getFindings'), { run: 'Four_2026-12-11_10-00-03', outDir: 'C:\\o4', complete: true, findings: rows, recentRuns: [RUN, 'Two_2026-12-11_10-00-01', 'Three_2026-12-11_10-00-02', 'Four_2026-12-11_10-00-03'], enrichment: pend('v4') });
+  P.win.TCPKApp._app.loadRun('Four_2026-12-11_10-00-03', true, function(){});
+  P.reply(P.last('getFindings'), { run: 'Four_2026-12-11_10-00-03', outDir: 'C:\\o4', complete: true, findings: rows, enrichment: pend('v4') });
   await tick();
   var before = P.posted.length;
   P.event('enriched', { run: 'Four_2026-12-11_10-00-03', state: 'ready', version: 'v4', count: 3, names: [HOSTILE], cats: '0;9;', scores: ';;' });
@@ -2003,15 +1983,15 @@ async function testEnrichment() {
   var gr = P.last('getFindings');
   check('enrich: a patch that does not fit reads the run again', P.posted.length === before + 1 && gr.args.run === 'Four_2026-12-11_10-00-03');
   var readyRows = rows.map(function (r) { var c = JSON.parse(JSON.stringify(r)); c.category = [HOSTILE]; c.cvss = 4.2; return c; });
-  P.reply(gr, { run: 'Four_2026-12-11_10-00-03', outDir: 'C:\\o4', complete: true, findings: readyRows, recentRuns: [RUN], enrichment: { state: 'ready', error: null, version: null } });
+  P.reply(gr, { run: 'Four_2026-12-11_10-00-03', outDir: 'C:\\o4', complete: true, findings: readyRows, enrichment: { state: 'ready', error: null, version: null } });
   await tick();
   check('enrich: ready reply fills the list', status.hidden === true && $('chips-cat').children.length === 1 && $('chips-cat').textContent.indexOf(HOSTILE) === 0);
 
   // reread: the host read findings.json again while the work ran and started over with a
   // version the page has not seen; the page reads the run again and follows the new one
   var countOf = function (cmd) { return P.posted.filter(function (m) { return m.cmd === cmd; }).length; };
-  $('recent-runs').children[0].firstChild.click();
-  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, recentRuns: [RUN], enrichment: pend('v7') });
+  P.win.TCPKApp._app.loadRun(RUN, true, function(){});
+  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, enrichment: pend('v7') });
   await tick();
   $('findings-body').children[1].click();
   var g7 = P.last('getFinding');
@@ -2031,7 +2011,7 @@ async function testEnrichment() {
   await tick();
   check('enrich: an event during the reread waits for the reply', status.textContent === pendingText);
   var newRows = [0, 1].map(function (i) { var c = JSON.parse(JSON.stringify(rows[i])); c.title = 'new ' + i; return c; });
-  P.reply(gx, { run: RUN, outDir: 'C:\\o', complete: true, findings: newRows, recentRuns: [RUN], enrichment: pend('v8') });
+  P.reply(gx, { run: RUN, outDir: 'C:\\o', complete: true, findings: newRows, enrichment: pend('v8') });
   await tick();
   check('enrich: reread shows the new list', $('findings-body').children.length === 2 && $('findings-body').textContent.indexOf('new 1') >= 0);
   var g8 = P.last('getFinding');
@@ -2041,8 +2021,8 @@ async function testEnrichment() {
   await tick();
 
   // reread, and reading the run again fails: the error is shown, as text
-  $('recent-runs').children[0].firstChild.click();
-  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, recentRuns: [RUN], enrichment: pend('v9') });
+  P.win.TCPKApp._app.loadRun(RUN, true, function(){});
+  P.reply(P.last('getFindings'), { run: RUN, outDir: 'C:\\o', complete: true, findings: rows, enrichment: pend('v9') });
   await tick();
   P.event('enriched', { run: RUN, state: 'reread', version: 'v9', count: 3, error: null });
   await tick();

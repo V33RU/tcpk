@@ -19,7 +19,7 @@
   } else {
     root.TCPKApp = api;
     if (root.document && root.TCPKBridge) {
-      api.start(root.document, root.TCPKBridge, root);
+      api._app = api.start(root.document, root.TCPKBridge, root);
     }
   }
 }(typeof window !== 'undefined' ? window : this, function (R, graphs) {
@@ -414,19 +414,6 @@
     return h('div', { className: 'log-line' }, str(line));
   }
 
-  function renderRecentRun(run, onOpen) {
-    var m = /^(.+?)_(\d{4})-(\d\d)-(\d\d)(?:_(\d\d)-(\d\d)-\d\d)?(?:_\d+)?$/.exec(str(run));
-    var b = h('button', { type: 'button', className: 'run-link', title: str(run) });
-    if (m) {
-      var app = /^(.+)_(\d+(?:\.\d+)+)_(?:x86|x64|arm64|neutral)_.*$/i.exec(m[1]);
-      b.appendChild(h('span', null, app ? app[1] + ' ' + app[2] : m[1]));
-      b.appendChild(h('span', { className: 'muted' }, m[2] + '-' + m[3] + '-' + m[4] + (m[5] ? ' ' + m[5] + ':' + m[6] : '')));
-    } else { b.appendChild(h('span', null, str(run))); }
-    if (typeof onOpen === 'function') {
-      b.addEventListener('click', function () { onOpen(run); });
-    }
-    return h('li', null, b);
-  }
 
   function renderChip(label, count, pressed, onToggle, kind) {
     var cls = 'chip' + (kind ? ' ' + kind : '');
@@ -491,6 +478,10 @@
         var hash = Array.isArray(c.hashes) && c.hashes.find(function (item) { return item && item.alg === 'SHA-256'; });
         inventory.rows[i].push(hash ? value(hash.content) : '');
       });
+      inventory.cellClass = function (val, col) {
+        if (col === 4) { return val ? 'cell-pass' : 'cell-fail'; }
+        return '';
+      };
       return inventory;
     }
     if (view === 'dependencies') return graphs.table(graphs.build(data));
@@ -508,9 +499,31 @@
     var list = Array.isArray(data) ? data : [data];
     if (list.some(function (item) { return !item || !item.DLL; })) { throw new Error('Expected a binary matrix.'); }
     if (view === 'signing') {
-      return records(list, ['DLL','Status','Signer','Expires','Thumbprint'], ['File','Status','Signer','Expires','Thumbprint']);
+      var st = records(list, ['DLL','Status','Signer','Expires','Thumbprint'], ['File','Status','Signer','Expires','Thumbprint']);
+      st.cellClass = function (val, col) {
+        if (col !== 1) { return ''; }
+        if (val === 'SIGNED' || val === 'CATALOG') { return 'cell-pass'; }
+        if (val === 'EXPIRED-TS') { return 'cell-warn'; }
+        if (val === 'EXPIRED' || val === 'UNSIGNED' || val === 'TAMPERED' || val === 'UNTRUSTED') { return 'cell-fail'; }
+        return 'cell-dim';
+      };
+      return st;
     }
-    return records(list, ['DLL','Arch','ASLR','DEP','CFG','GS','Status'], ['File','Arch','ASLR','DEP','CFG','GS','Status']);
+    var ht = records(list, ['DLL','Arch','ASLR','DEP','CFG','GS','Status'], ['File','Arch','ASLR','DEP','CFG','GS','Status']);
+    ht.cellClass = function (val, col) {
+      if (col >= 2 && col <= 5) {
+        if (val === 'YES') { return 'cell-pass'; }
+        if (val === 'NO') { return 'cell-fail'; }
+        return 'cell-dim';
+      }
+      if (col === 6) {
+        if (val === 'HARDENED') { return 'cell-pass'; }
+        if (val === 'WEAK') { return 'cell-fail'; }
+        if (val === 'PARTIAL') { return 'cell-warn'; }
+      }
+      return '';
+    };
+    return ht;
   }
 
   // One row per package version, from the findings of the loaded run.
@@ -568,12 +581,14 @@
       R.setText(status, rows.length ? (offset + 1) + '-' + end + ' of ' + rows.length : 'No matching rows');
       prev.disabled = offset === 0;
       next.disabled = end >= rows.length;
+      var cc = table.cellClass;
       R.replace(body, rows.slice(offset, end).map(function (row) {
         return h('tr', null, row.map(function (cell, i) {
-          if (i || !open) { return h('td', null, cell || '-'); }
+          var cls = cc ? cc(cell, i) : '';
+          if (i || !open) { return h('td', { className: cls || undefined }, cell || '-'); }
           var link = h('button', { type: 'button', className: 'preview-link', title: cell }, cell);
           link.addEventListener('click', function () { open(row.index); });
-          return h('td', null, link);
+          return h('td', { className: cls || undefined }, link);
         }));
       }));
     }
@@ -725,7 +740,6 @@
     var S = {
       view: 'target',
       scan: freshScan(),
-      runs: [],
       tri: {
         run: null, outDir: null, complete: false, findings: [], reports: null,
         sortKey: 'severity', sortDir: 'desc', sev: [], cat: [], conf: [], search: '',
@@ -1343,24 +1357,6 @@
     }
 
     function renderRecent() {
-      var list = byId('recent-runs');
-      R.clear(list);
-      var dash = byId('dashboard-runs');
-      R.clear(dash);
-      byId('dashboard-empty').hidden = S.runs.length > 0;
-      byId('dashboard-error').hidden = true;
-      for (var i = 0; i < S.runs.length; i++) {
-        dash.appendChild(renderRecentRun(S.runs[i], function (run) {
-          loadRun(run, true, function (msg) {
-            R.setText(byId('dashboard-error'), msg);
-            byId('dashboard-error').hidden = !msg;
-          });
-        }));
-        list.appendChild(renderRecentRun(S.runs[i], function (run) {
-          loadRun(run, true, setTargetError);
-        }));
-      }
-      byId('recent-empty').hidden = S.runs.length > 0;
       renderDashboard();
     }
 
@@ -1743,9 +1739,6 @@
       t.complete = d.complete === true;
       t.findings = Array.isArray(d.findings) ? d.findings.filter(isObj) : [];
       t.reports = isObj(d.reports) ? d.reports : null;
-      if (Array.isArray(d.recentRuns)) {
-        S.runs = d.recentRuns.filter(function (r) { return typeof r === 'string' && r; }).slice(0, 20);
-      }
       // Drop chips whose value is gone from the data.
       var present = collectFacets(t.findings);
       t.cat = t.cat.filter(function (c) { return present.cat.indexOf(c) >= 0; });
@@ -2349,7 +2342,8 @@
 
     return {
       state: S,
-      showView: showView
+      showView: showView,
+      loadRun: loadRun
     };
   }
 
@@ -2360,7 +2354,6 @@
     renderProve: renderProve,
     renderFeedItem: renderFeedItem,
     renderLogLine: renderLogLine,
-    renderRecentRun: renderRecentRun,
     renderChip: renderChip,
     previewBytes: previewBytes,
     reportTable: reportTable,
