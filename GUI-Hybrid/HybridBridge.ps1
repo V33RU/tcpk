@@ -148,11 +148,25 @@ function Test-HybridRunArg {
 # Validator is an optional scriptblock that gets the typed value and returns $true when fine.
 function Get-HybridCommandSpec {
     $run = @{ Type = 'string'; Required = $false; Validator = { param($v) Test-HybridRunArg $v }; Problem = 'run name is not allowed' }
-    return @{
+    $ai = @{
+        aiProvider = @{Type='string';Required=$false;Default='ollama';Validator={param($v) $v -match '^[a-z-]{1,32}$'};Problem='invalid AI provider'}
+        aiModel = @{Type='string';Required=$false;Default='';Validator={param($v) $v.Length -le 200 -and $v -notmatch '[\x00-\x1f]'};Problem='invalid AI model'}
+        aiKey = @{Type='string';Required=$false;Default='';Validator={param($v) $v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]'};Problem='invalid API key'}
+        aiUrl = @{Type='string';Required=$false;Default='';Validator={param($v) $v.Length -le 2048};Problem='invalid AI URL'}
+        aiConsent = @{Type='bool';Required=$false;Default=$false}
+    }
+    $spec = @{
+        getAiProviders = @{}
+        getInstalledApps = @{}
+        testAi = $ai
         pickTarget = @{
             kind = @{ Type = 'enum'; Required = $true; Values = @('folder', 'file') }
         }
+        detectProcess = @{
+            target = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'target must be 1 to 4096 characters' }
+        }
         startScan = @{
+            aiEnabled = @{Type='bool';Required=$false;Default=$false}
             packageName = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v -match (Get-HybridConstant 'ProcessNamePattern')) }; Problem = 'invalid package name' }
             target      = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'target must be 1 to 4096 characters' }
             profile     = @{ Type = 'enum'; Required = $false; Values = @('Quick', 'Standard', 'Full'); Default = 'Standard' }
@@ -185,6 +199,8 @@ function Get-HybridCommandSpec {
             run    = $run
         }
     }
+    foreach ($key in $ai.Keys) { $spec.startScan[$key] = $ai[$key] }
+    return $spec
 }
 
 function Get-HybridCommandNames {
@@ -359,7 +375,7 @@ function New-HybridReply {
 }
 
 function New-HybridEvent {
-    param([Parameter(Mandatory)][ValidateSet('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched')][string]$Type, $Data)
+    param([Parameter(Mandatory)][ValidateSet('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest')][string]$Type, $Data)
     $e = [ordered]@{}
     $e['id'] = $null
     $e['type'] = $Type

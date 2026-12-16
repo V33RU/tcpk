@@ -3,7 +3,7 @@
  *
  * Page to host: window.chrome.webview.postMessage({ id, cmd, args }).
  * Host to page: replies { id, type: 'result'|'error', data } and events
- * { id: null, type: 'state'|'progress'|'finding'|'log'|'slow'|'done'|'enriched', data }.
+ * { id: null, type: 'state'|'progress'|'finding'|'log'|'slow'|'done'|'enriched'|'identity', data }.
  *
  * This is the only channel to the host. There is no network access from the
  * page at all.
@@ -22,10 +22,10 @@
   'use strict';
 
   var COMMANDS = [
-    'pickTarget', 'startScan', 'pauseScan', 'cancelScan',
+    'getAiProviders', 'getInstalledApps', 'testAi', 'pickTarget', 'detectProcess', 'startScan', 'pauseScan', 'cancelScan',
     'getFindings', 'getFinding', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence'
   ];
-  var EVENTS = ['state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched'];
+  var EVENTS = ['state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest'];
   // Modal dialogs on the host: wait as long as the user needs.
   var NO_TIMEOUT = { pickTarget: true, exportReport: true, exportEvidence: true };
   var TIMEOUT_MS = 60000;

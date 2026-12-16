@@ -193,6 +193,10 @@ function Get-TcpkNativeLibVersionString {
     if (-not $t) { return $null }
     $m = [regex]::Match($t, $rx, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     if ($m.Success) { return $m.Groups[1].Value }
+    if ($Product -eq 'sqlite' -and $t -match '(?<!\d)20\d\d-\d\d-\d\d \d\d:\d\d:\d\d [0-9a-f]{40}') {
+        $vs = @([regex]::Matches($t, '(?<![\w.])3\.\d{1,2}\.\d{1,2}(?:\.\d{1,2})?(?![\w.])') | ForEach-Object { $_.Value } | Sort-Object -Unique)
+        if ($vs.Count -eq 1) { return $vs[0] }
+    }
     return $null
 }
 

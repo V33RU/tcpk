@@ -62,6 +62,104 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
         }
     }
 
+    Context 'Installed apps' {
+        It 'lists installed apps in the background with folders that exist' {
+            $ctx = @{}; $handlers = Get-HybridHandlerTable
+            $r = & $handlers.getInstalledApps @{} $ctx
+            $r.pending | Should -BeTrue
+            $end = [datetime]::UtcNow.AddSeconds(60)
+            while ($r.pending -and [datetime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 200; $r = & $handlers.getInstalledApps @{} $ctx }
+            $r.pending | Should -BeFalse
+            $ctx.AppSearch | Should -BeNullOrEmpty
+            foreach ($app in $r.apps) {
+                [IO.Directory]::Exists($app.path) | Should -BeTrue
+                $app.name | Should -Not -Match '^ms-resource:'
+            }
+        }
+    }
+
+    Context 'Installed package family' {
+        It 'prefers an exact name and never guesses between several' {
+            $names = 'Demo.App_1.0.0.0_x64__abc', 'Demo.App_1.1.0.0_x64__abc', 'Demo.App.Beta_1.0.0.0_x64__abc', 'Other_1.0.0.0_x64_en_zzz'
+            Get-HybridPackageFamily 'demo.app' $names | Should -Be 'Demo.App_abc'
+            Get-HybridPackageFamily 'Beta' $names | Should -Be 'Demo.App.Beta_abc'
+            Get-HybridPackageFamily 'Demo' $names | Should -Be ''
+            Get-HybridPackageFamily 'Missing' $names | Should -Be ''
+            Get-HybridPackageFamily '' $names | Should -Be ''
+        }
+        It 'passes the family to the audit' {
+            [void][IO.Directory]::CreateDirectory("$TestDrive/fam/TCPK")
+            [IO.File]::WriteAllText("$TestDrive/fam/TCPK/TCPK.psd1", '')
+            Mock Get-HybridPackageFamily { 'Demo.App_abc' }
+            Mock Get-HybridCheckTotal { 10 }
+            $s = Start-HybridScan -Root "$TestDrive/fam" -Target $TestDrive -PackageName 'Demo.App' -JobStarter { param($sb, $mp, $pp) [pscustomobject]@{ State = 'Running' } }
+            $s.Params.PackageFamilyName | Should -Be 'Demo.App_abc'
+        }
+    }
+
+    Context 'AI settings' {
+        BeforeAll {
+            function Get-TcpkLlmProvider {
+                [pscustomobject]@{ Provider = 'ollama'; NeedsKey = $false; Cloud = $false; BaseUrl = 'http://localhost:11434/v1' }
+                [pscustomobject]@{ Provider = 'claude'; NeedsKey = $true; Cloud = $true; BaseUrl = 'https://api.example.test' }
+            }
+        }
+        It 'accepts a local model without a key or consent' {
+            $c = Get-HybridAiConfig @{ aiProvider = 'ollama'; aiModel = 'm' }
+            $c.baseUrl | Should -Be 'http://localhost:11434/v1'
+            $c.allowCloud | Should -BeFalse
+        }
+        It 'requires consent, a key and HTTPS for a remote service' {
+            { Get-HybridAiConfig @{ aiProvider = 'claude'; aiModel = 'm'; aiKey = 'k' } } | Should -Throw '*Allow sending*'
+            { Get-HybridAiConfig @{ aiProvider = 'ollama'; aiModel = 'm'; aiUrl = 'http://10.0.0.5/v1' } } | Should -Throw '*Allow sending*'
+            { Get-HybridAiConfig @{ aiProvider = 'claude'; aiModel = 'm'; aiConsent = $true } } | Should -Throw '*API key*'
+            { Get-HybridAiConfig @{ aiProvider = 'claude'; aiModel = 'm'; aiConsent = $true; aiKey = 'k'; aiUrl = 'http://10.0.0.5' } } | Should -Throw '*HTTPS*'
+        }
+        It 'uses a saved key only for its own provider and endpoint' {
+            $saved = [pscustomobject]@{ provider = 'claude'; baseUrl = ''; apiKey = 'saved' }
+            (Get-HybridAiConfig @{ aiProvider = 'claude'; aiModel = 'm'; aiConsent = $true } $saved).apiKey | Should -Be 'saved'
+            { Get-HybridAiConfig @{ aiProvider = 'claude'; aiModel = 'm'; aiConsent = $true; aiUrl = 'https://other.test' } $saved } | Should -Throw '*API key*'
+            (Get-HybridAiConfig @{ aiProvider = 'ollama'; aiModel = 'm' } $saved).apiKey | Should -Be ''
+        }
+    }
+
+    Context 'Application identity before scanning' {
+        It 'returns manifest metadata asynchronously without unpacking a package' {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $source = New-Item -ItemType Directory -Path "$TestDrive/previewFiles"
+            $xml = '<Package xmlns="urn:test"><Identity Name="Local.App" Version="2.0.0.0" ProcessorArchitecture="x64" Publisher="CN=Fixture"/><Applications><Application Executable="Local.exe"/></Applications></Package>'
+            [IO.File]::WriteAllText("$source/AppxManifest.xml", $xml)
+            $path = "$TestDrive/renamed.msix"
+            [IO.Compression.ZipFile]::CreateFromDirectory($source.FullName, $path)
+            $ctx = New-HybridContext -Root $TestDrive -EnrichModulePath 'unused'
+            $script:previewEvent = $null
+            $ctx.Post = { param($e) $script:previewEvent = $e }
+            $handlers = Get-HybridHandlerTable
+            try {
+                $reply = & $handlers.detectProcess @{target=$path} $ctx
+                for ($i=0; $i -lt 200 -and !$script:previewEvent; $i++) {
+                    Start-Sleep -Milliseconds 50
+                    [void](Invoke-HybridTick $ctx)
+                }
+                $script:previewEvent.type | Should -Be 'identity'
+                $script:previewEvent.data.ticket | Should -Be $reply.ticket
+                $script:previewEvent.data.package | Should -Be 'Local.App'
+                $script:previewEvent.data.fields.MainExecutable | Should -Be 'Local.exe'
+                $script:previewEvent.data.fields.Architecture | Should -Be 'x64'
+                $script:previewEvent.data.fields.ContainsKey('Signer') | Should -BeFalse
+                $ctx.Scan | Should -BeNullOrEmpty
+                $ctx.Preview | Should -BeNullOrEmpty
+            } finally { [void](Close-HybridContext $ctx) }
+        }
+        It 'does not fall back to parent folder metadata for invalid packages' {
+            $path = "$TestDrive/broken.appx"
+            [IO.File]::WriteAllText($path, 'invalid')
+            $preview = Get-HybridIdentityPreview 'unused' $path
+            $preview.fields.Count | Should -Be 0
+            $preview.note | Should -Match 'No readable'
+        }
+    }
+
     Context 'saved report views' {
         It 'reads known artifacts only from a completed run' {
             $folder = Join-Path (Get-HybridOutRoot $TestDrive) 'Example'
@@ -74,6 +172,24 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             { Read-HybridRunData $TestDrive Example signing } | Should -Throw '*signing.json*'
             { Read-HybridRunData $TestDrive '../Example' recon } | Should -Throw
         }
+        It 'returns only elapsed time from the audit event and tolerates missing logs' {
+            $folder = Join-Path (Get-HybridOutRoot $TestDrive) 'Timing'
+            [void][IO.Directory]::CreateDirectory($folder)
+            foreach ($name in 'coverage.json','findings.json') { [IO.File]::WriteAllText((Join-Path $folder $name), '{}') }
+            (Read-HybridRunData $TestDrive Timing runtime).durationMs | Should -BeNullOrEmpty
+            $log = Join-Path $folder 'run.jsonl'
+            [IO.File]::WriteAllText($log, '{"component":"nuget.outdated","message":"NuGet version check: checked 30 of 151 package id(s)"}')
+            $packages = (Read-HybridRunData $TestDrive Timing runtime).packageChecks
+            $packages.Count | Should -Be 1
+            $packages[0] | Should -Match 'checked 30 of 151'
+            [IO.File]::WriteAllText($log, ('X' * 70000) + [Environment]::NewLine + '{"component":"audit","message":"Audit complete in 12s","durationMs":12500}')
+            $result = Read-HybridRunData $TestDrive Timing runtime
+            $result.durationMs | Should -Be 12500
+            $result.text | Should -BeExactly '{}'
+            [IO.File]::WriteAllText($log, '{"component":"audit","message":"Audit complete","durationMs":-1}')
+            (Read-HybridRunData $TestDrive Timing runtime).durationMs | Should -BeNullOrEmpty
+        }
+
         It 'passes the package name as a validated value' {
             (New-HybridAuditParams -Target demo -OutDir out -PauseFlag flag -PackageName 'Demo.App').PackageName | Should -BeExactly 'Demo.App'
             { New-HybridAuditParams -Target demo -OutDir out -PauseFlag flag -PackageName 'Bad/name' } | Should -Throw
@@ -108,7 +224,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('cancelScan', 'exportEvidence', 'exportReport', 'getFinding', 'getFindings', 'getRunData', 'openOutputFolder', 'pauseScan', 'pickTarget', 'startScan')
+            $names | Should -Be @('cancelScan', 'detectProcess', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'openOutputFolder', 'pauseScan', 'pickTarget', 'startScan', 'testAi')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 
@@ -674,6 +790,22 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             $script:Opened | Should -BeExactly ([IO.Path]::GetFullPath([IO.Path]::Combine($script:FRoot, 'work', 'out', 'a_2026-12-11_10-00-01')))
         }
 
+        It 'tells a reloaded page about the running scan' {
+            $run = 'a_2026-12-11_10-00-01'
+            $ctx = New-HybridContext -Root $script:FRoot
+            $ctx['Scan'] = New-HybridScanState -Run $run -OutDir ([IO.Path]::Combine($script:FRoot, 'work', 'out', $run)) -Total 9
+            $ctx.Scan['State'] = 'running'
+            $ctx.Scan.Counts['HIGH'] = 4
+            $script:Evs = New-Object System.Collections.Generic.List[object]
+            $ctx['Post'] = { param($ev) $script:Evs.Add($ev) }
+            $null = & $script:Send '{"id":"g1","cmd":"getFindings","args":{}}' (Get-HybridHandlerTable) $ctx
+            @($script:Evs | ForEach-Object { $_['type'] })[0..1] | Should -Be @('state', 'progress')
+            $script:Evs[0]['data']['counts']['HIGH'] | Should -Be 4
+            $script:Evs.Clear()
+            $null = & $script:Send ('{"id":"g2","cmd":"getFindings","args":{"run":"' + $run + '"}}') (Get-HybridHandlerTable) $ctx
+            @($script:Evs | Where-Object { $_['type'] -eq 'state' }).Count | Should -Be 0
+        }
+
         It 'returns path null when the picker is cancelled' {
             $ctx = New-HybridContext -Root $script:FRoot
             $ctx['PickPath'] = { param($kind) $script:PickedKind = $kind; return $null }
@@ -880,6 +1012,43 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             $s.Percent | Should -Be 97
             [void](Read-HybridLogLine -Line ("LOG`t" + ($script:FmtFind -f 'Test-TcpkLate', 1, 'L1', '1ms')) -Scan $s)
             $s.Percent | Should -Be 97
+        }
+
+        It 'counts pauses in elapsed time only and resets usage per run' {
+            $t = [datetime]'2026-12-11T10:00:00'
+            $s = New-HybridScanState -Run 'sample' -OutDir 'x' -Now $t
+            [void](Set-HybridScanState $s paused $t.AddSeconds(8))
+            $data = (New-HybridProgressEvent $s $t.AddSeconds(12)).data
+            $data.elapsedSec | Should -Be 12
+            $data.activeSec | Should -Be 8
+            $data.cpuPercent | Should -BeNullOrEmpty
+            $data.ramMiB | Should -BeNullOrEmpty
+            $data.peakMiB | Should -BeNullOrEmpty
+            [void](Set-HybridScanState $s running $t.AddSeconds(15))
+            (New-HybridProgressEvent $s $t.AddSeconds(20)).data.activeSec | Should -Be 13
+        }
+
+        It 'samples the PowerShell working set and throttles consecutive reads' {
+            $process = Get-Process -Id $PID
+            if ($process.ProcessName -notin 'pwsh','powershell') { return }
+            $s = New-HybridScanState -Run 'sample' -OutDir 'x' -Now $process.StartTime
+            $s.WorkerPid = $PID
+            Update-HybridWorkerUsage $s
+            $tick = $s.UsageTick
+            Update-HybridWorkerUsage $s
+            $s.UsageTick | Should -Be $tick
+            $s.CpuPercent | Should -BeNullOrEmpty
+            $s.RamMiB | Should -BeGreaterThan 0
+            $s.PeakMiB | Should -Be $s.RamMiB
+            $s.UsageTick -= [Diagnostics.Stopwatch]::Frequency
+            Update-HybridWorkerUsage $s
+            $s.CpuPercent | Should -BeGreaterOrEqual 0
+            $s.CpuPercent | Should -BeLessOrEqual 100
+            $s.UsageTick -= [Diagnostics.Stopwatch]::Frequency
+            $s.WorkerPid = [int]::MaxValue
+            Update-HybridWorkerUsage $s
+            $s.RamMiB | Should -BeNullOrEmpty
+            $s.PeakMiB | Should -BeGreaterThan 0
         }
 
         It 'gives no ETA before three checks and none in the post phase' {

@@ -133,6 +133,21 @@ function New-TcpkDotnetRuntimeLead {
         $ridTxt = " The platform is assumed to be $($Framework.Rid): no deps.json runtime target or apphost says which."
     }
     $n = $issues.Count
+    $ordered = @($issues.Values | Sort-Object -Property @{ e = { $sevRank["$($_.Severity)".ToUpperInvariant()] }; Descending = $true },
+                                                        @{ e = { "$($_.CveAlias)|$($_.Cve)" }; Descending = $true })
+    $detail = @(foreach ($h in $ordered) {
+        $id = "$($h.CveAlias)"
+        if (-not $id) { $id = "$($h.Cve)" }
+        $ttl = "$($h.Title)".Trim()
+        $note = ''
+        if ($ttl -match '(?i)\bQUIC\b') { $note = 'Only where the app uses QUIC or HTTP/3.' }
+        elseif ($ttl -match '(?i)\b(?:Linux|macOS|Unix)\b' -and $ttl -notmatch '(?i)\bWindows\b') { $note = 'The title names another platform than Windows.' }
+        elseif ($ttl -match '(?i)\bVisual Studio\b' -and $ttl -notmatch '(?i)\.NET\b') { $note = 'The title names only Visual Studio: check whether it applies outside development.' }
+        [pscustomobject]@{
+            Id = $id; Severity = "$($h.Severity)".ToUpperInvariant(); FixedVersion = "$($h.FixedVersion)"
+            Title = $ttl; Note = $note; Reference = "$(@($h.References)[0])"
+        }
+    })
     [pscustomobject]@{
         Cve = $top.Cve; CveAlias = $top.CveAlias; Aliases = $ids
         Package = $pack; ShippedVersion = $ver; FixedVersion = $maxFix
@@ -145,5 +160,6 @@ function New-TcpkDotnetRuntimeLead {
                    "Shown: $($top.Cve): $("$($top.Title)".TrimEnd('.')).")
         Kev = $false; References = @($top.References); Exploit = $null; File = "$($Framework.File)"; Source = 'osv.dev'
         GroupCount = $n
+        Advisories = $detail
     }
 }

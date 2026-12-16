@@ -6,18 +6,35 @@ unchanged and remains the reference front end. Both run the same engine and read
 `findings.json`, so a run gives the same results in either.
 
 This is a preview. It covers target selection, scan with live progress, triage, the manual
-verification steps per finding and report export. It has no AI options and no exploit
-options.
+verification steps per finding and report export. It has no exploit options.
 
 Alt+1 through Alt+5 open Target, Scan, Triage, Prove and Report. Alt+6 opens
 Dashboard for the current scan and loaded results. Alt+7 opens Logs for
-the latest scan in this window. Font, size and theme are saved locally when
+the latest scan in this window. Appearance preferences are saved locally when
 storage is available. Target search remembers up to 20 paths in this window only.
 
-Use **Find view** (Ctrl+K) to search all 18 tabs, with recently visited views
-first. Press Enter to open the first match. Ctrl+Page Up and Ctrl+Page Down
+Each window starts empty. Saved runs open only when picked under **Recent runs**.
+Open **Dashboard** to see the active scan or selected run. Select a finding to open Triage. **Export report** opens the
+format picker. The saved activity plot uses cumulative check time and raw
+records before grouping. Scan time includes the rest of the audit. Missing
+report values appear as dashes. The footer shows the next audit's CVE setting.
+
+**Live scan** samples the PowerShell scan worker about once per second.
+CPU is the share of available logical processors. RAM is the current working
+set in MiB or GiB. Peak RAM is the largest observed sample. These readings exclude
+the GUI, child processes and target application. A dash means that no sample
+is available. Elapsed time includes pauses. Active time and ETA exclude time
+spent in the paused state. The status bar shows live readings across views
+during a scan. Live scan retains the last readings until the next scan.
+
+The gear in the title bar offers six fonts, sizes from 12 to 18 px, three
+spacing options, Mint, Sky or Iris accents and light or dark themes.
+**Reset appearance** restores Segoe UI, 14 px, normal spacing, Mint and dark
+mode. Hex viewer preferences are independent.
+Use **Search views and findings** (Ctrl+K) to search all 19 tabs and loaded
+findings, with recently visited views first. Press Enter to open the first match. Ctrl+Page Up and Ctrl+Page Down
 cycle through tabs. F11 expands the current view within the app. Use F11 again
-or the exit button to return. **Spacing** saves a normal or compact layout.
+or the exit button to return.
 Drag the lower edge of log, table and preview panes to resize them.
 
 Ctrl+F opens Target path search or focuses the active Triage, inventory or
@@ -26,13 +43,54 @@ the loaded run. Ctrl+O or dropping a file opens local previews in Hex, ASAR,
 PCAP and Edit. Outside Hex, open one file at a time. Clear a JSON draft before
 replacing it. ASAR and PCAP provide a **Copy preview** button.
 
-Auto-detect suggests names from the target path. Check the package and process
-fields before starting a scan. Open Recon for identity data recorded during a run.
+**AI-verify findings** on Target opens the AI provider, model, API key and base URL
+settings. **Test AI** checks them and loads the model list. Cloud services need
+your consent because decompiled code leaves the computer. A typed key is kept only
+until the window closes. A key saved by the classic GUI is used when the box is empty.
+
+Auto-detect reads application metadata in the background without starting a scan.
+It suggests package and process names while preserving manual entries. Check the
+suggestions before scanning. Folder previews use TCPK's framework heuristics.
+Single binaries use file and assembly metadata. MSIX and AppX packages show
+manifest details only, without extraction. Partial previews omit unavailable
+details. A declared publisher does not establish a verified signature.
+Open Recon for the identity recorded during a run.
 
 Use the scrollable sidebar to review a loaded run. SBOM, Hardening and Signing
-show searchable tables. Runtime shows recorded coverage. Graph groups findings
-by severity. Dependencies shows links from the SBOM when available and explains
-when only a component list is available.
+show searchable tables. Runtime shows recorded coverage.
+
+**Graph** groups findings by severity, category or confidence. Search by title,
+rule or file. Select a bar to narrow the list, then select a finding to open
+its details in Triage. Percentages use the matching records as the denominator.
+A finding can belong to multiple categories.
+
+**Dependencies** reads the saved CycloneDX report. Use **Browse all** or search
+by name, version, package URL or reference. **Used by** shows dependents and
+**Depends on** shows dependencies. Select a card to center it, **Back** to
+retrace your steps or **Start** to return to the initial component. **All levels**
+shows one shortest route per reachable reference, including up to four
+intermediate names. The table below lists direct links only.
+
+New SBOMs record direct static references between shipped binaries. TCPK
+matches native imports and delay imports to same-directory files of the same
+architecture. Managed references use the full assembly identity, preferring
+a unique local match and otherwise requiring a unique inventory match.
+Unresolved and ambiguous targets are omitted. When a process name is supplied, the exporter also snapshots loaded modules
+from processes whose executable exactly matches an inventoried path. Shipped
+modules gain process-to-module links labeled **Observed at runtime**, with PID,
+process start and observation time stored in component properties. Reflection-only .NET assemblies may not appear in the Windows module list.
+Unloaded, memory-only and external modules are not included. A partial or missing
+snapshot is explicitly recorded. This does not identify the calling loader.
+Static links remain available when the application is not running. The profile's entry point
+sets the initial selection without adding a dependency.
+
+**Outdated** lists NuGet packages behind their latest version or deprecated, and
+old Electron runtimes. It shows how many packages were checked. Offline scans
+do not check NuGet packages.
+
+TCPK reports that contain only a component inventory show publisher and type
+charts instead. Hybrid never infers dependency links from shared filenames or
+publishers. Ctrl+F focuses the search box in both views.
 
 Hex reads a local file in a scrolling window of up to 128 rows. The grid fits
 16, 8 or 4 bytes per row based on the available width and font. Click a byte in
@@ -206,11 +264,15 @@ holds at the next check boundary while that file exists.
 
 The page sends `{ id, cmd, args }` with `window.chrome.webview.postMessage`; the host answers
 `{ id, type: "result"|"error", data }` and pushes events `{ id: null, type, data }` (`state`,
-`progress`, `finding`, `log`, `slow`, `done`).
+`progress`, `finding`, `log`, `slow`, `done`, `enriched`, `identity`).
 
 | cmd | args | result |
 |---|---|---|
 | `pickTarget` | `kind`: `folder` or `file` | `{ path }` (null when cancelled) |
+| `getInstalledApps` | none | `{ pending }` while the lookup runs, then `{ apps }` with name, path and exe names |
+| `getAiProviders` | none | `{ providers, saved }`. Never includes a key |
+| `testAi` | `aiProvider`, `aiModel`, `aiKey`, `aiUrl`, `aiConsent` | `{ ticket }` followed by an `aiTest` event with the result and models |
+| `detectProcess` | `target` | `{ ticket }` followed by an `identity` event with the matching ticket, suggested names, running state, fields and note |
 | `startScan` | `target`, `profile` (Quick/Standard/Full), `onlineCve` (bool), optional `processName` and `packageName` | `{ run, outDir, total }` |
 | `getRunData` | `run`, `section` (recon, sbom, hardening, signing, runtime) | Saved report data, up to 8 MiB per file |
 | `pauseScan` | `paused` (bool) | `{ paused }`; a pause is refused once the checks are done |
@@ -259,7 +321,7 @@ that folder resets it.
 ## Known limits
 
 - x64 only.
-- No AI or LLM options and no exploit options in the preview; use the classic GUI for those.
+- No exploit options in the preview; use the classic GUI for those.
 - WebView2 Runtime diagnostic data: see above.
 - The window is not DPI-aware under Windows PowerShell 5.1, so on a scaled display Windows
   may stretch it.

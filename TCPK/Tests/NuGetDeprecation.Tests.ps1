@@ -22,6 +22,8 @@
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
+    # GitHub repository advisories have their own suite (CveCoverageGaps.Tests.ps1).
+    Mock Get-TcpkRepoAdvisoryMatches -ModuleName TCPK { }
 
     $script:work = Join-Path ([IO.Path]::GetTempPath()) ('tcpk-nugetdep-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $script:work -Force | Out-Null
@@ -887,16 +889,20 @@ Describe 'time limits, catalog timeouts, order and cache identity' {
         # scan coverage counters, which the audit reads before the CVE step.
         $r.Stops | Should -Be $before
     }
-    It 'the default time limit is 2 s per allowed lookup, at least 120 s' {
+    It 'the default time limit is 2 s per lookup to send, at least 120 s' {
         $r = InModuleScope TCPK {
             Mock Invoke-TcpkNuGetJson { Invoke-TcpkTestNuGetFake -Uri $Uri }
             $c = @(@{ Name = 'Newtonsoft.Json'; Version = '13.0.3'; File = 'App.deps.json' })
             Invoke-TcpkNuGetDeprecationCheck -Components $c
             $a = (Get-TcpkNuGetDeprecationResult).TimeBudgetSec
-            Invoke-TcpkNuGetDeprecationCheck -Components $c -MaxChecks 200
-            @($a, (Get-TcpkNuGetDeprecationResult).TimeBudgetSec)
+            Invoke-TcpkNuGetDeprecationCheck -Components $c -MaxChecks 1000
+            $b = (Get-TcpkNuGetDeprecationResult).TimeBudgetSec
+            $many = @(1..70 | ForEach-Object { @{ Name = "Budget.Pkg$_"; Version = '1.0.0'; File = 'App.deps.json' } })
+            Mock Invoke-TcpkNuGetJson { $null }
+            Invoke-TcpkNuGetDeprecationCheck -Components $many -MaxChecks 1000
+            @($a, $b, (Get-TcpkNuGetDeprecationResult).TimeBudgetSec)
         }
-        $r | Should -Be @(120, 400)
+        $r | Should -Be @(120, 120, 140)
     }
     It 'checks release versions before prerelease ones within a tier' {
         $r = InModuleScope TCPK {

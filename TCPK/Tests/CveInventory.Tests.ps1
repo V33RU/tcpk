@@ -20,6 +20,8 @@
 BeforeAll {
     $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
     Import-Module $psd1 -Force
+    # GitHub repository advisories have their own suite (CveCoverageGaps.Tests.ps1).
+    Mock Get-TcpkRepoAdvisoryMatches -ModuleName TCPK { }
     . (Join-Path $PSScriptRoot 'VersionStub.ps1')
     # Get-TcpkCveMatches also checks NuGet packages for a deprecation (_NuGetDeprecation.ps1),
     # which would send these fixtures' package ids to api.nuget.org. This suite tests CVE output.

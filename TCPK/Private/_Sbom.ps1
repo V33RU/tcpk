@@ -100,6 +100,7 @@ function Get-TcpkSbomComponents {
     # Invoke-TcpkAudit now arms the budget around this stage via _RunStage, so poll it here
     # and emit a heartbeat: an SBOM build over a large install tree used to be both unbounded
     # and completely silent.
+    $cecilAvailable = Initialize-TcpkCecil
     $sbIdx = 0
     $sbStopped = $false
     foreach ($f in $candidates) {
@@ -125,6 +126,25 @@ function Get-TcpkSbomComponents {
 
         # managed (.NET) assemblies import mscoree.dll -> classify with a nuget purl
         $managed = (@($pe.Imports) -contains 'mscoree.dll')
+        # Keep full assembly identities separate from NuGet names and file
+        # versions. Cecil reads metadata without loading or resolving target code.
+        $identity = $null
+        $refs = @()
+        if ($cecilAvailable -and ($managed -or !$pe.Imports.Count)) {
+            $module = $null
+            try {
+                $module = [Mono.Cecil.ModuleDefinition]::ReadModule($f.FullName)
+                if ($module.Assembly) {
+                    $identity = $module.Assembly.Name.FullName
+                    $refs = @(foreach ($reference in $module.AssemblyReferences) { $reference.FullName })
+                }
+            } catch {
+                # Invalid or unsupported metadata must not discard the component.
+            } finally {
+                if ($module) { $module.Dispose() }
+            }
+        }
+
         $purlType = if ($managed) { 'nuget' } else { 'generic' }
         $verClean = $ver
         $mv = [regex]::Match($ver, '^[\d]+(\.[\d]+){0,3}')
@@ -153,6 +173,10 @@ function Get-TcpkSbomComponents {
             Type      = 'library'
             BomRef    = "$name@$ver"
             Path      = $f.FullName
+            Machine   = $pe.Machine
+            ImportNames = @($pe.Imports) + @($pe.DelayImports)
+            AssemblyIdentity = $identity
+            AssemblyReferences = $refs
         })
     }
     # A short SBOM and a complete one look identical downstream, and a missing component reads
@@ -160,5 +184,85 @@ function Get-TcpkSbomComponents {
     if ($sbStopped) {
         Add-TcpkScanSkip -Kind 'BudgetStopped' -ItemPath ("SBOM inventory (after $sbIdx of $($candidates.Count) binaries)")
     }
-    $out | Sort-Object Name, Version
+    $out | Sort-Object Name, Version, Path
+}
+
+# Match only references present in the binary metadata. An absent or ambiguous
+# destination is unknown, not an edge to the first file with a similar name.
+function Get-TcpkSbomDependencies {
+    param([object[]]$Inventory)
+    $local = @{}
+    $assemblies = @{}
+    foreach ($c in $Inventory) {
+        if (!$c.Path) { continue }
+        $dir = [IO.Path]::GetDirectoryName($c.Path)
+        if ($c.Machine) {
+            $key = "pe|$dir|$($c.Machine)|$([IO.Path]::GetFileName($c.Path))"
+            if ($local.ContainsKey($key)) { $local[$key] = $null } else { $local[$key] = $c.BomRef }
+        }
+        if ($c.AssemblyIdentity) {
+            $key = "clr|$dir|$($c.AssemblyIdentity)"
+            if ($local.ContainsKey($key)) { $local[$key] = $null } else { $local[$key] = $c.BomRef }
+            $id = $c.AssemblyIdentity
+            if ($assemblies.ContainsKey($id)) { $assemblies[$id] = $null } else { $assemblies[$id] = $c.BomRef }
+        }
+    }
+
+    foreach ($c in $Inventory) {
+        if (!$c.Path) { continue }
+        $dir = [IO.Path]::GetDirectoryName($c.Path)
+        $targets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($dll in $c.ImportNames) {
+            $target = $local["pe|$dir|$($c.Machine)|$dll"]
+            if ($target -and $target -cne $c.BomRef) { [void]$targets.Add($target) }
+        }
+        foreach ($id in $c.AssemblyReferences) {
+            $key = "clr|$dir|$id"
+            $target = if ($local.ContainsKey($key)) { $local[$key] } else { $assemblies[$id] }
+            if ($target -and $target -cne $c.BomRef) { [void]$targets.Add($target) }
+        }
+        if ($targets.Count) {
+            [ordered]@{ ref = $c.BomRef; dependsOn = @($targets | Sort-Object -CaseSensitive) }
+        }
+    }
+}
+
+# Snapshot only processes whose executable exactly matches an inventoried file.
+# Runtime edges describe process-to-module membership, not the caller of LoadLibrary.
+function Get-TcpkSbomRuntimeDependencies {
+    param([object[]]$Inventory, [string]$ProcessName)
+    $rows = New-Object System.Collections.Generic.List[object]
+    $byPath = @{}
+    foreach ($c in $Inventory) {
+        if ($c.Path) {
+            $path = [IO.Path]::GetFullPath($c.Path)
+            if ($byPath.ContainsKey($path)) { $byPath[$path] = $null } else { $byPath[$path] = $c.BomRef }
+        }
+    }
+    if (!$ProcessName) { return [pscustomobject]@{ State='not-requested'; Rows=@() } }
+    $processes = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($ProcessName)) -ErrorAction SilentlyContinue)
+    $state = 'no-matching-process'
+    foreach ($process in $processes) {
+        try {
+            $exe = [IO.Path]::GetFullPath($process.MainModule.FileName)
+            if (!$byPath[$exe]) { continue }
+            $started = $process.StartTime.ToUniversalTime().ToString('o')
+            $state = 'snapshot'
+            $modules = Get-TcpkProcessModulePaths -Process $process
+            if (!$modules.Complete -or $modules.NoPath) { $state = 'partial' }
+            $targets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($m in $modules.Modules) {
+                if (!$m.Path) { continue }
+                $ref = $byPath[[IO.Path]::GetFullPath($m.Path)]
+                if ($ref -and $ref -cne $byPath[$exe]) { [void]$targets.Add($ref) }
+            }
+            $rows.Add([pscustomobject]@{
+                ref = $byPath[$exe]; dependsOn = @($targets | Sort-Object -CaseSensitive)
+                processId = $process.Id; processStarted = $started
+                observedAt = [datetime]::UtcNow.ToString('o'); complete = [bool]$modules.Complete
+            })
+        } catch { $state = 'partial' }
+        finally { $process.Dispose() }
+    }
+    [pscustomobject]@{ State=$state; Rows=@($rows.ToArray()) }
 }

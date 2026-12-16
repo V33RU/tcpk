@@ -258,7 +258,7 @@ $chkOnlineCve.Size = New-Object System.Drawing.Size(112, 22)
 $chkOnlineCve.Checked = $true
 $topPanel.Controls.Add($chkOnlineCve)
 $ttOnlineCve = New-Object System.Windows.Forms.ToolTip
-$ttOnlineCve.SetToolTip($chkOnlineCve, "Live CVE lookup, on by default: OSV (package ecosystems) + NVD/CPE (native libs: OpenSSL/zlib/sqlite) + CISA KEV. Also checks NuGet packages on api.nuget.org for an owner deprecation and against their latest stable version (that check sends the package id only). Sends only package/CPE name+version to those services (a NuGet id read from a DLL is its assembly name). Unchecked = the audit runs with -Offline: NO CVE matching, no deprecation check and no version check are performed; TCPK ships no offline CVE database.")
+$ttOnlineCve.SetToolTip($chkOnlineCve, "Live CVE lookup, on by default: OSV (package ecosystems) + NVD/CPE (native libs: OpenSSL/zlib/sqlite) + CISA KEV. Also checks NuGet packages on api.nuget.org for an owner deprecation and against their latest stable version (that check sends the package id only), and reads security advisories from the GitHub repositories of third-party packages (sends the public owner/repo name to api.github.com). Sends only package/CPE name+version to those services (a NuGet id read from a DLL is its assembly name). Unchecked = the audit runs with -Offline: NO CVE matching, no deprecation check and no version check are performed; TCPK ships no offline CVE database.")
 
 # --- AI row (y=108) -----------------------------------------------------------
 $chkAi = New-Object System.Windows.Forms.CheckBox
@@ -7983,32 +7983,30 @@ $btnAutoDetect.Add_Click({
         $lblIdent.ForeColor = [System.Drawing.Color]::FromArgb(255, 138, 101)
     }
 
+    $guess = & (Get-Module TCPK) { param($p) Get-TcpkProcessNameGuess -Path $p } $path
+    $state = if ($guess.Running) { 'running' } else { 'not running' }
+    $txtProc.Text = $guess.Name
+
     # Try to extract package family name from the path
     if ($path -match 'WindowsApps\\([A-Za-z0-9.\-]+)_[\d.]+_[a-z0-9]+__([a-z0-9]+)') {
         $pkgName = $matches[1]
         $pkgFamily = "${pkgName}_$($matches[2])"
         $txtPkg.Text = $pkgName
 
-        # Try to guess process name from any .exe in the folder
-        $exe = Get-ChildItem $path -Filter '*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($exe) {
-            $txtProc.Text = $exe.BaseName
-            Update-Status "Auto-detected: $pkgName / $pkgFamily / $($exe.BaseName)"
+        if ($guess.Name) {
+            Update-Status "Auto-detected: $pkgName / $pkgFamily / $($guess.Name) ($state)"
         } else {
             Update-Status "Auto-detected package; no process name guess available."
         }
     } else {
         # Not a WindowsApps MSIX path -- classic Win32 install folder (e.g. Program Files).
-        # Use the folder name as PackageName and the largest .exe as the process guess.
+        # Use the folder name as PackageName.
         $pkgName = Split-Path $path -Leaf
         $txtPkg.Text = $pkgName
-        $exe = Get-ChildItem $path -Filter '*.exe' -File -ErrorAction SilentlyContinue |
-               Sort-Object Length -Descending | Select-Object -First 1
-        if ($exe) {
-            $txtProc.Text = $exe.BaseName
-            Update-Status "Classic install detected: '$pkgName' / process guess '$($exe.BaseName)' (largest .exe). Edit if wrong."
+        if ($guess.Name) {
+            Update-Status "Classic install detected: '$pkgName' / process '$($guess.Name)' ($state). Edit if wrong."
         } else {
-            Update-Status "Classic install folder '$pkgName' -- no .exe found at top level; set ProcessName manually if needed."
+            Update-Status "Classic install '$pkgName' -- no .exe found; set ProcessName manually if needed."
         }
     }
 })

@@ -7,62 +7,79 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TCPK - Hybrid GUI (preview)</title>
 <link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/midnight.css">
 </head>
 <body>
 <div id="bridge-banner" class="banner" role="alert" hidden>The host bridge is not available. Start the GUI with TCPK-Hybrid.bat.</div>
 
 <header class="topbar">
-  <h1 id="app-title"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v5m0 10v5M2 12h5m10 0h5M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 12h.1"></path></svg>TCPK <span class="sub">Hybrid workbench</span></h1>
+  <h1 id="app-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1v6m0 10v6M1 12h6m10 0h6M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 9l3 3-3 3-3-3z"></path></svg>TCPK <span class="sub">Hybrid</span></h1>
+  <button type="button" class="btn" id="switch-view" aria-haspopup="dialog" title="Find a view or search findings (Ctrl+K)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0"></path></svg><span>Search views and findings</span><kbd>Ctrl K</kbd></button>
   <span id="header-status" class="header-status" role="status">Idle</span>
+  <details id="display-menu">
+  <summary class="btn" title="Display settings" aria-label="Display settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l1 3 3 1 3-1 2 4-3 2v3l2 2-2 4-3-1-3 1-1 3H9l-1-3-3-1-2 1-2-4 2-2v-3L1 9l2-4 3 1 3-1z M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0"></path></svg></summary>
   <div class="display-settings">
     <label for="ui-font">Font</label>
     <select id="ui-font">
       <option value="system">Segoe UI</option>
+      <option value="arial">Arial</option>
+      <option value="tahoma">Tahoma</option>
+      <option value="mono">Cascadia Mono</option>
       <option value="cascadia">Cascadia Code</option>
       <option value="consolas">Consolas</option>
     </select>
     <label for="ui-size">Size</label>
     <select id="ui-size">
+      <option value="12">12</option>
       <option value="13">13</option>
       <option value="14" selected>14</option>
+      <option value="15">15</option>
       <option value="16">16</option>
+      <option value="17">17</option>
       <option value="18">18</option>
     </select>
     <label for="ui-density">Spacing</label>
-    <select id="ui-density"><option value="normal">Normal</option><option value="compact">Compact</option></select>
+    <select id="ui-density"><option value="normal">Normal</option><option value="compact">Compact</option><option value="roomy">Roomy</option></select>
+    <label for="ui-accent">Accent</label>
+    <select id="ui-accent"><option value="mint">Mint</option><option value="sky">Sky</option><option value="iris">Iris</option></select>
+    <button type="button" id="theme-toggle" class="btn">Light theme</button>
+    <button type="button" id="display-reset" class="btn">Reset appearance</button>
   </div>
-  <button type="button" id="theme-toggle" class="btn">Light theme</button>
+  </details>
+  <button type="button" aria-label="Expand view" class="btn" id="expand-view" title="Expand view (F11)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"></path></svg></button>
 </header>
 
 <div class="layout">
   <nav class="nav" aria-label="Views">
-    <button type="button" class="btn" id="switch-view" aria-haspopup="dialog" title="Find a view (Ctrl+K)">Find view</button>
     <div id="nav" role="tablist" aria-orientation="vertical" aria-label="Views">
-      <button type="button" role="tab" id="nav-target" aria-controls="view-target" aria-selected="true" tabindex="0"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v5m0 10v5M2 12h5m10 0h5M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 12h.1"></path></svg>Target<kbd aria-hidden="true">1</kbd></button>
-      <button type="button" role="tab" id="nav-scan" aria-controls="view-scan" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4m0 8v4h-5m-8 0H3v-4M2 12h20"></path></svg>Scan<kbd aria-hidden="true">2</kbd></button>
-      <button type="button" role="tab" id="nav-triage" aria-controls="view-triage" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"></path></svg>Triage<kbd aria-hidden="true">3</kbd></button>
-      <button type="button" role="tab" id="nav-prove" aria-controls="view-prove" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 12l2.5 2.5 5-5"></path></svg>Prove<kbd aria-hidden="true">4</kbd></button>
-      <button type="button" role="tab" id="nav-report" aria-controls="view-report" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h6"></path></svg>Report<kbd aria-hidden="true">5</kbd></button>
+      <div class="nav-label" role="presentation">Workspace</div>
       <button type="button" role="tab" id="nav-dashboard" aria-controls="view-dashboard" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v10H3zM14 3h7v6h-7zM3 17h7v4H3zM14 13h7v8h-7z"></path></svg>Dashboard<kbd aria-hidden="true">6</kbd></button>
-      <button type="button" role="tab" id="nav-logs" aria-controls="view-logs" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 4h20v16H2zM6 9l3 3-3 3m6 0h6"></path></svg>Logs<kbd aria-hidden="true">7</kbd></button>
-      <button type="button" role="tab" id="nav-recon" aria-controls="view-recon" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM7 9h4m-4 5h10"></path></svg>Recon</button>
+      <button type="button" role="tab" id="nav-target" aria-controls="view-target" aria-selected="true" tabindex="0"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v5m0 10v5M2 12h5m10 0h5M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 12h.1"></path></svg>Target<kbd aria-hidden="true">1</kbd></button>
+      <button type="button" role="tab" id="nav-scan" aria-controls="view-scan" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3l15 9-15 9z"></path></svg>Live scan<kbd aria-hidden="true">2</kbd></button>
+      <button type="button" role="tab" id="nav-triage" aria-controls="view-triage" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5M2 17l10 5 10-5"></path></svg>Triage<kbd aria-hidden="true">3</kbd></button>
+      <button type="button" role="tab" id="nav-prove" aria-controls="view-prove" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 2h8m-6 0v7L3 20q-.5 2 2 2h14q2 0 1-2L14 9V2M7 14h10"></path></svg>Prove<kbd aria-hidden="true">4</kbd></button>
+      <button type="button" role="tab" id="nav-report" aria-controls="view-report" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11h4v10H3zM10 3h4v18h-4zM17 7h4v14h-4z"></path></svg>Reports<kbd aria-hidden="true">5</kbd></button>
+      <button type="button" role="tab" id="nav-logs" aria-controls="view-logs" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM9 8h6M9 12h6m-6 4h4"></path></svg>Logs<kbd aria-hidden="true">7</kbd></button>
+      <div class="nav-label" role="presentation">Analysis</div>
+      <button type="button" role="tab" id="nav-recon" aria-controls="view-recon" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0"></path></svg>Recon</button>
       <button type="button" role="tab" id="nav-sbom" aria-controls="view-sbom" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10"></path></svg>SBOM</button>
       <button type="button" role="tab" id="nav-hardening" aria-controls="view-hardening" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12h6m-3-3v6"></path></svg>Hardening</button>
       <button type="button" role="tab" id="nav-signing" aria-controls="view-signing" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9a6 6 0 1 1-12 0 6 6 0 1 1 12 0M8 14v8l4-3 4 3v-8"></path></svg>Signing</button>
       <button type="button" role="tab" id="nav-runtime" aria-controls="view-runtime" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"></path></svg>Runtime</button>
       <button type="button" role="tab" id="nav-graph" aria-controls="view-graph" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v16h17M8 15v-4m5 4V6m5 9v-7"></path></svg>Graph</button>
       <button type="button" role="tab" id="nav-dependencies" aria-controls="view-dependencies" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 2h6v5H9zM12 7v5M5 17v-5h14v5M2 17h6v5H2zM16 17h6v5h-6z"></path></svg>Dependencies</button>
-      <button type="button" role="tab" id="nav-hex" aria-controls="view-hex" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3 5 21m14-18-4 18M3 9h18M2 15h18"></path></svg>Hex</button>
-      <button type="button" role="tab" id="nav-asar" aria-controls="view-asar" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9m-9 4h4"></path></svg>Asar</button>
-      <button type="button" role="tab" id="nav-pcap" aria-controls="view-pcap" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6h20v12H2zM5 12h3l2-3 4 6 2-3h3"></path></svg>Pcap</button>
-      <button type="button" role="tab" id="nav-edit" aria-controls="view-edit" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20l1-5L17 3l4 4-12 12zM14 6l4 4"></path></svg>Live Edit</button>
+      <button type="button" role="tab" id="nav-outdated" aria-controls="view-outdated" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5M12 7v5l3 2"></path></svg>Outdated</button>
+      <div class="nav-label" role="presentation">Tools</div>
+      <button type="button" role="tab" id="nav-hex" aria-controls="view-hex" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"></path></svg>Hex viewer</button>
+      <button type="button" role="tab" id="nav-asar" aria-controls="view-asar" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9m-9 4h4"></path></svg>ASAR</button>
+      <button type="button" role="tab" id="nav-pcap" aria-controls="view-pcap" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6h20v12H2zM5 12h3l2-3 4 6 2-3h3"></path></svg>PCAP</button>
+      <button type="button" role="tab" id="nav-edit" aria-controls="view-edit" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3H7Q5 3 5 6v3q0 3-3 3 3 0 3 3v3q0 3 2 3h2M15 3h2q2 0 2 3v3q0 3 3 3-3 0-3 3v3q0 3-2 3h-2"></path></svg>JSON editor</button>
     </div>
-    <button type="button" class="btn" id="expand-view" title="Expand view (F11)">Expand</button>
   </nav>
 
   <dialog id="switch-dialog" aria-labelledby="switch-title">
-    <h2 id="switch-title">Find a view</h2>
-    <input id="switch-query" type="search" aria-label="Find a view" placeholder="Type a view name" autocomplete="off">
+    <h2 id="switch-title">Search workspace</h2>
+    <input id="switch-query" type="search" aria-label="Find a view" placeholder="Search views or loaded findings" autocomplete="off">
     <div id="switch-results"></div>
     <p class="hint">Ctrl+Page Up / Page Down switches views. F11 expands. Esc returns.</p>
     <button class="btn" type="button" id="switch-close">Close</button>
@@ -93,14 +110,14 @@
           <label for="target-path">Target path</label>
           <div class="row">
             <input type="text" id="target-path" class="mono grow" spellcheck="false" autocomplete="off" placeholder="Enter or paste a Windows path">
-            <button type="button" id="target-search" class="btn" aria-haspopup="dialog" title="Search paths used in this session"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>Search</button>
+            <button type="button" id="target-search" class="btn" aria-haspopup="dialog" title="Search installed apps and recent paths"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>Search</button>
             <button type="button" id="btn-browse-folder" class="btn"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6V4h7l2 3h9v13H3zM3 10h18"></path></svg>Folder</button>
             <button type="button" id="btn-browse-file" class="btn"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h6"></path></svg>File</button>
           </div>
         </div>
         <dialog id="path-dialog" aria-labelledby="path-title">
-          <h3 id="path-title">Search recent paths</h3>
-          <input type="search" id="path-query" aria-label="Search recent paths" placeholder="Search by name or path" autocomplete="off" spellcheck="false">
+          <h3 id="path-title">Search apps</h3>
+          <input type="search" id="path-query" aria-label="Search installed apps and recent paths" placeholder="App name, exe name or path" autocomplete="off" spellcheck="false">
           <p class="hint" id="path-message" role="status"></p>
           <ul class="runs" id="path-results"></ul>
           <div class="row end"><button id="path-close" type="button" class="btn">Close</button></div>
@@ -125,7 +142,43 @@
         </div>
         <div class="row wrap identity-row">
           <button type="button" class="btn" id="detect-name">Auto-detect</button>
-          <span id="identity-note" class="hint wrap-any" role="status">Suggest names from the target path. See Recon for the saved application identity.</span>
+          <span id="identity-note" class="hint wrap-any" role="status">Preview application details and suggest names before scanning.</span>
+        </div>
+        <div id="identity-preview" role="group" aria-label="Application identity" hidden></div>
+        <div class="ai-setup">
+          <div class="field check">
+            <input type="checkbox" id="ai-enabled" aria-controls="ai-settings">
+            <label for="ai-enabled">AI-verify findings<span class="hint">An AI model reviews code findings during the scan.</span></label>
+          </div>
+          <div id="ai-settings" role="group" aria-label="AI settings" hidden>
+            <div class="settings">
+              <div class="field">
+                <label for="ai-provider">AI provider</label>
+                <select id="ai-provider"></select>
+              </div>
+              <div class="field">
+                <label for="ai-model">Model</label>
+                <input type="text" id="ai-model" class="mono" list="ai-models" maxlength="200" spellcheck="false" autocomplete="off">
+                <datalist id="ai-models"></datalist>
+              </div>
+              <div class="field">
+                <label for="ai-key">API key</label>
+                <input type="password" id="ai-key" class="mono" maxlength="4096" spellcheck="false" autocomplete="off">
+              </div>
+            </div>
+            <div class="field">
+              <label for="ai-url">Base URL <span class="muted">(optional)</span></label>
+              <input type="text" id="ai-url" class="mono" maxlength="2048" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="field check" id="ai-consent-row" hidden>
+              <input type="checkbox" id="ai-consent">
+              <label for="ai-consent">Allow sending the target's decompiled code to this service</label>
+            </div>
+            <div class="row wrap">
+              <button type="button" class="btn" id="ai-test">Test AI</button>
+              <span id="ai-status" class="hint wrap-any" role="status"></span>
+            </div>
+          </div>
         </div>
         <div class="setup-actions">
           <div class="field check">
@@ -156,9 +209,18 @@
               <div><span class="label">Target</span> <span id="scan-target" class="mono"></span></div>
               <div><span class="label">Run</span> <span id="scan-run" class="mono"></span></div>
             </div>
-            <div class="row">
-              <button type="button" id="btn-pause" class="btn" disabled>Pause</button>
-              <button type="button" id="btn-cancel" class="btn danger" disabled>Cancel</button>
+            <div class="scan-side">
+              <div class="row">
+                <button type="button" id="btn-pause" class="btn" disabled>Pause</button>
+                <button type="button" id="btn-cancel" class="btn danger" disabled>Cancel</button>
+              </div>
+              <div class="worker-stats" role="group" aria-label="PowerShell scan worker">
+                <div title="Scan worker CPU, as a share of all processors"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 7h10v10H7zM9 3v4m6-4v4M9 17v4m6-4v4M3 9h4m-4 6h4M17 9h4m-4 6h4"></path></svg><span id="worker-label">CPU</span><strong id="worker-cpu">-</strong>
+                  <progress id="worker-meter" max="100" value="0" aria-label="Worker CPU as a percentage of available processors" hidden></progress>
+                </div>
+                <div title="Scan worker memory now, and its highest reading"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h18v10H3zM7 10v4m5-4v4m5-4v4M6 17v3m6-3v3m6-3v3"></path></svg><span>RAM</span><strong id="worker-ram">-</strong><span>peak</span><strong id="worker-peak">-</strong></div>
+                <div title="Scan time without pauses"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2"></path></svg><span>Active</span><strong id="scan-active">-</strong></div>
+              </div>
             </div>
           </div>
           <progress id="scan-progress" max="100" value="0" aria-label="Scan progress"></progress>
@@ -212,7 +274,7 @@
       <p id="enrich-status" class="muted" role="status" hidden></p>
       <div class="filters">
         <div class="chip-group"><span class="label">Severity</span><div id="chips-sev" class="chips" role="group" aria-label="Severity filter"></div></div>
-        <div class="chip-group"><span class="label">Category</span><div id="chips-cat" class="chips" role="group" aria-label="Category filter"></div></div>
+        <details id="cat-filter"><summary id="cat-summary" class="label">Category</summary><div id="chips-cat" class="chips" role="group" aria-label="Category filter"></div></details>
         <div class="chip-group"><span class="label">Evidence grade</span><div id="chips-conf" class="chips" role="group" aria-label="Evidence grade filter"></div></div>
         <div class="row">
           <label for="search" class="label">Search</label>
@@ -265,6 +327,7 @@
           </div>
           <p id="report-status" class="error" role="alert" hidden></p>
         </div>
+        <p id="report-partial" class="muted" hidden>This scan did not finish. Counts are partial and no reports were written.</p>
         <div id="report-counts" class="tiles" aria-label="Findings by severity"></div>
         <div class="panel">
           <table class="formats" aria-label="Report formats">
@@ -278,18 +341,56 @@
     </section>
 
     <section id="view-dashboard" class="view" role="tabpanel" aria-labelledby="h-dashboard" hidden>
-      <h2 id="h-dashboard" tabindex="-1">Dashboard</h2>
-      <div class="panel">
-        <div class="row between wrap">
-          <strong id="dashboard-state">No scan started</strong>
-          <button type="button" id="dashboard-action" class="btn">Choose target</button>
+      <div class="overview-head row between wrap">
+        <div class="overview-id">
+          <div class="row wrap"><h2 id="h-dashboard" tabindex="-1">Audit overview</h2><span id="dashboard-state" role="status"></span></div>
+          <div class="overview-sub"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M6 12h3l2-5 3 10 2-5h2"></path></svg><strong id="dashboard-target"></strong><span id="audit-profile"></span><span id="audit-platform"></span></div>
         </div>
-        <p class="muted wrap-any" id="dashboard-target"></p>
-        <progress id="dashboard-progress" max="100" value="0" aria-label="Scan progress" hidden></progress>
+        <div class="row wrap">
+          <button type="button" id="dashboard-action" class="btn primary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"></path></svg><span id="audit-action">New audit</span></button>
+          <button type="button" id="audit-export" class="btn" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 15v6h18v-6"></path></svg>Export report</button>
+        </div>
       </div>
-      <h3>Findings by severity</h3>
+      <progress id="dashboard-progress" max="100" value="0" aria-label="Scan progress" hidden></progress>
+      <div class="metrics">
+        <div class="panel metric"><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5z M2 12l10 5 10-5M2 17l10 5 10-5"></path></svg>Total findings</span>
+          <strong id="metric-0">&mdash;</strong><canvas id="spark-0" aria-hidden="true"></canvas></div>
+        <div class="panel metric"><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M7 12l4 4 6-7"></path></svg>Checks run</span>
+          <strong id="metric-1">&mdash;</strong><canvas id="spark-1" aria-hidden="true"></canvas></div>
+        <div class="panel metric"><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1l10 5.5v11L12 23 2 17.5v-11z M2 6.5L12 12l10-5.5M12 12v11M7 4l10 5.5"></path></svg>Components</span>
+          <strong id="metric-2">&mdash;</strong><canvas id="spark-2" aria-hidden="true"></canvas></div>
+        <div class="panel metric"><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4m-2 0v3m6 2 2-2M21 14a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 9v5l3 2"></path></svg>Scan time</span>
+          <strong id="metric-3" title="Elapsed audit time">&mdash;</strong><canvas id="spark-3" aria-hidden="true"></canvas></div>
+      </div>
+      <div class="charts">
+        <div class="panel">
+          <h3>Finding severity</h3>
+          <div class="severity-body"><canvas id="severity-ring" aria-hidden="true"></canvas>
+            <div id="dashboard-counts"></div>
+          </div>
+        </div>
+        <div class="panel activity">
+          <div class="row wrap"><h3>Audit activity</h3><span class="series">Checks</span><span class="series secondary" title="Records before final grouping and review">Raw findings</span><span id="activity-status"></span></div>
+          <div class="plot" title="Saved runs use cumulative check time. Hover for counts."><canvas id="activity-plot" role="img" aria-label="Activity over time"></canvas><p class="muted" id="activity-empty">No activity recorded yet.</p></div>
+        </div>
+      </div>
+      <div class="panel preview">
+        <div class="row between wrap">
+          <h3>Findings <span id="preview-count">0</span></h3>
+          <div class="row">
+            <button type="button" id="preview-filter" class="btn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h20l-8 9v6l-4 2v-8z"></path></svg>Filter</button>
+            <button type="button" id="preview-all" class="btn">View all <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"></path></svg></button>
+          </div>
+        </div>
+        <div class="preview-table">
+          <table id="preview-grid">
+            <thead><tr><th>Severity</th><th>Finding</th><th>Component</th><th>Confidence</th></tr></thead>
+            <tbody id="preview-rows"></tbody>
+          </table>
+          <p id="preview-empty" class="muted"></p>
+        </div>
+      </div>
       <p id="dashboard-source" class="muted wrap-any"></p>
-      <div id="dashboard-counts" class="tiles"></div>
       <h3>Recent runs</h3>
       <div class="panel">
         <p id="dashboard-empty" class="empty">Completed scans will appear here.</p>
@@ -330,12 +431,16 @@
       <div class="panel inventory" id="data-runtime"></div>
     </section>
     <section id="view-graph" class="view" role="tabpanel" aria-labelledby="h-graph" hidden>
-      <h2 id="h-graph" tabindex="-1">Finding distribution</h2>
+      <h2 id="h-graph" tabindex="-1">Finding explorer</h2>
       <div class="panel inventory" id="data-graph"></div>
     </section>
     <section id="view-dependencies" class="view" role="tabpanel" aria-labelledby="h-dependencies" hidden>
       <h2 id="h-dependencies" tabindex="-1">Dependency relationships</h2>
       <div class="panel inventory" id="data-dependencies"></div>
+    </section>
+    <section id="view-outdated" class="view" role="tabpanel" aria-labelledby="h-outdated" hidden>
+      <h2 id="h-outdated" tabindex="-1">Outdated packages</h2>
+      <div class="panel inventory" id="data-outdated"></div>
     </section>
     <section id="view-hex" class="view" role="tabpanel" aria-labelledby="h-hex" hidden>
       <h2 id="h-hex" tabindex="-1">Hex viewer</h2>
@@ -492,6 +597,7 @@
   </main>
 </div>
 
+<footer class="statusbar"><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l9 4v6c0 5-4 8-9 10-5-2-9-5-9-10V6z M8 12l3 3 5-6"></path></svg>Local workspace</span><span id="live-usage" title="Scan worker CPU and working set. Elapsed includes pauses." hidden></span><span id="online-status" title="Online lookup setting for the next audit"></span></footer>
 <script src="js/render.js"></script>
 <script src="js/bridge.js"></script>
 <script src="js/sha256.js"></script>
@@ -499,6 +605,8 @@
 <script src="js/compare.js"></script>
 <script src="js/workspace.js"></script>
 <script src="js/hex.js"></script>
+<script src="js/dashboard.js"></script>
+<script src="js/graphs.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

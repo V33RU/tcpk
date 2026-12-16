@@ -12,7 +12,8 @@
   var R = (root && root.TCPKRender) ? root.TCPKRender :
     (typeof require === 'function' ? require('./render.js') : null);
   if (!R) { throw new Error('app.js: render.js must load first'); }
-  var api = factory(R);
+  var graphs = root && root.TcpkGraphs || require('./graphs.js');
+  var api = factory(R, graphs);
   if (typeof module === 'object' && module && module.exports) {
     module.exports = api;
   } else {
@@ -21,7 +22,7 @@
       api.start(root.document, root.TCPKBridge, root);
     }
   }
-}(typeof window !== 'undefined' ? window : this, function (R) {
+}(typeof window !== 'undefined' ? window : this, function (R, graphs) {
   'use strict';
 
   var h = R.h;
@@ -32,15 +33,16 @@
 
   var SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'];
   var SEV_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
-  var REPORT_VIEWS = ['recon', 'sbom', 'hardening', 'signing', 'runtime', 'graph', 'dependencies'];
-  var VIEWS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'].concat(REPORT_VIEWS, ['hex', 'asar', 'pcap', 'edit']);
+  var REPORT_VIEWS = ['recon', 'sbom', 'hardening', 'signing', 'runtime', 'graph', 'dependencies', 'outdated'];
+  var SHORTCUTS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'];
+  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['hex', 'asar', 'pcap', 'edit']);
   var PROFILES = ['Quick', 'Standard', 'Full'];
   var PROC_RE = /^[A-Za-z0-9._ -]{1,128}$/;
   var CTRL_RE = /[\u0000-\u001f\u007f]/;
   var SCAN_STATES = ['idle', 'starting', 'running', 'pausing', 'paused', 'cancelling', 'cancelled', 'done', 'failed'];
   var ACTIVE_STATES = ['starting', 'running', 'pausing', 'paused', 'cancelling'];
   var STATE_LABEL = {
-    idle: 'Idle', starting: 'Starting', running: 'Running', pausing: 'Pausing...',
+    idle: 'Idle', starting: 'Starting', running: 'Running', pausing: 'Pausing after this check',
     paused: 'Paused', cancelling: 'Cancelling...', cancelled: 'Cancelled',
     done: 'Done', failed: 'Failed'
   };
@@ -289,7 +291,7 @@
       h('td', { className: 'c-conf' }, str(f.confidence)),
       h('td', { className: 'c-rule mono' }, str(f.ruleId)),
       h('td', { className: 'c-title', title: str(f.title) }, str(f.title)),
-      h('td', { className: 'c-file mono', title: str(f.file) }, str(f.file)));
+      h('td', { className: 'c-file mono', title: str(f.file) }, str(f.file).split(/[\\/]/).pop()));
     if (typeof opts.onClick === 'function') {
       tr.addEventListener('click', function () { opts.onClick(idx); });
     }
@@ -390,7 +392,7 @@
       h('p', null, sevBadge(d.severity), ' ', h('code', { className: 'mono' }, str(d.ruleId)),
         ' ', h('span', { className: 'mono wrap-any' }, str(d.file))),
       h('h4', null, 'What the grade means'),
-      h('p', null, h('strong', null, str(d.confidence) || 'No grade'), ' - ', confidenceMeaning(d.confidence)),
+      h('p', null, confidenceMeaning(d.confidence)),
       h('h4', null, 'Attribution basis'),
       h('p', { className: 'para' }, str(d.attributionBasis) || 'Not recorded.'),
       h('h4', null, 'Manual verification steps'),
@@ -413,7 +415,13 @@
   }
 
   function renderRecentRun(run, onOpen) {
-    var b = h('button', { type: 'button', className: 'run-link mono' }, str(run));
+    var m = /^(.+?)_(\d{4})-(\d\d)-(\d\d)(?:_(\d\d)-(\d\d)-\d\d)?(?:_\d+)?$/.exec(str(run));
+    var b = h('button', { type: 'button', className: 'run-link', title: str(run) });
+    if (m) {
+      var app = /^(.+)_(\d+(?:\.\d+)+)_(?:x86|x64|arm64|neutral)_.*$/i.exec(m[1]);
+      b.appendChild(h('span', null, app ? app[1] + ' ' + app[2] : m[1]));
+      b.appendChild(h('span', { className: 'muted' }, m[2] + '-' + m[3] + '-' + m[4] + (m[5] ? ' ' + m[5] + ':' + m[6] : '')));
+    } else { b.appendChild(h('span', null, str(run))); }
     if (typeof onOpen === 'function') {
       b.addEventListener('click', function () { onOpen(run); });
     }
@@ -485,26 +493,7 @@
       });
       return inventory;
     }
-    if (view === 'dependencies') {
-      if (!Array.isArray(data.components)) { throw new Error('Expected a CycloneDX report.'); }
-      var edges = [];
-      var labels = Object.create(null);
-      data.components.filter(isObj).forEach(function (c) {
-        if (c['bom-ref']) { labels[c['bom-ref']] = value(c.name) + ' ' + value(c.version); }
-      });
-      if (Array.isArray(data.dependencies)) {
-        data.dependencies.filter(isObj).forEach(function (node) {
-          if (Array.isArray(node.dependsOn)) {
-            node.dependsOn.forEach(function (ref) {
-              edges.push([labels[node.ref] || value(node.ref), labels[ref] || value(ref)]);
-            });
-          }
-        });
-      }
-      if (edges.length) { return { headers: ['Component','Depends on'], rows: edges, caption: 'Declared CycloneDX relationships' }; }
-      return records(data.components, ['name','version','purl'], ['Component','Version','Package URL'],
-        'This report has no dependency links. Showing the component list only.');
-    }
+    if (view === 'dependencies') return graphs.table(graphs.build(data));
     if (view === 'runtime') {
       var procName = value(data.processAttached);
       var hasPid = Number.isSafeInteger(data.attachedPid) && data.attachedPid > 0;
@@ -524,7 +513,47 @@
     return records(list, ['DLL','Arch','ASLR','DEP','CFG','GS','Status'], ['File','Arch','ASLR','DEP','CFG','GS','Status']);
   }
 
-  function renderInventory(box, table, source, state) {
+  // One row per package version, from the findings of the loaded run.
+  function outdatedTable(findings, online, notes) {
+    var packages = new Map();
+    findings.forEach(function (f) {
+      var rule = /^deps\.nuget-(outdated|deprecated)$/.exec(str(f.ruleId));
+      var runtime = f.ruleId === 'electron.outdated-runtime';
+      if (!rule && !runtime) { return; }
+      var ev = str(f.evidence);
+      var old = /^nuget\.org: (\S+) (\S+) shipped; latest stable (\S+); newest \S+ (\S+); (\d+) major/.exec(ev);
+      var dep = /^nuget\.org: (\S+) (\S+) deprecated; reasons: ([^;]*)/.exec(ev);
+      var electron = runtime && /Electron (\S+)/.exec(str(f.title));
+      var latest = electron && /electron latest=([^,\s]+)/.exec(ev);
+      var m = old || dep;
+      var name = m ? m[1] : electron ? 'Electron' : str(f.title);
+      var version = m ? m[2] : electron ? electron[1] : '';
+      var file = str(f.file).split(/[\\/]/).pop();
+      var key = JSON.stringify([name.toLowerCase(), version, file]);
+      var p = packages.get(key);
+      if (!p) { packages.set(key, p = { name: name, version: version, file: file, status: [], behind: 0, index: f.index, confidence: str(f.confidence) }); }
+      if (old) { p.latest = old[3]; p.same = old[4] === 'none' ? '' : old[4]; p.behind = Number(old[5]); p.index = f.index; }
+      if (latest) { p.latest = latest[1]; }
+      p.status.push(dep ? 'Deprecated (' + dep[3].trim() + ')' : rule && rule[1] === 'deprecated' ? 'Deprecated' : 'Outdated');
+    });
+    var rows = Array.from(packages.values()).sort(function (a, b) {
+      return b.behind - a.behind || a.name.localeCompare(b.name);
+    }).map(function (p) {
+      var row = [p.name, p.version, p.latest || '', p.same || '', p.behind ? String(p.behind) : '', p.status.sort().reverse().join(', '), p.confidence, p.file];
+      row.index = p.index;
+      return row;
+    });
+    var checks = (Array.isArray(notes) ? notes : []).map(function (note) {
+      var n = /checked (\d+) of (\d+)/.exec(str(note));
+      return n ? (/deprecation/i.test(note) ? 'Deprecation' : 'Version') + ' check: ' + n[1] + ' of ' + n[2] + ' packages.' : str(note);
+    });
+    var coverage = checks.length ? checks.join(' ') :
+      online === false ? 'Offline scan: NuGet packages were not checked.' : 'NuGet check coverage was not recorded.';
+    return { headers: ['Package', 'Shipped', 'Latest', 'Newest in same major', 'Majors behind', 'Status', 'Confidence', 'File'], rows: rows,
+      caption: coverage + (rows.length ? ' Select a package to open it in Triage.' : ' No outdated packages recorded.') };
+  }
+
+  function renderInventory(box, table, source, state, open) {
     var search = h('input', { type: 'search', placeholder: 'Filter rows', 'aria-label': 'Filter rows' });
     var prev = h('button', { type: 'button', className: 'btn' }, 'Previous');
     var next = h('button', { type: 'button', className: 'btn' }, 'Next');
@@ -540,7 +569,12 @@
       prev.disabled = offset === 0;
       next.disabled = end >= rows.length;
       R.replace(body, rows.slice(offset, end).map(function (row) {
-        return h('tr', null, row.map(function (cell) { return h('td', null, cell || '-'); }));
+        return h('tr', null, row.map(function (cell, i) {
+          if (i || !open) { return h('td', null, cell || '-'); }
+          var link = h('button', { type: 'button', className: 'preview-link', title: cell }, cell);
+          link.addEventListener('click', function () { open(row.index); });
+          return h('td', null, link);
+        }));
       }));
     }
     function filter(start) {
@@ -682,7 +716,7 @@
       return {
         state: 'idle', run: null, outDir: null, target: null,
         done: 0, total: 0, percent: 0, phase: 'checks', currentCheck: '',
-        elapsed: null, elapsedAt: 0, eta: null,
+        elapsed: null, elapsedAt: 0, eta: null, active: null, cpu: null, ram: null, peak: null,
         counts: zeroCounts(), feedShown: 0, feedHidden: 0, logLines: 0, logDropped: 0,
         pauseAsk: null, finished: null
       };
@@ -711,6 +745,7 @@
 
     function applyTheme(t) {
       doc.documentElement.setAttribute('data-theme', t);
+      overview.repaint();
       var b = byId('theme-toggle');
       R.setText(b, t === 'dark' ? 'Light theme' : 'Dark theme');
       b.setAttribute('aria-label', t === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme');
@@ -728,6 +763,7 @@
       try { if (win.localStorage) { win.localStorage.setItem(THEME_KEY, t); } } catch (e) { /* not fatal */ }
     }
 
+    var displayDefaults = [];
     function displaySetting(id, choices) {
       var key = 'tcpk-hybrid-' + id;
       var field = byId(id);
@@ -738,24 +774,43 @@
       var saved;
       try { saved = win.localStorage.getItem(key); } catch (e) { /* optional storage */ }
       apply(saved);
-      field.addEventListener('change', function () {
-        apply(field.value);
+      function update(value) {
+        apply(value);
         try { win.localStorage.setItem(key, field.value); } catch (e) { /* session only */ }
-      });
+        overview.repaint();
+      }
+      field.addEventListener('change', function () { update(field.value); });
+      displayDefaults.push(function () { update(choices[0]); });
     }
 
+    // Counts of the loaded run. A run that stopped early has only what was streamed.
+    function loadedCounts() {
+      var t = S.tri;
+      return !t.complete && t.run === S.scan.run ? S.scan.counts : countBySeverity(t.findings);
+    }
+
+    function openOverviewFinding(index) {
+      var t = S.tri;
+      t.sev = []; t.conf = []; t.cat = []; t.search = '';
+      byId('search').value = '';
+      renderChips();
+      renderTable();
+      showView('triage');
+      if (index !== null) onRowClick(index);
+    }
+
+    var overview = win.TcpkDashboard.wire(doc, R, bridge, {
+      levels: SEVERITIES, tiles: renderCountTiles, format: fmtDuration,
+      preview: function (list) { return sortFindings(list, 'severity', 'desc').slice(0, 4); },
+      select: openOverviewFinding,
+      filter: function () { showView('triage'); byId('search').focus(); },
+      exportRun: function () { showView('report'); }
+    });
+
     function renderDashboard() {
-      if (S.view !== 'dashboard') { return; }
-      var sc = S.scan;
+      if (S.view !== 'dashboard') return;
       var loaded = !isActive() && S.tri.run;
-      R.setText(byId('dashboard-state'), sc.run ? 'Scan: ' + STATE_LABEL[sc.state] : 'No scan started in this window');
-      R.setText(byId('dashboard-target'), sc.target || sc.run || '');
-      R.setText(byId('dashboard-action'), isActive() ? 'Scan progress' : 'Choose target');
-      byId('dashboard-progress').hidden = !isActive();
-      byId('dashboard-progress').value = sc.percent;
-      R.setText(byId('dashboard-source'), loaded ? 'Loaded run: ' + S.tri.run :
-        (sc.run ? 'Streamed counts for ' + sc.run : 'No results loaded.'));
-      R.replace(byId('dashboard-counts'), renderCountTiles(loaded ? countBySeverity(S.tri.findings) : sc.counts));
+      overview.render(S.scan, loaded ? S.tri : null, loaded ? loadedCounts() : S.scan.counts, isActive());
     }
 
     // ------------------------------------------------------------ views
@@ -773,24 +828,19 @@
         R.setText(box, 'Open a completed run from Target or Dashboard to see this view.');
         return;
       }
+      var state = reportFilters[name];
+      if (!state || state.run !== run) state = reportFilters[name] = {run:run};
       if (name === 'graph') {
-        var counts = countBySeverity(S.tri.findings);
-        R.replace(box, h('strong', { className: 'wrap-any' }, run),
-          h('p', { className: 'muted' }, 'All records by severity, including informational and skipped records.'),
-          SEVERITIES.map(function (sev) {
-            var bar = h('progress', { 'aria-label': sev });
-            bar.max = Math.max(S.tri.findings.length, 1);
-            bar.value = counts[sev];
-            return h('div', { className: 'graph-row' }, h('span', null, sev), bar, h('strong', null, String(counts[sev])));
-          }));
+        activeFilter = graphs.distribution(box, S.tri.findings, state, openOverviewFinding, run);
         return;
       }
       R.setText(box, 'Loading ' + run + '...');
-      bridge.request('getRunData', { run: run, section: name === 'dependencies' ? 'sbom' : name }).then(function (reply) {
+      bridge.request('getRunData', { run: run, section: name === 'dependencies' ? 'sbom' : name === 'outdated' ? 'runtime' : name }).then(function (reply) {
         if (token !== reportRequest) { return; }
-        var state = reportFilters[name];
-        if (!state || state.run !== run) state = reportFilters[name] = {run:run};
-        activeFilter = renderInventory(box, reportTable(name, JSON.parse(reply.text)), run, state);
+        var data = JSON.parse(reply.text);
+        activeFilter = name === 'outdated' ? renderInventory(box, outdatedTable(S.tri.findings, data.onlineCve, reply.packageChecks), run, state, openOverviewFinding) :
+          name === 'dependencies' ? graphs.dependencies(box, data, state, run, renderInventory) :
+          renderInventory(box, reportTable(name, data), run, state);
         if (positions[name] && !byId('main').scrollTop) byId('main').scrollTop = positions[name];
       }).catch(function (error) {
         if (token === reportRequest) { R.setText(box, 'Cannot display this report. ' + errText(error)); }
@@ -798,26 +848,73 @@
     }
 
     var suggested = null;
+    var identityHint = 'Preview application details and suggest names before scanning.';
     function clearSuggestions() {
       if (!suggested || byId('target-path').value.trim() === suggested.path) { return; }
       if (byId('package-name').value === suggested.pkg) { byId('package-name').value = ''; }
       if (byId('process-name').value === suggested.proc) { byId('process-name').value = ''; }
       suggested = null;
-      R.setText(byId('identity-note'), 'Suggest names from the target path. See Recon for the saved application identity.');
+      R.clear(byId('identity-preview'));
+      byId('identity-preview').hidden = true;
+      R.setText(byId('identity-note'), identityHint);
+    }
+    function showIdentity(reply) {
+      var mine = suggested;
+      if (!mine || !mine.ticket || reply.ticket !== mine.ticket || mine.path !== byId('target-path').value.trim()) { return; }
+      mine.ticket = '';
+      var name = PROC_RE.test(reply.name || '') ? reply.name : '';
+      if (PROC_RE.test(reply.package || '') && byId('package-name').value === mine.pkg) {
+        byId('package-name').value = mine.pkg = reply.package;
+      }
+      if (byId('process-name').value === mine.proc) { byId('process-name').value = mine.proc = name; }
+      var f = reply.fields || {};
+      var rows = [
+        ['Application', f.Name], ['Version', f.Version], ['Type', f.AppType], ['Architecture', f.Architecture],
+        ['Executable', f.MainExecutable], ['Runtime', f.Runtime], ['UI frameworks', f.UiFrameworks],
+        ['Publisher', f.Publisher], ['Signature', f.SignatureStatus === 'NotSigned' ? 'Unsigned' : f.SignatureStatus],
+        ['Signer', f.Signer]
+      ];
+      var box = byId('identity-preview');
+      var partial = false;
+      rows.forEach(function (row) {
+        var value = str(row[1]).trim();
+        if (!value || /^(unknown|not determined|n\/a)/i.test(value)) {
+          if (row[0] !== 'Signer' || f.SignatureStatus === 'Valid') { partial = true; }
+          return;
+        }
+        box.appendChild(h('div', { className: 'wrap-any' }, h('span', { className: 'muted' }, row[0]), h('strong', null, value)));
+      });
+      box.hidden = !box.firstChild;
+      var status = box.hidden ? 'Identity unavailable.' : (partial || reply.note ? 'Partial identity.' : 'Application identity.');
+      var process = name ? name + (reply.running ? ' is running.' : ' is not running.') : 'No process detected.';
+      R.setText(byId('identity-note'), status + ' ' + process + (reply.note ? ' ' + reply.note : ''));
     }
     function suggestNames() {
       clearSuggestions();
-      var path = byId('target-path').value.trim().replace(/[\\/]+$/, '');
-      var leaf = path.split(/[\\/]/).pop();
-      var pkg = leaf.replace(/\.(exe|dll|appx|msix|msixbundle|msi|zip)$/i, '');
-      if (!pkg || !PROC_RE.test(pkg)) { setTargetError('Choose a target with a valid name first.'); return; }
-      var match = /^(.+)_\d+\.\d+\.\d+\.\d+_(x86|x64|arm64|neutral)_.*$/i.exec(pkg);
-      byId('package-name').value = match ? match[1] : pkg;
-      var proc = /\.exe$/i.test(leaf) && PROC_RE.test(leaf) ? leaf : '';
-      if (proc) { byId('process-name').value = proc; }
-      suggested = { path: byId('target-path').value.trim(), pkg: byId('package-name').value, proc: proc };
-      R.setText(byId('identity-note'), 'Suggested from the path only. Review the names before starting.');
+      var target = byId('target-path').value.trim();
+      if (!target) { setTargetError('Choose a target first.'); return; }
+      var leaf = target.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+      var pkg = leaf.replace(/\.(exe|dll|appx|msix|appxbundle|msixbundle|msi|zip)$/i, '');
+      var match = /^(.+)_\d+\.\d+\.\d+\.\d+_(x86|x64|arm|arm64|neutral)_.*$/i.exec(pkg);
+      if (match) { pkg = match[1]; }
+      var mine = {
+        path: target, pkg: suggested ? suggested.pkg : '', proc: suggested ? suggested.proc : ''
+      };
+      suggested = mine;
+      if (byId('package-name').value === mine.pkg) {
+        byId('package-name').value = mine.pkg = PROC_RE.test(pkg) ? pkg : '';
+      }
+      R.clear(byId('identity-preview'));
+      byId('identity-preview').hidden = true;
       setTargetError('');
+      R.setText(byId('identity-note'), 'Reading application metadata...');
+      bridge.request('detectProcess', { target: target }).then(function (reply) {
+        if (suggested !== mine) { return; }
+        if (!reply || !reply.ticket) { throw new Error('Missing preview identifier.'); }
+        mine.ticket = reply.ticket;
+      }).catch(function (error) {
+        if (suggested === mine) { R.setText(byId('identity-note'), 'Preview unavailable. ' + errText(error)); }
+      });
     }
 
     var recentViews = [];
@@ -845,7 +942,25 @@
         });
         results.push(b);
       });
-      R.replace(byId('switch-results'), results.length ? results : 'No matching views.');
+      if (query) {
+        var matches = 0;
+        for (var i = 0; i < S.tri.findings.length && matches < 12; i++) {
+          var item = S.tri.findings[i];
+          if ([item.title, item.file, item.ruleId].join(' ').toLowerCase().indexOf(query) < 0) continue;
+          matches++;
+          results.push(switchFinding(item));
+        }
+      }
+      R.replace(byId('switch-results'), results.length ? results : 'No matching views or findings.');
+    }
+    function switchFinding(item) {
+      var button = h('button', {type:'button', className:'btn wrap-any'}, sevBadge(item.severity), str(item.title));
+      var run = S.tri.run;
+      button.addEventListener('click', function () {
+        byId('switch-dialog').close();
+        if (run === S.tri.run) openOverviewFinding(toIndex(item.index));
+      });
+      return button;
     }
     function switchDialog() {
       byId('switch-query').value = '';
@@ -984,7 +1099,7 @@
         var n = digitOf(e);
         if (n >= 1 && n <= 7) {
           e.preventDefault();
-          showView(VIEWS[n - 1]);
+          showView(SHORTCUTS[n - 1]);
           return;
         }
       }
@@ -1011,7 +1126,8 @@
       var sc = S.scan;
       var t = STATE_LABEL[sc.state] || 'Idle';
       if (sc.state === 'running' || sc.state === 'pausing') { t += ' ' + Math.round(sc.percent) + '%'; }
-      R.setText(byId('header-status'), 'Scan: ' + t);
+      R.setText(byId('header-status'), !bridge.available ? 'Preview' : (sc.state === 'idle' || sc.state === 'done') ? 'Engine ready' : 'Scan: ' + t);
+      byId('header-status').setAttribute('data-state', sc.state);
     }
 
     // ------------------------------------------------------------ target
@@ -1022,7 +1138,7 @@
       e.hidden = !msg;
     }
 
-    // Keep paths in this window only. A search never enumerates the filesystem.
+    // Keep recent paths in this window only. Installed apps come from the host.
     var recentPaths = [];
     function rememberPath(value) {
       var path = str(value).trim();
@@ -1037,20 +1153,50 @@
       byId('target-path').focus();
     }
 
+    var installed = { apps: [], state: '' };
+    function loadInstalled() {
+      if (installed.state === 'loading') { return; }
+      installed.state = 'loading';
+      (function ask() {
+        bridge.request('getInstalledApps').then(function (d) {
+          if (d && d.pending) { win.setTimeout(ask, 300); return; }
+          installed.apps = d && Array.isArray(d.apps) ? d.apps : [];
+          installed.state = 'ready';
+          showPathResults();
+        }, function () { installed.state = 'failed'; showPathResults(); });
+      }());
+    }
+
     function showPathResults() {
       var query = byId('path-query').value.trim().toLowerCase();
       var list = byId('path-results');
       R.clear(list);
-      var matches = recentPaths.filter(function (path) { return path.toLowerCase().indexOf(query) >= 0; });
-      R.setText(byId('path-message'), !recentPaths.length ?
-        'No paths yet. Paste a path or choose a folder or file first.' :
-        (matches.length ? 'Paths used in this window' : 'No matching paths in this window.'));
-      matches.forEach(function (path) {
-        var button = h('button', { type: 'button', className: 'run-link' }, path);
+      var matches = recentPaths.filter(function (path) { return path.toLowerCase().indexOf(query) >= 0; })
+        .map(function (path) { return { path: path }; });
+      if (query) {
+        installed.apps.forEach(function (app) {
+          var exes = (Array.isArray(app.exes) ? app.exes : []).map(str);
+          var exe = exes.find(function (name) { return name.toLowerCase().indexOf(query) >= 0; });
+          if (!exe && (str(app.name) + '\n' + str(app.path)).toLowerCase().indexOf(query) < 0) { return; }
+          matches.push({ path: str(app.path), name: str(app.name), exe: exe, exact: !!exe && exes.some(function (name) {
+            return name.toLowerCase() === query || name.toLowerCase() === query + '.exe';
+          }) });
+        });
+        matches.sort(function (a, b) { return (b.exact ? 1 : 0) - (a.exact ? 1 : 0); });
+      }
+      R.setText(byId('path-message'), matches.length ? (query ? '' : 'Recent paths') :
+        installed.state === 'loading' ? 'Loading installed apps...' :
+          installed.state === 'failed' ? 'Could not read installed apps.' :
+            query ? 'No matching app. Use Folder or File.' : 'Type an app or exe name.');
+      matches.slice(0, 50).forEach(function (match) {
+        var path = match.path;
+        var button = h('button', { type: 'button', className: 'run-link' },
+          match.name ? h('span', { className: 'app-name' }, match.name + (match.exe ? ' (' + match.exe + ')' : '')) : null, path);
         button.addEventListener('click', function () {
           byId('target-path').value = path;
           clearSuggestions();
           setTargetError('');
+          rememberPath(path);
           closePathSearch();
         });
         list.appendChild(h('li', null, button));
@@ -1067,6 +1213,87 @@
         }
         byId('target-path').focus();
       }, function (err) { setTargetError(errText(err)); });
+    }
+
+    // The key stays in its field: never stored, never in the page state.
+    var ai = { providers: [], saved: {}, ticket: '', busy: false };
+    function aiProvider() {
+      return ai.providers.find(function (p) { return p.Provider === byId('ai-provider').value; }) || {};
+    }
+    function aiRemote() {
+      var url = byId('ai-url').value.trim();
+      return !!aiProvider().Cloud || (!!url && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?=[:\/]|$)/i.test(url));
+    }
+    function aiChanged() {
+      ai.ticket = '';
+      ai.busy = false;
+      setDisabled(byId('ai-test'), false);
+      byId('ai-consent-row').hidden = !aiRemote();
+      R.setText(byId('ai-status'), aiRemote() ? 'Code leaves this computer.' : 'Runs on this computer.');
+    }
+    function aiPick() {
+      var p = aiProvider();
+      var saved = ai.saved.provider === p.Provider ? ai.saved : {};
+      byId('ai-model').value = str(saved.model) || str(p.DefaultModel);
+      byId('ai-url').value = str(saved.baseUrl);
+      byId('ai-url').placeholder = str(p.BaseUrl) || 'Required';
+      byId('ai-key').value = '';
+      byId('ai-key').placeholder = saved.hasKey ? 'Using the saved key' : p.NeedsKey ? 'Required' : 'Not needed';
+      byId('ai-consent').checked = false;
+      R.clear(byId('ai-models'));
+      aiChanged();
+    }
+    function aiArgs() {
+      var args = { aiProvider: byId('ai-provider').value, aiModel: byId('ai-model').value.trim(), aiConsent: !!byId('ai-consent').checked };
+      var p = aiProvider();
+      var key = byId('ai-key').value.trim();
+      var url = byId('ai-url').value.trim();
+      var problem = !args.aiProvider ? 'AI providers are not loaded.' : !args.aiModel ? 'Enter an AI model name.' :
+        !url && !p.BaseUrl ? 'Enter the base URL of the AI service.' :
+        p.NeedsKey && !key && !(ai.saved.provider === p.Provider && ai.saved.hasKey) ? 'Enter the API key for ' + p.Provider + '.' :
+        aiRemote() && !args.aiConsent ? 'Allow sending code to this AI service first.' : '';
+      if (problem) { throw new Error(problem); }
+      if (key) { args.aiKey = key; }
+      if (url) { args.aiUrl = url; }
+      return args;
+    }
+    function aiTest() {
+      var args;
+      if (ai.busy) { return; }
+      try { args = aiArgs(); } catch (e) { R.setText(byId('ai-status'), e.message); return; }
+      aiChanged();
+      ai.busy = true;
+      var mine = ai.request = {};
+      setDisabled(byId('ai-test'), true);
+      R.setText(byId('ai-status'), 'Testing...');
+      bridge.request('testAi', args).then(function (reply) {
+        if (ai.request === mine && ai.busy) { ai.ticket = str(reply.ticket); }
+      }, function (err) {
+        if (ai.request !== mine || !ai.busy) { return; }
+        aiChanged();
+        R.setText(byId('ai-status'), errText(err));
+      });
+    }
+    function onAiTest(d) {
+      if (!ai.ticket || d.ticket !== ai.ticket) { return; }
+      aiChanged();
+      R.setText(byId('ai-status'), str(d.message));
+      var models = Array.isArray(d.models) ? d.models.filter(function (m) { return typeof m === 'string'; }) : [];
+      if (!models.length) { return; }
+      R.setText(byId('ai-status'), str(d.message) + ' ' + models.length + ' models loaded.');
+      R.replace(byId('ai-models'), models.map(function (m) { return h('option', { value: m }); }));
+    }
+    function loadAi() {
+      bridge.request('getAiProviders').then(function (reply) {
+        ai.providers = Array.isArray(reply.providers) ? reply.providers.filter(function (p) { return isObj(p) && typeof p.Provider === 'string'; }) : [];
+        ai.saved = isObj(reply.saved) ? reply.saved : {};
+        R.replace(byId('ai-provider'), ai.providers.map(function (p) {
+          return h('option', { value: p.Provider }, p.Provider + (p.Cloud ? '' : ' (local)'));
+        }));
+        var first = ai.providers.some(function (p) { return p.Provider === ai.saved.provider; }) ? ai.saved.provider : 'ollama';
+        byId('ai-provider').value = first;
+        aiPick();
+      }, function (err) { R.setText(byId('ai-status'), errText(err)); });
     }
 
     function startScan() {
@@ -1095,12 +1322,17 @@
       var pkg = str(byId('package-name').value).trim();
       if (pkg && !PROC_RE.test(pkg)) { setTargetError('Invalid package name. Use letters, digits, dot, underscore, space or hyphen.'); return; }
       if (pkg) { args.packageName = pkg; }
+      if (byId('ai-enabled').checked) {
+        try { Object.assign(args, aiArgs(), { aiEnabled: true }); } catch (e) { setTargetError(e.message); return; }
+      }
       setDisabled(byId('btn-start'), true);
       bridge.request('startScan', args).then(function (d) {
         var run = (d && typeof d.run === 'string') ? d.run : null;
         if (!run || run !== S.scan.run) {
           resetScan(run, d ? d.outDir : null, target);
         }
+        S.scan.profile = profile;
+        S.scan.online = args.onlineCve;
         if (d && num(d.total) !== null && d.total > 0) { S.scan.total = d.total; }
         if (S.scan.state === 'idle') { S.scan.state = 'starting'; }
         renderScanAll();
@@ -1171,10 +1403,29 @@
     function shownElapsed() {
       var sc = S.scan;
       if (sc.elapsed === null) { return null; }
-      if (sc.state === 'running' || sc.state === 'starting' || sc.state === 'pausing' || sc.state === 'cancelling') {
+      if (isActive()) {
         return sc.elapsed + Math.max(0, Math.floor((now() - sc.elapsedAt) / 1000));
       }
       return sc.elapsed;
+    }
+
+    function renderUsage() {
+      var sc = S.scan;
+      var live = isActive();
+      var elapsed = fmtDuration(shownElapsed());
+      var cpu = sc.cpu === null ? '-' : sc.cpu.toFixed(1) + '%';
+      function memory(value) { return value === null ? '-' : value >= 1024 ? (value / 1024).toFixed(1) + ' GiB' : Math.round(value) + ' MiB'; }
+      var ram = memory(sc.ram);
+      R.setText(byId('scan-elapsed'), elapsed);
+      R.setText(byId('scan-active'), fmtDuration(sc.active));
+      R.setText(byId('worker-label'), live ? 'CPU' : 'Last CPU');
+      R.setText(byId('worker-cpu'), cpu);
+      R.setText(byId('worker-ram'), ram);
+      R.setText(byId('worker-peak'), memory(sc.peak));
+      byId('worker-meter').hidden = sc.cpu === null;
+      byId('worker-meter').value = sc.cpu || 0;
+      byId('live-usage').hidden = !live;
+      R.setText(byId('live-usage'), live ? 'Worker CPU ' + cpu + '  |  RAM ' + ram + '  |  Elapsed ' + elapsed : '');
     }
 
     function renderProgress() {
@@ -1193,7 +1444,7 @@
       }
       R.setText(byId('scan-count'), count);
       R.setText(byId('scan-percent'), Math.round(sc.percent) + '%' + (sc.phase === 'post' ? ' (reports)' : ''));
-      R.setText(byId('scan-elapsed'), fmtDuration(shownElapsed()));
+      renderUsage();
       R.setText(byId('scan-eta'), sc.eta === null ? '-' : fmtDuration(sc.eta));
       R.setText(byId('scan-current'), sc.currentCheck || '-');
       byId('dashboard-progress').value = sc.percent;
@@ -1204,6 +1455,7 @@
       var sc = S.scan;
       byId('scan-empty').hidden = !(sc.state === 'idle' && !sc.run);
       byId('scan-panel').hidden = sc.state === 'idle' && !sc.run;
+      renderUsage();
       R.setText(byId('scan-state'), STATE_LABEL[sc.state] || sc.state);
       R.setText(byId('scan-target'), sc.target || '-');
       R.setText(byId('scan-run'), sc.run || '-');
@@ -1229,11 +1481,11 @@
       var label = 'Pause';
       var enabled = false;
       var hint = '';
-      if (S.scan.pauseAsk === true || st === 'pausing') {
+      if (S.scan.pauseAsk === true) {
         label = 'Pausing...';
       } else if (S.scan.pauseAsk === false) {
         label = 'Resuming...';
-      } else if (st === 'paused') {
+      } else if (st === 'paused' || st === 'pausing') {
         label = 'Resume'; enabled = true;
       } else if (st === 'running' && S.scan.phase === 'post') {
         // The audit holds only at a check boundary; after the last check it cannot pause.
@@ -1248,10 +1500,13 @@
     }
 
     function updateTicker() {
-      var want = ['starting', 'running', 'pausing', 'cancelling'].indexOf(S.scan.state) >= 0;
+      var want = isActive();
       if (want && S.ticker === null && typeof win.setInterval === 'function') {
         S.ticker = win.setInterval(function () {
-          try { R.setText(byId('scan-elapsed'), fmtDuration(shownElapsed())); } catch (e) { /* page gone */ }
+          try {
+            renderUsage();
+            if (S.view === 'dashboard') overview.showClock(shownElapsed());
+          } catch (e) { /* page gone */ }
         }, 1000);
       } else if (!want && S.ticker !== null) {
         win.clearInterval(S.ticker);
@@ -1263,7 +1518,7 @@
       var st = S.scan.state;
       var want;
       if (S.scan.pauseAsk !== null) { return; }
-      if (st === 'running' && S.scan.phase !== 'post') { want = true; } else if (st === 'paused') { want = false; } else { return; }
+      if (st === 'running' && S.scan.phase !== 'post') { want = true; } else if (st === 'paused' || st === 'pausing') { want = false; } else { return; }
       S.scan.pauseAsk = want;
       setScanError('');
       updateButtons();
@@ -1335,8 +1590,13 @@
       var st = str(d.state);
       if (SCAN_STATES.indexOf(st) < 0) { return; }
       var run = (typeof d.run === 'string' && d.run) ? d.run : null;
-      if ((st === 'starting' || st === 'running') && run && run !== S.scan.run) {
+      if (ACTIVE_STATES.indexOf(st) >= 0 && run && run !== S.scan.run) {
         resetScan(run, d.outDir, d.target);
+        if (isObj(d.counts)) {
+          SEVERITIES.forEach(function (s) { if (num(d.counts[s]) !== null) { S.scan.counts[s] = d.counts[s]; } });
+          renderTiles();
+          R.setText(byId('feed-empty'), 'Earlier findings are in the counts above.');
+        }
       }
       // Freeze the locally ticked elapsed time at the moment the state changes.
       var shown = shownElapsed();
@@ -1345,7 +1605,7 @@
       if (run) { S.scan.run = run; }
       if (typeof d.outDir === 'string' && d.outDir) { S.scan.outDir = d.outDir; }
       if (typeof d.target === 'string' && d.target) { S.scan.target = d.target; }
-      if (st === 'paused' || st === 'running' || ACTIVE_STATES.indexOf(st) < 0) { S.scan.pauseAsk = null; }
+      if (st === 'paused' || st === 'pausing' || st === 'running' || ACTIVE_STATES.indexOf(st) < 0) { S.scan.pauseAsk = null; }
       updateScanStatus();
       updateButtons();
       updateTicker();
@@ -1364,6 +1624,12 @@
       if (typeof d.currentCheck === 'string' && d.currentCheck) { sc.currentCheck = d.currentCheck; }
       if (num(d.elapsedSec) !== null) { sc.elapsed = d.elapsedSec; sc.elapsedAt = now(); }
       sc.eta = num(d.etaSec);
+      sc.cpu = num(d.cpuPercent) !== null && d.cpuPercent >= 0 && d.cpuPercent <= 100 ? d.cpuPercent : null;
+      sc.ram = num(d.ramMiB) !== null && d.ramMiB >= 0 ? d.ramMiB : null;
+      sc.peak = num(d.peakMiB) !== null && d.peakMiB >= 0 ? d.peakMiB : null;
+      sc.active = num(d.activeSec) !== null && d.activeSec >= 0 ? d.activeSec : null;
+      overview.sample(sc);
+      renderDashboard();
       renderProgress();
       updateButtons();
     }
@@ -1414,7 +1680,7 @@
         // Offer Triage only when it now holds the run that just ended; if loading it failed,
         // Triage still shows an older run and the button would open the wrong one.
         loadRun(doneRun, false, setScanError).then(function () {
-          byId('btn-open-triage').hidden = S.tri.run !== doneRun;
+          byId('btn-open-triage').hidden = S.tri.run !== doneRun || (st !== 'done' && !S.tri.complete);
         });
       }
     }
@@ -1595,6 +1861,7 @@
         return;
       }
       t.enrich = 'ready';
+      if (S.view === 'graph') renderSavedView('graph');
       t.enrichError = '';
       t.enrichVersion = '';
       // Loaded details still say pending: drop them and ask again for the selected one.
@@ -1630,7 +1897,7 @@
         var g = str(list[i].confidence);
         if (g && conf.indexOf(g) < 0) { conf.push(g); }
       }
-      cat.sort(function (a, b) { return a.toLowerCase().localeCompare(b.toLowerCase()); });
+      cat.sort(function (a, b) { return a.toLowerCase().localeCompare(b.toLowerCase(), undefined, { numeric: true }); });
       conf.sort(function (a, b) { return confRank(b) - confRank(a) || a.localeCompare(b); });
       return { cat: cat, conf: conf };
     }
@@ -1645,7 +1912,13 @@
     function toggleChip(list, value, btn) {
       toggleIn(list, value);
       btn.setAttribute('aria-pressed', list.indexOf(value) >= 0 ? 'true' : 'false');
+      showCatCount();
       renderTable();
+    }
+
+    function showCatCount() {
+      var n = S.tri.cat.length;
+      R.setText(byId('cat-summary'), n ? 'Category (' + n + ' selected)' : 'Category');
     }
 
     // While category is pending (or did not come) the empty filter says so, not 'none'.
@@ -1677,6 +1950,7 @@
         });
         catBox.appendChild(b);
       });
+      showCatCount();
       if (!facets.cat.length) { catBox.appendChild(h('span', { className: 'muted' }, catEmptyText())); }
       var confBox = byId('chips-conf');
       R.clear(confBox);
@@ -1726,7 +2000,7 @@
       if (!t.run) {
         msg = 'No run loaded. Start a scan, or open a recent run from Target.';
       } else if (!t.findings.length) {
-        msg = t.complete ? 'This run has no findings.' : 'No findings yet: this run has not written findings.json.';
+        msg = t.complete ? 'This run has no findings.' : (isActive() ? 'Findings appear here when the scan finishes.' : 'This scan did not finish, so it has no saved findings.');
       } else if (!rows.length) {
         msg = 'Nothing matches the filters.';
       }
@@ -1948,11 +2222,14 @@
       if (!t.run) { return; }
       R.setText(byId('report-run'), t.run);
       R.setText(byId('report-outdir'), t.outDir || '-');
-      R.replace(byId('report-counts'), renderCountTiles(countBySeverity(t.findings)));
+      byId('report-partial').hidden = t.complete || isActive();
+      R.replace(byId('report-counts'), renderCountTiles(loadedCounts()));
       var body = byId('report-formats');
       R.clear(body);
       FORMATS.forEach(function (spec) {
-        body.appendChild(renderFormatRow(spec, availability(spec.fmt), exportFormat));
+        var row = renderFormatRow(spec, availability(spec.fmt), exportFormat);
+        setDisabled(row.lastChild.firstChild, !!t.reports && t.reports[spec.fmt] === false);
+        body.appendChild(row);
       });
     }
 
@@ -1960,11 +2237,23 @@
 
     var localFiles = wireLocalFiles(doc, copyText);
     wireWorkspace();
-    displaySetting('ui-density', ['normal','compact']);
+    function onlineStatus() {
+      R.setText(byId('online-status'), byId('online-cve').checked ? 'Online CVE enabled' : 'Online CVE disabled');
+      byId('online-status').setAttribute('data-on', String(byId('online-cve').checked));
+    }
+    byId('online-cve').addEventListener('change', onlineStatus);
+    onlineStatus();
+    displaySetting('ui-density', ['normal','compact','roomy']);
+    displaySetting('ui-accent', ['mint','sky','iris']);
     byId('detect-name').addEventListener('click', suggestNames);
     applyTheme(loadTheme());
-    displaySetting('ui-font', ['system', 'cascadia', 'consolas']);
-    displaySetting('ui-size', ['14', '13', '16', '18']);
+    displaySetting('ui-font', ['system', 'cascadia', 'consolas', 'arial', 'tahoma', 'mono']);
+    displaySetting('ui-size', ['14', '12', '13', '15', '16', '17', '18']);
+    byId('display-reset').addEventListener('click', function () {
+      displayDefaults.forEach(function (reset) { reset(); });
+      applyTheme('dark');
+      saveTheme('dark');
+    });
     byId('dashboard-action').addEventListener('click', function () { showView(isActive() ? 'scan' : 'target'); });
     byId('open-logs').addEventListener('click', function () { showView('logs'); });
     byId('back-scan').addEventListener('click', function () { showView('scan'); });
@@ -1974,6 +2263,11 @@
       saveTheme(next);
     });
 
+    doc.addEventListener('click', function (e) {
+      var menu = byId('display-menu');
+      if (menu.open && !menu.contains(e.target)) { menu.open = false; }
+    });
+
     wireNav();
     doc.addEventListener('keydown', onGlobalKey);
 
@@ -1981,6 +2275,7 @@
     byId('target-path').addEventListener('change', function () { clearSuggestions(); rememberPath(this.value); });
     byId('target-search').addEventListener('click', function () {
       byId('path-query').value = '';
+      loadInstalled();
       showPathResults();
       byId('path-dialog').showModal();
       byId('path-query').focus();
@@ -1989,6 +2284,16 @@
     byId('path-close').addEventListener('click', closePathSearch);
     byId('btn-browse-folder').addEventListener('click', function () { pick('folder'); });
     byId('btn-browse-file').addEventListener('click', function () { pick('file'); });
+    byId('ai-enabled').addEventListener('change', function () {
+      byId('ai-settings').hidden = !byId('ai-enabled').checked;
+      if (byId('ai-enabled').checked && !ai.providers.length) { loadAi(); }
+    });
+    byId('ai-provider').addEventListener('change', aiPick);
+    ['ai-model', 'ai-key'].forEach(function (id) { byId(id).addEventListener('input', aiChanged); });
+    // Consent is for one endpoint: a new URL asks again.
+    byId('ai-url').addEventListener('input', function () { byId('ai-consent').checked = false; aiChanged(); });
+    byId('ai-test').addEventListener('click', aiTest);
+    bridge.on('aiTest', onAiTest);
     byId('btn-start').addEventListener('click', startScan);
     byId('target-path').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); startScan(); }
@@ -2020,6 +2325,7 @@
 
     byId('btn-open-folder').addEventListener('click', openFolder);
 
+    bridge.on('identity', showIdentity);
     bridge.on('state', onState);
     bridge.on('progress', onProgress);
     bridge.on('finding', onFinding);
@@ -2058,6 +2364,7 @@
     renderChip: renderChip,
     previewBytes: previewBytes,
     reportTable: reportTable,
+    outdatedTable: outdatedTable,
     renderCountTiles: renderCountTiles,
     renderFormatRow: renderFormatRow,
     matchesFilters: matchesFilters,

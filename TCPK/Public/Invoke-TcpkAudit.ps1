@@ -50,7 +50,8 @@ function Invoke-TcpkAudit {
 .PARAMETER Offline
     Skip the online CVE lookup. By default the audit matches the shipped components against
     OSV (package ecosystems), NVD (native libraries and runtimes, by CPE) and the CISA KEV
-    list, and checks NuGet packages on api.nuget.org for an owner deprecation and against their
+    list, reads advisories from the GitHub repositories of third-party NuGet packages (the public
+    owner/repo name goes to api.github.com), and checks NuGet packages on api.nuget.org for an owner deprecation and against their
     latest stable version, sending only package and CPE identifiers (name + version; the
     version check sends the NuGet id alone), never findings, secrets, file contents or the
     target name. A NuGet id read from a DLL with no manifest is its assembly name, which can be
@@ -72,14 +73,14 @@ function Invoke-TcpkAudit {
     -RefreshCve. No effect with -Offline.
 
 .PARAMETER MaxDeprecationChecks
-    Most NuGet package versions checked for a deprecation on api.nuget.org (default 60).
+    Most NuGet package versions checked for a deprecation on api.nuget.org (default 1000).
     Passed to Get-TcpkCveMatches -MaxDeprecationChecks. The console line 'NuGet deprecation:'
     and an INFO deps.nuget-deprecation-incomplete finding say how many were not checked;
     raise this for an app with more NuGet packages. No effect with -Offline.
 
 .PARAMETER MaxOutdatedChecks
     Most NuGet package ids looked up on api.nuget.org for their latest stable version (default
-    30, one request per id, only the id is sent). Passed to Get-TcpkCveMatches
+    1000, one request per id, only the id is sent). Passed to Get-TcpkCveMatches
     -MaxOutdatedChecks, whose help has the rules. A package version behind the latest stable is
     an INFO deps.nuget-outdated finding: a security package (Cryptography, Security, Identity,
     Auth, Ssl, Tls or WebView in the id) one major or more behind, any other package two or
@@ -136,9 +137,9 @@ function Invoke-TcpkAudit {
         # Re-fetch every OSV advisory record instead of reusing a cached one (Get-TcpkCveMatches).
         [switch]$RefreshCve,
         # Most NuGet package versions checked for a deprecation on api.nuget.org (Get-TcpkCveMatches).
-        [ValidateRange(0, 100000)][int]$MaxDeprecationChecks = 60,
+        [ValidateRange(0, 100000)][int]$MaxDeprecationChecks = 1000,
         # Most NuGet package ids looked up on api.nuget.org for their latest stable version (Get-TcpkCveMatches).
-        [ValidateRange(0, 100000)][int]$MaxOutdatedChecks = 30,
+        [ValidateRange(0, 100000)][int]$MaxOutdatedChecks = 1000,
         # Auto-attach: when -ProcessName is NOT supplied, TCPK tries to find the target's own
         # running process (install-dir exe intersected with the running process list, kept only
         # when the process image is under the target) so the
@@ -1304,13 +1305,25 @@ function Invoke-TcpkAudit {
                 }
                 if ($kevUnknown -and -not $m.Kev) { $ev += '; CISA KEV: unknown (the KEV list could not be read this run)' }
 
+                $advTxt = ''
+                if ($m.PSObject.Properties['Advisories'] -and @($m.Advisories).Count) {
+                    $advs = @(foreach ($a in @($m.Advisories)) {
+                        $s = "$($a.Id) ($($a.Severity)"
+                        if ($a.FixedVersion) { $s += ", fixed in $($a.FixedVersion)" }
+                        $s += ')'
+                        if ($a.Note) { $s += " [$("$($a.Note)".TrimEnd('.'))]" }
+                        $s
+                    })
+                    $advTxt = " All advisories: $($advs -join '; ')."
+                }
+
                 # Per-match isolation: one malformed advisory must not discard the others.
                 try {
                     $all.Add( (New-TcpkFinding -Module 'static' -RuleId "cve.$($m.Cve)" `
                         -Severity $sev -Confidence $m.Confidence `
                         -Title "$($m.Package) $($m.ShippedVersion) -- $($m.Cve): $($m.Title)" `
                         -File $m.File -Evidence $ev `
-                        -Cwe ([string[]]@($m.Cwe)) -Description ("$($m.Summary)$sevNote") `
+                        -Cwe ([string[]]@($m.Cwe)) -Description ("$($m.Summary)$sevNote$advTxt") `
                         -Fix $fix) )
                     if ($isLead) { $leadCount++ } else { $vulnCount++ }
                 } catch {
@@ -1555,8 +1568,8 @@ function Invoke-TcpkAudit {
     try {
         $sbomPath = Join-Path $OutDir 'sbom.cdx.json'
         # Same CVE lookup summary as the HTML report, so tcpk:cve-lookup matches what it says.
-        if ($sbom.Count) { Export-TcpkSbom -Components $sbom -OutFile $sbomPath -Profile $targetProfile -CveMatches $cveMatches -CveLookup $cveLookup | Out-Null }
-        else             { Export-TcpkSbom -Path $expanded  -OutFile $sbomPath -Profile $targetProfile -CveMatches $cveMatches -CveLookup $cveLookup | Out-Null }
+        if ($sbom.Count) { Export-TcpkSbom -Components $sbom -OutFile $sbomPath -Profile $targetProfile -CveMatches $cveMatches -CveLookup $cveLookup -ProcessName $ProcessName | Out-Null }
+        else             { Export-TcpkSbom -Path $expanded  -OutFile $sbomPath -Profile $targetProfile -CveMatches $cveMatches -CveLookup $cveLookup -ProcessName $ProcessName | Out-Null }
         Write-TcpkLog -Level SUCCESS -Component 'sbom' -Message "SBOM written ($($sbom.Count) components)" | Out-Null
     } catch {
         Write-Information -MessageData "  SBOM build failed: $($_.Exception.Message)" -InformationAction Continue

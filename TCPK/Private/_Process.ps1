@@ -197,16 +197,18 @@ function Resolve-TcpkTargetProcess {
     }
     if (-not $candidates.Count) { return $null }
 
-    # prefer a candidate matching an identity term (the main app exe), else the first running one
+    # prefer the target's main exe, then an identity-term match, else the first running one
     $best = $null
-    foreach ($c in $candidates) {
+    $main = $null; try { $main = Get-TcpkMainExePath -Dir $Path } catch { }
+    if ($main) { $mainName = [IO.Path]::GetFileNameWithoutExtension($main); $best = $candidates | Where-Object { $_ -ieq $mainName } | Select-Object -First 1 }
+    if (-not $best) { foreach ($c in $candidates) {
         foreach ($t in @($IdTerms)) {
             $tt = "$t"
             if (-not $tt) { continue }
             if ($c -like "*$tt*" -or $tt -like "*$c*") { $best = $c; break }
         }
         if ($best) { break }
-    }
+    } }
     if (-not $best) { $best = $candidates[0] }
 
     $sc = $scopes[$best.ToLowerInvariant()]
@@ -219,6 +221,19 @@ function Resolve-TcpkTargetProcess {
         Count      = @($candidates).Count
         Candidates = @($candidates)
     }
+}
+
+# Process name for the GUIs' Auto-detect: the target's running process, else its main exe.
+function Get-TcpkProcessNameGuess {
+    [CmdletBinding()] param([Parameter(Mandatory)][string]$Path)
+    $name = ''; $running = $false
+    $live = $null; try { $live = Resolve-TcpkTargetProcess -Path $Path } catch { }
+    if ($live -and $live.Name) { $name = "$($live.Name)"; $running = $true }
+    else {
+        $exe = $null; try { $exe = Get-TcpkMainExePath -Dir $Path } catch { }
+        if ($exe) { $name = [IO.Path]::GetFileNameWithoutExtension($exe) }
+    }
+    [pscustomobject]@{ Name = $name; Running = $running }
 }
 
 # How the live-process checks are called. By name covers every instance of a multi-process
