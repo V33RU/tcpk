@@ -7,32 +7,11 @@
     const section = el('view-hex'), picker = el('file-hex'), grid = el('output-hex');
     const tabs = [], recent = [];
     let active, expanded = false, serial = 0;
-    const key = 'tcpk.hex.display.v1';
-    const choices = {
-      columns:['auto','8','16','32'], font:['Consolas','Cascadia Mono','Courier New'],
-      scale:['100%','85%','115%','135%'], ink:['Default','Teal','Blue'], tint:['Default','Gold','Pink']
-    };
-    function apply(values) {
-      const settings = {};
-      for (const [name, allowed] of Object.entries(choices)) {
-        const value = allowed.includes(values[name]) ? values[name] : allowed[0];
-        settings[name] = id(name).value = value;
-        if (name !== 'columns') grid.setAttribute('data-' + name, value);
-      }
-      return settings;
+    const prefs = { columns:'32', font:'Cascadia Mono', scale:'85%', ink:'Default', tint:'Gold' };
+    for (const [name, value] of Object.entries(prefs)) {
+      id(name).value = value;
+      if (name !== 'columns') grid.setAttribute('data-' + name, value);
     }
-    let prefs;
-    try { prefs = JSON.parse(root.localStorage.getItem(key)); } catch (_) {}
-    prefs = apply(prefs || {});
-    function update(values) {
-      prefs = apply(values);
-      try { root.localStorage.setItem(key, JSON.stringify(prefs)); } catch (_) {}
-      view.layout();
-    }
-    for (const name of Object.keys(choices)) {
-      id(name).addEventListener('change', () => update({...prefs, [name]:id(name).value}));
-    }
-    id('defaults').addEventListener('click', () => update({}));
 
     function render() {
       function button(entry, closed) {

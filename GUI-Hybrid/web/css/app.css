@@ -696,7 +696,7 @@ html[data-ui-size="18"] { font-size: 18px; }
   height: 40vh;
   min-height: 10rem;
   max-height: min(80vh, 68rem);
-  font: 1rem/1.7 Consolas, "Cascadia Mono", monospace;
+  font: .85rem/1.7 "Cascadia Mono", Consolas, monospace;
   user-select: none;
 }
 body:has(#view-hex[data-expanded="true"]) :is(.nav, .topbar) { display: none; }
@@ -704,10 +704,10 @@ body:has(#view-hex[data-expanded="true"]) :is(.nav, .topbar) { display: none; }
   position: fixed; inset: 0; z-index: 50; max-width: none;
   overflow: auto; background: var(--bg); padding: 16px;
 }
-#hex-options, #hex-tabs:not(:empty) { margin-top: 14px; }
+#hex-tabs:not(:empty) { margin-top: 14px; }
 #hex-history { align-self: center; }
-#hex-options summary, #hex-history summary { cursor: pointer; color: var(--accent-text); }
-#hex-options .hex-tools, #hex-recent { margin-block: 10px; }
+#hex-history summary { cursor: pointer; color: var(--accent-text); }
+#hex-recent { margin-block: 10px; }
 #hex-tabs, #hex-recent { display: flex; gap: 6px; overflow-x: auto; }
 #hex-recent { flex-direction: column; }
 #hex-tabs button, #hex-recent button {
@@ -720,20 +720,8 @@ body:has(#view-hex[data-expanded="true"]) :is(.nav, .topbar) { display: none; }
 }
 #hex-manual { width: 100%; margin-top: 8px; resize: vertical; }
 #hex-feedback { align-self: center; }
-#output-hex[data-font="Cascadia Mono"] { font-family: "Cascadia Mono", Consolas, monospace; }
-#output-hex[data-font="Courier New"] { font-family: "Courier New", monospace; }
-#output-hex[data-scale="85%"] { font-size: .85rem; }
-#output-hex[data-scale="115%"] { font-size: 1.15rem; }
-#output-hex[data-scale="135%"] { font-size: 1.35rem; }
-#output-hex[data-ink="Teal"] { color: #68e8cc; }
-#output-hex[data-ink="Blue"] { color: #91c8ff; }
-[data-theme="light"] #output-hex[data-ink="Teal"] { color: #006354; }
-[data-theme="light"] #output-hex[data-ink="Blue"] { color: #164891; }
-#output-hex[data-tint="Gold"] .hex-selected { background: #ffd469; color: #261b00; }
-#output-hex[data-tint="Pink"] .hex-selected { background: #ffabd7; color: #330724; }
-#output-hex[data-columns="32"] { --hex-columns: 32; }
-#output-hex[data-columns="8"] { --hex-columns: 8; }
-#output-hex[data-columns="4"] { --hex-columns: 4; }
+#output-hex .hex-selected { background: #ffd469; color: #261b00; }
+#output-hex { --hex-columns: 32; }
 .hex-line {
   display: grid;
   grid-template-columns: var(--hex-gutter) repeat(var(--hex-columns), 3ch) minmax(calc((var(--hex-columns) + 2) * 1ch), 1fr);
