@@ -346,24 +346,17 @@
       proveBtn = h('button', { type: 'button', className: 'btn' }, 'Manual verification steps');
       proveBtn.addEventListener('click', function () { opts.onProve(); });
     }
-    var explainBtn = null;
-    if (typeof opts.onExplain === 'function') {
-      explainBtn = h('button', { type: 'button', className: 'btn' }, 'Explain');
-      explainBtn.addEventListener('click', function () { opts.onExplain(explainBtn); });
-    }
-    var narrateBtn = null;
-    if (typeof opts.onNarrate === 'function') {
-      narrateBtn = h('button', { type: 'button', className: 'btn' }, 'Attack narrative');
-      narrateBtn.addEventListener('click', function () { opts.onNarrate(narrateBtn); });
-    }
-    var explainBlock = null;
-    if (str(d.explanation)) {
-      explainBlock = h('div', { className: 'block' }, h('h4', null, 'AI explanation'), h('p', { className: 'para' }, str(d.explanation)));
-    }
-    var narrateBlock = null;
-    if (str(d.narrative)) {
-      narrateBlock = h('div', { className: 'block' }, h('h4', null, 'Attack narrative'), h('pre', { className: 'pre' }, str(d.narrative)));
-    }
+    // opts.ai: state per command, { busy, text }. opts.onAi(cmd, button) starts one.
+    var aiParts = [['explainFinding', 'Explain', 'AI explanation'], ['narrateFinding', 'Attack narrative', 'AI attack narrative']].map(function (a) {
+      var st = (opts.ai && opts.ai[a[0]]) || {};
+      var btn = null;
+      if (typeof opts.onAi === 'function') {
+        btn = h('button', { type: 'button', className: 'btn' }, st.busy ? 'Working...' : a[1]);
+        btn.disabled = !!st.busy;
+        btn.addEventListener('click', function () { opts.onAi(a[0], btn); });
+      }
+      return { btn: btn, block: st.text ? h('div', { className: 'block' }, h('h4', null, a[2]), h('p', { className: 'para' }, st.text)) : null };
+    });
     return h('div', { className: 'detail' },
       h('h3', { className: 'detail-title' }, str(d.title) || '(no title)'),
       h('dl', { className: 'kv' },
@@ -386,9 +379,9 @@
       block('Impact', d.impact),
       block('Fix', d.fix),
       block('Attribution basis', d.attributionBasis),
-      explainBlock,
-      narrateBlock,
-      h('div', { className: 'row' }, proveBtn, explainBtn, narrateBtn));
+      aiParts[0].block,
+      aiParts[1].block,
+      h('div', { className: 'row' }, proveBtn, aiParts[0].btn, aiParts[1].btn));
   }
 
   function renderProve(d, opts) {
@@ -784,7 +777,7 @@
         run: null, outDir: null, complete: false, findings: [], reports: null,
         sortKey: 'severity', sortDir: 'desc', sev: [], cat: [], conf: [], search: '',
         selected: null, displayed: [], details: Object.create(null), pending: Object.create(null), detailError: '',
-        enrich: 'off', enrichError: '', enrichVersion: ''
+        enrich: 'off', enrichError: '', enrichVersion: '', ai: Object.create(null)
       },
       // getFindings requests in flight. 'enriched' events that arrive while one is on its
       // way wait in lateEnrich (oldest dropped past LATE_MAX) and are looked at once the
@@ -1335,8 +1328,27 @@
       R.setText(byId('ai-status'), str(d.message) + ' ' + models.length + ' models loaded.');
       R.replace(byId('ai-models'), models.map(function (m) { return h('option', { value: m }); }));
     }
+    // Sends one AI command with the panel's settings. The host answers with a ticket, and
+    // done(text) gets the answer, or the reason there is none, when that ticket's event comes.
+    var aiWaiting = Object.create(null);
+    function askAi(cmd, args, done) {
+      (ai.providers.length ? Promise.resolve() : loadAi()).then(function () {
+        try { Object.assign(args, aiArgs()); }
+        catch (e) { throw new Error(e.message + ' AI settings: Target page, AI-verify findings.'); }
+        return bridge.request(cmd, args);
+      }).then(function (r) {
+        if (!r || !str(r.ticket)) { throw new Error('The host did not start the request.'); }
+        aiWaiting[r.ticket] = done;
+      }).then(null, function (err) { done('Error: ' + errText(err)); });
+    }
+    function onAiReply(d) {
+      var done = aiWaiting[str(d.ticket)];
+      if (!done) { return; }
+      delete aiWaiting[d.ticket];
+      done((d.ok === true ? '' : 'Error: ') + str(d.text));
+    }
     function loadAi() {
-      bridge.request('getAiProviders').then(function (reply) {
+      return bridge.request('getAiProviders').then(function (reply) {
         ai.providers = Array.isArray(reply.providers) ? reply.providers.filter(function (p) { return isObj(p) && typeof p.Provider === 'string'; }) : [];
         ai.saved = isObj(reply.saved) ? reply.saved : {};
         R.replace(byId('ai-provider'), ai.providers.map(function (p) {
@@ -1760,6 +1772,8 @@
         t.pending = Object.create(null);
         t.selected = null;
         t.detailError = '';
+        t.ai = Object.create(null);
+        renderQuery();
         t.sev = []; t.cat = []; t.conf = [];
         t.search = '';
         byId('search').value = '';
@@ -2130,6 +2144,27 @@
       renderProveView();
     }
 
+    function renderQuery() {
+      var q = S.tri.ai.query || {};
+      byId('ai-query-btn').disabled = !!q.busy;
+      byId('ai-query-btn').textContent = q.busy ? 'Working...' : 'Ask';
+      byId('ai-query-answer').hidden = !q.text;
+      R.setText(byId('ai-query-answer'), q.text || '');
+    }
+    function submitQuery() {
+      var store = S.tri.ai;
+      var q = byId('ai-query').value.trim();
+      if (!q || (store.query && store.query.busy)) { return; }
+      store.query = { busy: true, text: '' };
+      renderQuery();
+      var args = { question: q };
+      if (S.tri.run) { args.run = S.tri.run; }
+      askAi('queryFindings', args, function (text) {
+        store.query = { busy: false, text: text };
+        if (S.tri.ai === store) { renderQuery(); }
+      });
+    }
+
     function renderDetailPane() {
       var t = S.tri;
       var empty = byId('detail-empty');
@@ -2150,30 +2185,19 @@
         return;
       }
       empty.hidden = true;
-      R.replace(body, renderDetail(d, { enrich: t.enrich, onProve: function () { showView('prove'); },
-        onExplain: function (btn) {
+      var key = t.selected;
+      var state = t.ai[key] || (t.ai[key] = {});
+      R.replace(body, renderDetail(d, { enrich: t.enrich, onProve: function () { showView('prove'); }, ai: state,
+        onAi: function (cmd, btn) {
+          state[cmd] = { busy: true, text: '' };
           btn.disabled = true;
-          btn.textContent = 'Explaining...';
-          var args = { index: t.selected };
+          btn.textContent = 'Working...';
+          var args = { index: key };
           if (t.run) { args.run = t.run; }
-          bridge.request('explainFinding', args).then(function (r) {
-            if (r && r.explanation) { d.explanation = r.explanation; }
-            else { d.explanation = 'No explanation returned.'; }
-          }, function (err) {
-            d.explanation = 'Error: ' + errText(err);
-          }).then(function () { renderDetailPane(); });
-        },
-        onNarrate: function (btn) {
-          btn.disabled = true;
-          btn.textContent = 'Generating...';
-          var args = { index: t.selected };
-          if (t.run) { args.run = t.run; }
-          bridge.request('narrateFinding', args).then(function (r) {
-            if (r && r.narrative) { d.narrative = r.narrative; }
-            else { d.narrative = 'No narrative returned.'; }
-          }, function (err) {
-            d.narrative = 'Error: ' + errText(err);
-          }).then(function () { renderDetailPane(); });
+          askAi(cmd, args, function (text) {
+            state[cmd] = { busy: false, text: text };
+            if (t.ai[key] === state && t.selected === key) { renderDetailPane(); }
+          });
         } }));
       body.hidden = false;
     }
@@ -2350,6 +2374,7 @@
     byId('ai-url').addEventListener('input', function () { byId('ai-consent').checked = false; aiChanged(); });
     byId('ai-test').addEventListener('click', aiTest);
     bridge.on('aiTest', onAiTest);
+    bridge.on('aiReply', onAiReply);
     byId('btn-start').addEventListener('click', startScan);
     byId('target-path').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); startScan(); }
@@ -2379,29 +2404,8 @@
       });
     });
 
-    var queryInput = byId('ai-query');
-    var queryBtn = byId('ai-query-btn');
-    var queryAnswer = byId('ai-query-answer');
-    function submitQuery() {
-      var q = str(queryInput.value);
-      if (!q) { return; }
-      queryBtn.disabled = true;
-      queryBtn.textContent = 'Thinking...';
-      queryAnswer.hidden = true;
-      var args = { question: q };
-      if (S.tri.run) { args.run = S.tri.run; }
-      bridge.request('queryFindings', args).then(function (r) {
-        R.setText(queryAnswer, (r && r.answer) ? r.answer : 'No answer returned.');
-      }, function (err) {
-        R.setText(queryAnswer, 'Error: ' + errText(err));
-      }).then(function () {
-        queryAnswer.hidden = false;
-        queryBtn.disabled = false;
-        queryBtn.textContent = 'Ask';
-      });
-    }
-    queryBtn.addEventListener('click', submitQuery);
-    queryInput.addEventListener('keydown', function (e) {
+    byId('ai-query-btn').addEventListener('click', submitQuery);
+    byId('ai-query').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); submitQuery(); }
     });
 

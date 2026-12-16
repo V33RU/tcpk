@@ -207,7 +207,7 @@ $script:ToolHandlers = @{
         $method = Get-Arg $a 'method'
         # With a method -> its IL, each instruction flagged when it calls a sink.
         if ($method) {
-            $r = & $script:TcpkMod { param($d, $m) Get-TcpkAgentDecompile -Dll $d -Method $m } $dll $method
+            $r = & $script:TcpkMod { param($d, $m) $x = Get-TcpkAgentDecompile -Dll $d -Method $m; if ($x.il) { Protect-TcpkLlmIlRows $x.il }; $x } $dll $method
             return ($r | ConvertTo-Json -Depth 8)
         }
         # No method -> the module's SINK-BEARING methods (matched against the shared sink map,
@@ -580,6 +580,10 @@ foreach ($d in $script:ToolDefs) {
     }
 }
 
+# The client is a model, usually in the cloud: every reply is masked unless redactSecrets is false
+# in TCPK/Data/llm-config.json. The report files on disk keep the real values.
+function Protect-Reply([string]$text) { & $script:TcpkMod { param($t) Protect-TcpkLlmJson $t } $text }
+
 # ---------------------------------------------------------------------------
 # JSON-RPC dispatch loop
 # ---------------------------------------------------------------------------
@@ -593,10 +597,10 @@ function Invoke-ToolCall($id, $params) {
     try {
         $text = & $script:ToolHandlers["$name"] $arguments
         if ($null -eq $text) { $text = '(no output)' }
-        Send-Result $id @{ content = @(@{ type = 'text'; text = "$text" }); isError = $false }
+        Send-Result $id @{ content = @(@{ type = 'text'; text = (Protect-Reply "$text") }); isError = $false }
     } catch {
         Log-Stderr "tool '$name' error: $($_.Exception.Message)"
-        Send-Result $id @{ content = @(@{ type = 'text'; text = "Error: $($_.Exception.Message)" }); isError = $true }
+        Send-Result $id @{ content = @(@{ type = 'text'; text = (Protect-Reply "Error: $($_.Exception.Message)") }); isError = $true }
     }
 }
 

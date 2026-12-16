@@ -1593,6 +1593,71 @@ function Step-HybridAiTest {
     Send-HybridContextEvent -Context $Context -Event (New-HybridEvent -Type 'aiTest' -Data $result)
 }
 
+function Get-HybridAiFinding {
+    param($Context, [hashtable]$CmdArgs)
+    $t = Resolve-HybridRunTarget -Context $Context -CmdArgs $CmdArgs
+    if ($null -eq $t) { throw 'no run is loaded' }
+    return (Get-HybridFindingDetail -RunDir $t.Dir -Index ([int]$CmdArgs['index']) -Module $Context.Module -Cache $Context.Cache -EnrichOn (Test-HybridEnrichOn $Context) -KeepKey (Get-HybridEnrichKey $Context))
+}
+
+# Runs one engine AI command off the WinForms thread with the page's AI settings.
+# Returns a ticket; the text follows in an 'aiReply' event.
+function Start-HybridAiReply {
+    param($Context, [hashtable]$CmdArgs, [string]$Command, [hashtable]$Params)
+    if (!$Context.EnrichModulePath) { throw 'the TCPK engine is not available' }
+    $config = Get-HybridAiConfig $CmdArgs (Get-HybridSavedAi)
+    if ($Context.AiReplies.Count -ge 3 -or $Context.EnrichParked.Count -ge 3) { throw 'Other AI requests are still running. Try again shortly.' }
+    $ps = [PowerShell]::Create()
+    try {
+        [void]$ps.AddScript({
+            param($modulePath, $config, $command, $params)
+            $module = Import-Module $modulePath -PassThru -ErrorAction Stop | Where-Object Name -eq TCPK | Select-Object -First 1
+            & $module { param($c)
+                $script:TcpkLlmConfig = [pscustomobject]$c
+                $script:TcpkLlmCloudEnabled = [bool]$c.allowCloud
+            } $config
+            try { @{ ok = $true; text = [string](& $command @params) } }
+            catch { @{ ok = $false; text = [string]$_.Exception.Message } }
+        }).AddArgument($Context.EnrichModulePath).AddArgument($config).AddArgument($Command).AddArgument($Params)
+        $async = $ps.BeginInvoke()
+    } catch { $ps.Dispose(); throw 'Unable to start the AI request.' }
+    $job = @{ Ticket = [guid]::NewGuid().ToString('N'); Start = [datetime]::UtcNow; PowerShell = $ps; Runspace = $null; Async = $async; Disposed = $false; Key = $config.apiKey }
+    $Context.AiReplies.Add($job)
+    if ($Context.OnEnrichStarted -is [scriptblock]) { & $Context.OnEnrichStarted $job }
+    return @{ ticket = $job.Ticket }
+}
+
+function Stop-HybridAiReply {
+    param($Context, [hashtable]$Job)
+    [void]$Context.AiReplies.Remove($Job)
+    if (!(Remove-HybridEnrichHandle $Job)) {
+        Stop-HybridEnrichHandle $Job
+        $Context.EnrichParked.Add($Job)
+    }
+}
+
+function Step-HybridAiReplies {
+    param($Context)
+    foreach ($job in @($Context.AiReplies.ToArray())) {
+        $result = @{ ticket = $job.Ticket; ok = $false; text = 'The AI request failed.' }
+        if ($job.Async.IsCompleted) {
+            try {
+                $reply = @($job.PowerShell.EndInvoke($job.Async))[-1]
+                $text = [string]$reply.text
+                if ($job.Key) { $text = $text.Replace($job.Key, '[key]') }
+                $result.ok = [bool]$reply.ok -and [bool]$text.Trim()
+                if ($result.ok) { $result.text = $text }
+                elseif ($text.Trim()) { $result.text = Get-HybridSafeText $text 400 }
+                elseif ($reply.ok) { $result.text = 'The AI returned no text.' }
+            } catch { }
+        }
+        elseif (([datetime]::UtcNow - $job.Start).TotalSeconds -gt 900) { $result.text = 'The AI request timed out.' }
+        else { continue }
+        Stop-HybridAiReply $Context $job
+        Send-HybridContextEvent -Context $Context -Event (New-HybridEvent -Type 'aiReply' -Data $result)
+    }
+}
+
 # Run metadata inspection off the WinForms thread. Only the fixed fields below
 # cross the bridge. Never expand a package into the scan's working directory.
 function Get-HybridIdentityPreview {
@@ -1768,6 +1833,7 @@ function New-HybridContext {
     $ctx['EnrichStarter'] = $null
     $ctx['EnrichTimeoutSec'] = 900
     $ctx['AiTest'] = $null
+    $ctx['AiReplies'] = New-Object System.Collections.Generic.List[object]
     $ctx['Preview'] = $null
     $ctx['Enrich'] = $null
     $ctx['EnrichParked'] = New-Object System.Collections.Generic.List[object]
@@ -2063,19 +2129,11 @@ function Get-HybridHandlerTable {
     }
     $h['explainFinding'] = {
         param($a, $ctx)
-        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
-        if ($null -eq $t) { throw 'no run is loaded' }
-        $d = Get-HybridFindingDetail -RunDir $t.Dir -Index ([int]$a['index']) -Module $ctx.Module -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
-        $text = Invoke-TcpkLlmExplain -Finding $d
-        return [ordered]@{ explanation = $text }
+        return (Start-HybridAiReply $ctx $a 'Invoke-TcpkLlmExplain' @{ Finding = (Get-HybridAiFinding $ctx $a) })
     }
     $h['narrateFinding'] = {
         param($a, $ctx)
-        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
-        if ($null -eq $t) { throw 'no run is loaded' }
-        $d = Get-HybridFindingDetail -RunDir $t.Dir -Index ([int]$a['index']) -Module $ctx.Module -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
-        $text = Invoke-TcpkLlmNarrative -Finding $d
-        return [ordered]@{ narrative = $text }
+        return (Start-HybridAiReply $ctx $a 'Invoke-TcpkLlmNarrative' @{ Finding = (Get-HybridAiFinding $ctx $a) })
     }
     $h['queryFindings'] = {
         param($a, $ctx)
@@ -2083,8 +2141,13 @@ function Get-HybridHandlerTable {
         if ($null -eq $t) { throw 'no run is loaded' }
         $set = Get-HybridFindingSet -RunDir $t.Dir -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
         if ($null -eq $set -or $set.Raw.Count -eq 0) { throw 'no findings to query' }
-        $text = Invoke-TcpkLlmQuery -Question $a['question'] -Findings $set.Raw
-        return [ordered]@{ answer = $text }
+        # Plain copies: the cached set stays on this thread.
+        $rows = @(foreach ($f in $set.Raw) {
+            $o = @{}
+            foreach ($n in 'Severity', 'RuleId', 'Title', 'File', 'Confidence') { $o[$n] = ConvertTo-HybridText (Get-HybridField $f $n) }
+            $o
+        })
+        return (Start-HybridAiReply $ctx $a 'Invoke-TcpkLlmQuery' @{ Question = [string]$a['question']; Findings = $rows })
     }
     $h['openOutputFolder'] = {
         param($a, $ctx)
@@ -2171,8 +2234,9 @@ function Invoke-HybridTick {
     foreach ($e in @(Step-HybridEnrichment -Context $Context)) { Send-HybridContextEvent -Context $Context -Event $e }
     $left = Remove-HybridParkedJobs -Context $Context
     Step-HybridAiTest $Context
+    Step-HybridAiReplies $Context
     Step-HybridPreview $Context
-    $busy = ($null -ne $Context.AiTest) -or ($null -ne $Context.Preview) -or ($null -ne $Context.Enrich) -or ($Context.EnrichParked.Count -gt 0)
+    $busy = ($null -ne $Context.AiTest) -or ($Context.AiReplies.Count -gt 0) -or ($null -ne $Context.Preview) -or ($null -ne $Context.Enrich) -or ($Context.EnrichParked.Count -gt 0)
     return [bool]((Test-HybridScanActive $Context.Scan) -or $left -gt 0 -or $busy)
 }
 
@@ -2184,6 +2248,7 @@ function Close-HybridContext {
     param([Parameter(Mandatory)][hashtable]$Context)
     Stop-HybridEnrichment -Context $Context -Reason 'the window is closing' -NoEvent
     Stop-HybridAiTest $Context
+    foreach ($job in @($Context.AiReplies.ToArray())) { Stop-HybridAiReply $Context $job }
     Stop-HybridPreview $Context
     $busyRunspaces = Remove-HybridParkedEnrichment -Context $Context
     $scan = $Context.Scan

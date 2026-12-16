@@ -197,7 +197,7 @@ function Get-HybridCommandSpec {
             run   = $run
         }
         queryFindings = @{
-            question = @{ Type = 'string'; Required = $true }
+            question = @{ Type = 'string'; Required = $true; Validator = { param($v) $v.Trim() -and $v.Length -le 2000 }; Problem = 'the question must be 1 to 2000 characters' }
             run      = $run
         }
         openOutputFolder = @{
@@ -211,7 +211,9 @@ function Get-HybridCommandSpec {
             run    = $run
         }
     }
-    foreach ($key in $ai.Keys) { $spec.startScan[$key] = $ai[$key] }
+    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'queryFindings') {
+        foreach ($key in $ai.Keys) { $spec[$cmd][$key] = $ai[$key] }
+    }
     return $spec
 }
 
@@ -387,7 +389,7 @@ function New-HybridReply {
 }
 
 function New-HybridEvent {
-    param([Parameter(Mandatory)][ValidateSet('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest')][string]$Type, $Data)
+    param([Parameter(Mandatory)][ValidateSet('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest', 'aiReply')][string]$Type, $Data)
     $e = [ordered]@{}
     $e['id'] = $null
     $e['type'] = $Type

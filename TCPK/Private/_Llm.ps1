@@ -199,6 +199,96 @@ function Test-TcpkLlmAvailable {
     }
 }
 
+# Names that label a secret, and the few more that do so only for a member or string in code.
+$script:TcpkSecretName = '(?:(?<!by|com)pass(?:word|wd|phrase|code)?|pwd|secret|(?<!PublicKey|Cancellation)token|credential|(?:api|access|private|account|encryption|decryption|master|shared|signing|auth|aes|hmac|crypto|license|subscription|symmetric|storage|session)[_\-]?key)'
+$script:TcpkSecretCodeName = "(?:$($script:TcpkSecretName)|conn(?:ection)?_?str(?:ing)?|(?-i:(?<![A-Za-z])pin(?![a-z])|Pin(?:Code)?(?![a-z])|(?<![A-Za-z])PIN(?![A-Za-z])))"
+
+# Masks labelled credentials and known token formats in text that goes to a model: findings,
+# config and IL (a string stored in, compared with or passed as a secret). On unless
+# redactSecrets is false. A bare secret with no label and no known format is not recognised.
+function Protect-TcpkLlmText {
+    param([AllowEmptyString()][string]$Text)
+    if (-not $Text -or (Get-TcpkLlmConfig).redactSecrets -eq $false) { return $Text }
+    $name = $script:TcpkSecretName
+    $t = Get-TcpkRedact -Text $Text
+    $t = [regex]::Replace($t, '(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)', '<REDACTED>')
+    $t = [regex]::Replace($t, '\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[\w\-]{16,}|xox[abprs]-[\w\-]{10,}|AIza[\w\-]{30,})', '<REDACTED>')
+    $t = [regex]::Replace($t, '(://[^/\s:@]+:)[^/\s@]+@', '$1<REDACTED>@')
+    $t = [regex]::Replace($t, '(?i)([?&;](?:sig|signature|key|code|auth)=)[^&\s"''<>]+', '$1<REDACTED>')
+    $t = [regex]::Replace($t, "(?i)((?:key|name)\s*=\s*[""'][^""']*$name[^""']*[""']\s+value\s*=\s*)(""[^""]*""|'[^']*')", '$1<REDACTED>')
+    if ($t -match '\bldstr\s') { $t = Protect-TcpkLlmIl $t }
+    # "the password is Abc123": quoted, or with a digit and not a word about how it is stored.
+    $t = [regex]::Replace($t, "(?i)(\b\w*$name\s+(?:is|was)\s+)(""[^""]+""|'[^']+'|(?!(?:md\d|sha|aes|rsa|base\d|utf|\d+[\s\-]?(?:bit|byte|char|day|hour|min|sec)))(?=\S*\d)[^\s""'<]{4,})", '$1<REDACTED>')
+    return [regex]::Replace($t, "(?i)(\b[\w.\-]*$name\w*[""']?\s*(?:={1,3}|:(?!:))\s*)(?![=\s]*(?:true|false|null|none|0x0[0-9a-f]{7})\b)(""[^""]*""|'[^']*'|[^\s;,&""'<>]+)", '$1<REDACTED>')
+}
+
+# The IL part of Protect-TcpkLlmText: ldstr operands that a nearby instruction shows are secrets.
+function Protect-TcpkLlmIl {
+    param([string]$Text)
+    $n = $script:TcpkSecretCodeName
+    $nl = '[^\r\n]'
+    $arg = "$nl*\bld(?:c|arg|loc|null|sfld|fld)\b$nl*\r?\n"
+    # Stored in, or passed to, a secret-named member (one instruction may sit between).
+    $store = "(?:stfld\s$nl*::\S*$n|stsfld\s$nl*::\S*$n|call(?:virt)?\s$nl*::set_(?:Key\(|\w*$n)|newobj\s$nl*(?:Credential|SymmetricSecurityKey|HMAC\w*|\w*$n\w*)::\.ctor)"
+    $t = [regex]::Replace($Text, "(?im)^($nl*\bldstr\s+)$nl+?(?=\r?\n(?:$nl*\r?\n)?$nl*\b$store)", '$1<REDACTED>')
+    # The last string given to a login, encrypt or decrypt call.
+    $t = [regex]::Replace($t, "(?im)^($nl*\bldstr\s+)$nl+?(?=\r?\n(?:$arg){0,4}$nl*\bcall(?:virt)?\s$nl*::\w*(?:Log[io]n|SignIn|Authenticate|Encrypt|Decrypt)\w*\()", '$1<REDACTED>')
+    # Right after a secret-named value or key string: a comparison, or a dictionary or header value.
+    $load = "(?:ld(?:arg|loc|fld|sfld)\S*\s$nl*$n\S*|call(?:virt)?\s$nl*::get_\w*$n\S*|ldstr\s+(?:[\w.:\-]*$n[\w.:\-]*|(?:Proxy-)?Authorization|Cookie))"
+    $t = [regex]::Replace($t, "(?im)^($nl*\b$load[ \t]*\r?\n$nl*\bldstr\s+)$nl+", '$1<REDACTED>')
+    # The same comparison with the string first.
+    return [regex]::Replace($t, "(?im)^($nl*\bldstr\s+)$nl+?(?=\r?\n(?:$nl*\bldarg\.0\b$nl*\r?\n)?$nl*\b$load[ \t]*\r?\n$nl*::(?:op_(?:Ine|E)quality|Equals|Compare\w*)\()", '$1<REDACTED>')
+}
+
+# Protect-TcpkLlmText on every string value of a JSON text, with the property name as the label.
+# The structure and all other values stay byte for byte.
+function Protect-TcpkLlmJson {
+    param([AllowEmptyString()][string]$Json)
+    if (-not $Json -or (Get-TcpkLlmConfig).redactSecrets -eq $false) { return $Json }
+    if ($Json -notmatch '^\s*[\[{"]') { return (Protect-TcpkLlmText $Json) }
+    $sb = New-Object Text.StringBuilder
+    $at = 0; $key = ''; $keyEnd = -1
+    foreach ($m in [regex]::Matches($Json, '"((?:[^"\\]|\\.)*)"(\s*:\s*)?')) {
+        if ($m.Groups[2].Success) { $key = $m.Groups[1].Value; $keyEnd = $m.Index + $m.Length; continue }
+        if (-not $m.Groups[1].Length) { continue }
+        $old = [regex]::Unescape($m.Groups[1].Value)
+        $new = if ($m.Index -eq $keyEnd -and $key -match $script:TcpkSecretName) { '<REDACTED>' } else { Protect-TcpkLlmText $old }
+        if ($new -ceq $old) { continue }
+        [void]$sb.Append($Json, $at, $m.Index - $at).Append((ConvertTo-Json $new -Compress))
+        $at = $m.Index + $m.Length
+    }
+    return $sb.Append($Json, $at, $Json.Length - $at).ToString()
+}
+
+# Masks the decompiler's instruction rows as one method, so a string is seen next to its use.
+function Protect-TcpkLlmIlRows {
+    param([object[]]$Rows)
+    $lines = @($Rows | ForEach-Object { "$($_.op) $((Protect-TcpkLlmText "$($_.arg)") -replace '[\r\n]+', ' ')" })
+    $masked = @((Protect-TcpkLlmText ($lines -join "`n")) -split "`n")
+    if ($masked.Count -ne $lines.Count) { throw 'could not mask the decompiled code' }
+    for ($i = 0; $i -lt $lines.Count; $i++) { $Rows[$i].arg = ($masked[$i] -split ' ', 2)[1] }
+}
+
+# One finding as labelled prompt text. Works on a TcpkFinding or the GUI's detail object.
+function Get-TcpkLlmFindingText {
+    param([Parameter(Mandatory)][object]$Finding)
+    $lines = foreach ($name in 'Title', 'Severity', 'Confidence', 'RuleId', 'File', 'Cwe', 'Impact', 'Description', 'Evidence', 'Affected', 'Fix') {
+        $value = (@($Finding.$name) | Select-Object -First 10) -join '; '
+        if (-not $value) { continue }
+        if ($value.Length -gt 2000) { $value = $value.Substring(0, 2000) + ' [cut]' }
+        "${name}: $value"
+    }
+    return Protect-TcpkLlmText ($lines -join "`n")
+}
+
+# Prompt characters that fit one request. Ollama drops the start of a longer prompt
+# without an error, so local models get small requests.
+function Get-TcpkLlmPromptBudget {
+    $b = Resolve-TcpkLlmBackend
+    if ($b.Provider -ne 'copilot' -and ([uri]$b.BaseUrl).IsLoopback) { return 9000 }
+    return 60000
+}
+
 function Invoke-TcpkLlm {
 <#
 .SYNOPSIS Send a chat prompt to the configured provider; return text (or parsed JSON with -AsJson).
@@ -212,6 +302,7 @@ function Invoke-TcpkLlm {
     )
     $cfg = Get-TcpkLlmConfig
     $b = Resolve-TcpkLlmBackend
+    $User = Protect-TcpkLlmText $User
 
     if ($b.Dialect -eq 'anthropic') {
         $uri = "$($b.BaseUrl)/v1/messages"

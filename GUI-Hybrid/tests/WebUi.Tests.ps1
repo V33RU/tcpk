@@ -22,8 +22,8 @@ BeforeAll {
     $script:IndexText = [System.IO.File]::ReadAllText($script:IndexPath)
     $script:WebFiles = @(Get-ChildItem -LiteralPath $script:WebRoot -Recurse -File)
     $script:Csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
-    $script:Commands = @('getAiProviders', 'getInstalledApps', 'testAi', 'pickTarget', 'detectProcess', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence')
-    $script:Events = @('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest')
+    $script:Commands = @('getAiProviders', 'getInstalledApps', 'testAi', 'pickTarget', 'detectProcess', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'explainFinding', 'narrateFinding', 'queryFindings', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence')
+    $script:Events = @('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest', 'aiReply')
 
     # Case-sensitive patterns, matched line by line.
     $script:Sinks = @(
@@ -175,7 +175,7 @@ Describe 'host contract on the page side' {
         $css | Should -Not -Match ':root'
     }
 
-    It 'bridge.js allowlists exactly the thirteen commands and nine events' {
+    It 'bridge.js allowlists exactly the known commands and events' {
         $t = [System.IO.File]::ReadAllText((Join-Path (Join-Path $script:WebRoot 'js') 'bridge.js'))
         $cmdBlock = [regex]::Match($t, '(?s)var COMMANDS = \[(.*?)\];').Groups[1].Value
         $cmds = @([regex]::Matches($cmdBlock, "'([A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value })

@@ -731,7 +731,7 @@ function Get-TcpkAgentDecompile {
         if ($md.HasBody) {
             $n = 0
             foreach ($ins in $md.Body.Instructions) {
-                $arg = "$($ins.Operand)"
+                $arg = if ($null -ne $ins.Operand) { "$($ins.Operand)" } else { Get-TcpkIlArgName $md $ins }
                 $mref = $ins.Operand -as [Mono.Cecil.MethodReference]
                 $isSink = [bool](Get-TcpkAgentSinkHit $mref)
                 if ($arg.Length -gt 130) { $arg = $arg.Substring(0, 130) + '...' }
@@ -814,7 +814,8 @@ function Get-TcpkAgentReview {
     if ($md.HasBody) {
         $n = 0
         foreach ($ins in $md.Body.Instructions) {
-            $arg = "$($ins.Operand)"; if ($arg.Length -gt 140) { $arg = $arg.Substring(0, 140) + '...' }
+            $arg = if ($null -ne $ins.Operand) { "$($ins.Operand)" } else { Get-TcpkIlArgName $md $ins }
+            if ($arg.Length -gt 140) { $arg = $arg.Substring(0, 140) + '...' }
             $ilLines.Add(('IL_{0:X4}  {1} {2}' -f $ins.Offset, $ins.OpCode.Name, $arg))
             $lbl = Get-TcpkAgentSinkHit ($ins.Operand -as [Mono.Cecil.MethodReference]); if ($lbl) { [void]$sinks.Add($lbl) }
             $n++; if ($n -ge 400) { break }

@@ -33,6 +33,17 @@ BeforeAll {
     $script:MsiFixture = Join-Path $script:OutDir 'fixture.msi'
     Set-Content -LiteralPath $script:MsiFixture -Value '' -Encoding UTF8
 
+    # Findings and code that hold secrets: the client is a model, so none may reach it.
+    $script:SecretDir = Join-Path $script:OutDir 'secret'
+    New-Item -ItemType Directory -Path $script:SecretDir -Force | Out-Null
+    ConvertTo-Json -InputObject @([ordered]@{ Severity = 'HIGH'; Confidence = 'Confirmed'; RuleId = 'secrets.config'; Title = 'Password in config'
+        File = 'app.config'; Evidence = 'line 3: password=S3cr3tV4lue; server=db01'; Description = 'd'; Cwe = @('CWE-798') }) -Depth 6 |
+        Set-Content -LiteralPath (Join-Path $script:SecretDir 'findings.json') -Encoding UTF8
+    $script:SecretDll = Join-Path $script:SecretDir 'McpMask.dll'
+    $src = 'public class McpMask { public string password; public string who; public void Run() { password = "S3cr3tV4lue"; who = "plainvalue"; } public bool Check(string password) { return password == "S3cr3tV4lue"; } }'
+    $cmd = "`$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition '$src' -OutputAssembly '$($script:SecretDll)'"
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd)))
+
     $reqs = @(
         @{ jsonrpc = '2.0'; id = 1; method = 'initialize'; params = @{} }
         @{ jsonrpc = '2.0'; id = 2; method = 'tools/list'; params = @{} }
@@ -62,6 +73,11 @@ BeforeAll {
         @{ jsonrpc = '2.0'; id = 15; method = 'tools/call'; params = @{ name = 'tcpk_audit'; arguments = @{ target = $script:OutDir; processName = '*' } } }
         # id 16: a write tool must not be steerable outside the tool folder.
         @{ jsonrpc = '2.0'; id = 16; method = 'tools/call'; params = @{ name = 'tcpk_generate_poc'; arguments = @{ module = 'New-TcpkFridaTlsBypass'; authorized = $true; outDir = ([IO.Path]::GetTempPath()) } } }
+        # id 17-20: secrets in findings, code and error text.
+        @{ jsonrpc = '2.0'; id = 17; method = 'tools/call'; params = @{ name = 'tcpk_get_findings'; arguments = @{ outDir = $script:SecretDir; verbose = $true } } }
+        @{ jsonrpc = '2.0'; id = 18; method = 'tools/call'; params = @{ name = 'tcpk_decompile'; arguments = @{ dll = $script:SecretDll; method = 'McpMask::Run' } } }
+        @{ jsonrpc = '2.0'; id = 19; method = 'tools/call'; params = @{ name = 'tcpk_decompile'; arguments = @{ dll = $script:SecretDll; method = 'McpMask::Check' } } }
+        @{ jsonrpc = '2.0'; id = 20; method = 'tools/call'; params = @{ name = 'tcpk_recon_profile'; arguments = @{ target = '\\127.0.0.1\x?password=S3cr3tV4lue' } } }
     )
     $script:ReqCount = @($reqs).Count
     $reqFile = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-mcp-req-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.jsonl')
@@ -97,6 +113,24 @@ Describe 'MCP protocol handshake' {
         $r.protocolVersion | Should -Not -BeNullOrEmpty
         $r.serverInfo.name | Should -Be 'tcpk'
         $r.serverInfo.version | Should -Not -BeNullOrEmpty
+    }
+}
+
+Describe 'secrets in replies' {
+    It 'are masked in findings, and the rest of the evidence is kept' {
+        $t = $script:R['17'].result.content[0].text
+        $t | Should -Not -Match 'S3cr3tV4lue'
+        ($t | ConvertFrom-Json).findings[0] | ConvertTo-Json -Depth 6 | Should -Match 'server=db01'
+    }
+    It 'are masked in decompiled code, and an ordinary string is kept' {
+        $il = @(($script:R['18'].result.content[0].text | ConvertFrom-Json).il)
+        @($il | Where-Object { $_.op -eq 'ldstr' } | ForEach-Object { $_.arg }) | Should -Be @('<REDACTED>', 'plainvalue')
+        $script:R['19'].result.isError | Should -BeFalse
+        $script:R['19'].result.content[0].text | Should -Not -Match 'S3cr3tV4lue'
+    }
+    It 'are masked in error text' {
+        $script:R['20'].result.isError | Should -BeTrue
+        $script:R['20'].result.content[0].text | Should -Not -Match 'S3cr3tV4lue'
     }
 }
 

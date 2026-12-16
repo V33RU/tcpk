@@ -264,7 +264,7 @@ holds at the next check boundary while that file exists.
 
 The page sends `{ id, cmd, args }` with `window.chrome.webview.postMessage`; the host answers
 `{ id, type: "result"|"error", data }` and pushes events `{ id: null, type, data }` (`state`,
-`progress`, `finding`, `log`, `slow`, `done`, `enriched`, `identity`).
+`progress`, `finding`, `log`, `slow`, `done`, `enriched`, `identity`, `aiTest`, `aiReply`).
 
 | cmd | args | result |
 |---|---|---|
@@ -279,6 +279,8 @@ The page sends `{ id, cmd, args }` with `window.chrome.webview.postMessage`; the
 | `cancelScan` | none | `{ cancelled: true }` |
 | `getFindings` | `run` (optional) | `{ run, outDir, complete, findings, reports }` |
 | `getFinding` | `index`, `run` (optional) | `{ finding }` |
+| `explainFinding`, `narrateFinding` | `index`, `run` (optional), the `testAi` arguments | `{ ticket }` followed by an `aiReply` event `{ ticket, ok, text }` |
+| `queryFindings` | `question`, `run` (optional), the `testAi` arguments | As above; every finding is read, in parts when needed |
 | `openOutputFolder` | `run` (optional) | `{ opened: true }` |
 | `exportReport` | `format`: html/intel/markdown/excel/sarif/json, `run` (optional) | `{ saved }` (null when cancelled) |
 | `exportEvidence` | `report` containing a serialized `tcpk.hex.v1` review or `tcpk.hex.diff.v1` comparison | `{ saved }` (null when cancelled) |

@@ -25,7 +25,7 @@
     'getAiProviders', 'getInstalledApps', 'testAi', 'pickTarget', 'detectProcess', 'startScan', 'pauseScan', 'cancelScan',
     'getFindings', 'getFinding', 'explainFinding', 'narrateFinding', 'queryFindings', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence'
   ];
-  var EVENTS = ['state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest'];
+  var EVENTS = ['state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest', 'aiReply'];
   // Modal dialogs on the host: wait as long as the user needs.
   var NO_TIMEOUT = { pickTarget: true, exportReport: true, exportEvidence: true };
   var TIMEOUT_MS = 60000;
@@ -33,7 +33,7 @@
   // first read of a very large findings.json is still parsed before the reply, and a reply
   // that arrives after the timeout would be dropped. These two keep ten minutes.
   var LONG_TIMEOUT_MS = 600000;
-  var LONG_TIMEOUT = { getFindings: true, getFinding: true, explainFinding: true, narrateFinding: true, queryFindings: true };
+  var LONG_TIMEOUT = { getFindings: true, getFinding: true };
 
   function timeoutFor(cmd) {
     return LONG_TIMEOUT[cmd] ? LONG_TIMEOUT_MS : TIMEOUT_MS;
