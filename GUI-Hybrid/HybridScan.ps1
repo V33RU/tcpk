@@ -2061,6 +2061,14 @@ function Get-HybridHandlerTable {
         $d = Get-HybridFindingDetail -RunDir $t.Dir -Index ([int]$a['index']) -Module $ctx.Module -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
         return [ordered]@{ finding = $d }
     }
+    $h['explainFinding'] = {
+        param($a, $ctx)
+        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
+        if ($null -eq $t) { throw 'no run is loaded' }
+        $d = Get-HybridFindingDetail -RunDir $t.Dir -Index ([int]$a['index']) -Module $ctx.Module -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
+        $text = Invoke-TcpkLlmExplain -Finding $d
+        return [ordered]@{ explanation = $text }
+    }
     $h['openOutputFolder'] = {
         param($a, $ctx)
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a

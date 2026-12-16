@@ -499,6 +499,19 @@ function testRenderers() {
   var detNull = A.renderDetail({ title: 'x', cvss: null, affected: null, cwe: null, category: null }, {});
   check('detail: null CVSS shows Not scored', detNull.textContent.indexOf('Not scored') >= 0);
 
+  var explainClicked = false;
+  var detExplain = A.renderDetail(hostileDetail(0), { onExplain: function () { explainClicked = true; } });
+  var explainBtn = allElements(detExplain).filter(function (e) { return e.localName === 'button' && e.textContent === 'Explain'; });
+  check('detail: explain button present when onExplain given', explainBtn.length === 1);
+  explainBtn[0].click();
+  check('detail: explain callback fired', explainClicked);
+  var detNoExplain = A.renderDetail(hostileDetail(0), {});
+  var noBtn = allElements(detNoExplain).filter(function (e) { return e.localName === 'button' && e.textContent === 'Explain'; });
+  check('detail: no explain button without onExplain', noBtn.length === 0);
+  var detWithExpl = A.renderDetail(Object.assign({}, hostileDetail(0), { explanation: 'Test explanation text' }), {});
+  check('detail: explanation block rendered', detWithExpl.textContent.indexOf('Test explanation text') >= 0);
+  check('detail: explanation heading', detWithExpl.textContent.indexOf('AI explanation') >= 0);
+
   // prove
   var prove = A.renderProve(hostileDetail(0), { onCopy: function () {} });
   var proveEls = allElements(prove);
