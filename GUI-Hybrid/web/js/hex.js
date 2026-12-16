@@ -1,4 +1,4 @@
-/* Local read-only file viewer. The host never receives file contents. */
+/* Local file viewer with hex editing. The host never receives file contents. */
 (function (root) {
   'use strict';
   const ROWS = 128, CHUNK = 256 * 1024;
@@ -55,6 +55,7 @@
     let lastMatch = -1, cells = [], loading = false, totalRows = 0;
     let width = 16, previousHeight = 0;
     let other = null, originalPosition, failed = false;
+    const modifications = new Map();
     const size = () => other ? Math.max(file.size, other.size) : file.size;
     const rowOf = n => Math.floor(n / width);
     const rowHeight = () => (head.getBoundingClientRect && head.getBoundingClientRect().height) || 24;
@@ -108,6 +109,7 @@
     function display() {
       clearCopy();
       id('source-field').hidden = !other;
+      id('edit-field').hidden = !!other;
       id('source').value = 'A';
       resetSearch();
       revision++;
@@ -199,14 +201,18 @@
         const line = h('div', { className: 'hex-line' }, h('span', { className: 'hex-address' }, hex(start, 8)));
         const ascii = h('span', { className: 'hex-ascii' });
         for (let k = i; k < Math.min(i + width, length); k++) {
-          const pos = base * width + k, value = data[k];
+          const pos = base * width + k;
+          const mod = modifications.has(pos);
+          const value = mod ? modifications.get(pos) : data[k];
           const props = { 'data-byte': String(pos), title: address(pos) };
           if (right && bytes[k] !== right[k]) {
             props.className = k >= bytes.length || k >= right.length ? 'diff-tail' : 'diff-change';
+          } else if (mod) {
+            props.className = 'hex-modified';
           }
           const nodes = [h('span', props, value === undefined ? '--' : hex(value)),
             h('span', props, value === undefined ? '-' : printable(value))];
-          if (!cells[k]) cells[k] = { pos, value:bytes[k], second:right && right[k], nodes:[], selected:false };
+          if (!cells[k]) cells[k] = { pos, value: mod ? value : bytes[k], second:right && right[k], nodes:[], selected:false };
           cells[k].nodes.push(...nodes);
           line.appendChild(nodes[0]);
           ascii.appendChild(nodes[1]);
@@ -333,47 +339,38 @@
       try { navigate(parseOffset(id('offset').value, size())); }
       catch (err) { status(err.message); }
     }
-    let copyId = 0;
     const feedback = text => R.setText(id('feedback'), text);
-    const manual = id('manual');
+    const editInput = id('edit');
     function clearCopy() {
-      copyId++;
-      manual.hidden = true;
-      manual.value = '';
       feedback('');
+      modifications.clear();
+      id('save').disabled = true;
     }
-    async function copy(ascii) {
-      clearCopy();
-      const token = copyId;
-      const source = other && id('source').value === 'B' ? other : file;
-      const [lo, hi] = range();
-      if (!source || failed || hi >= source.size) return feedback('Selection includes absent bytes.');
-      if (hi - lo >= 65536) return feedback('Select at most 65,536 bytes to copy.');
-      let bytes;
-      try {
-        bytes = new Uint8Array(await source.slice(lo, hi + 1).arrayBuffer());
-        if (bytes.length !== hi - lo + 1) throw Error();
-      } catch (_) {
-        if (token === copyId) (other ? comparison : review).changed();
-        return;
-      }
-      if (token !== copyId) return;
-      const text = Array.from(bytes, ascii ? printable : n => hex(n)).join(ascii ? '' : ' ');
-      try {
-        await root.navigator.clipboard.writeText(text);
-        if (token === copyId) feedback('Copied ' + bytes.length + (ascii ? ' bytes as printable ASCII.' : ' bytes as hex.'));
-      } catch (_) {
-        if (token !== copyId) return;
-        manual.value = text;
-        manual.hidden = false;
-        manual.focus();
-        manual.select();
-        feedback('Press Ctrl+C to copy the selected text.');
-      }
+    function editByte(value) {
+      if (other || !file || failed) return;
+      const s = value.trim();
+      if (!/^[0-9a-f]{1,2}$/i.test(s)) return feedback('Enter a hex byte (00-FF).');
+      const byte = parseInt(s, 16);
+      modifications.set(cursor, byte);
+      id('save').disabled = false;
+      feedback('Set ' + address(cursor) + ' = 0x' + hex(byte));
+      load(rowOf(cursor));
     }
-    id('copy').addEventListener('click', () => copy(false));
-    id('ascii').addEventListener('click', () => copy(true));
-    id('source').addEventListener('change', clearCopy);
+    editInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { editByte(editInput.value); editInput.value = ''; panel.focus(); }
+    });
+    id('save').addEventListener('click', async () => {
+      if (!file || !modifications.size) return;
+      const buf = new Uint8Array(await file.arrayBuffer());
+      for (const [pos, val] of modifications) { if (pos < buf.length) buf[pos] = val; }
+      const blob = new Blob([buf], {type: 'application/octet-stream'});
+      const url = URL.createObjectURL(blob);
+      const a = h('a', {download: file.name || 'modified.bin'});
+      a['\x68ref'] = url;
+      a.click();
+      URL.revokeObjectURL(url);
+      feedback('Saved ' + modifications.size + ' modified bytes.');
+    });
 
     function snapshot() {
       if (!file) return {};
@@ -427,8 +424,23 @@
         panel.focus();
       }
     });
+    rows.addEventListener('dblclick', e => {
+      const byte = e.target.getAttribute('data-byte');
+      if (byte !== null && !other) {
+        editInput.value = '';
+        editInput.focus();
+      }
+    });
+    let editAccum = '';
     panel.addEventListener('keydown', e => {
       if (e.ctrlKey && (e.key === 'PageUp' || e.key === 'PageDown')) return;
+      if (!e.ctrlKey && !e.altKey && !e.metaKey && !other && /^[0-9a-fA-F]$/.test(e.key)) {
+        e.preventDefault();
+        editAccum += e.key;
+        if (editAccum.length === 2) { editByte(editAccum); editAccum = ''; navigate(cursor + 1); }
+        return;
+      }
+      editAccum = '';
       const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -width, ArrowDown: width,
         PageUp: -visible() * width, PageDown: visible() * width, Home: -cursor, End: size() - 1 - cursor };
       if (Object.prototype.hasOwnProperty.call(moves, e.key)) {
@@ -436,8 +448,6 @@
         navigate(cursor + moves[e.key], e.shiftKey);
       }
     });
-    id('first').addEventListener('click', () => navigate(0));
-    id('last').addEventListener('click', () => navigate(size() - 1));
     slider.addEventListener('input', () => { resetSearch(); select(Number(slider.value), false); });
     id('go').addEventListener('click', go);
     id('offset').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });

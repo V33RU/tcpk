@@ -676,8 +676,7 @@ html[data-ui-size="18"] { font-size: 18px; }
 .hex-tools .field { margin: 0; min-width: 0; }
 .hex-tools input[type="file"] { margin: 6px 0 0; }
 .hex-tools .btn { min-height: 2.75rem; }
-.hex-badge { color: var(--accent-text); border: 1px solid var(--border); padding: 4px 10px; border-radius: 18px; }
-#hex-size, .hex-badge { align-self: center; }
+#hex-size { align-self: center; }
 #hex-tools { margin-top: 16px; }
 #hex-offset { width: 15ch; }
 .hex-query { flex: 1 1 16ch; }
@@ -718,10 +717,12 @@ body:has(#view-hex[data-expanded="true"]) :is(.nav, .topbar) { display: none; }
   background: var(--panel-2); border-color: var(--accent);
   box-shadow: inset 0 -3px var(--accent); color: var(--accent-text);
 }
-#hex-manual { width: 100%; margin-top: 8px; resize: vertical; }
 #hex-feedback { align-self: center; }
 #output-hex .hex-selected { background: #ffd469; color: #261b00; }
+#output-hex .hex-modified { color: #ff6e6e; font-weight: 600; }
+#output-hex .hex-modified.hex-selected { background: #ff6e6e; color: #1a0000; }
 #output-hex { --hex-columns: 32; }
+#hex-edit { width: 4ch; text-align: center; text-transform: uppercase; }
 .hex-line {
   display: grid;
   grid-template-columns: var(--hex-gutter) repeat(var(--hex-columns), 3ch) minmax(calc((var(--hex-columns) + 2) * 1ch), 1fr);
