@@ -1,7 +1,7 @@
 #requires -Version 5.1
 # Pester 5: readability guard in Invoke-TcpkAudit.
 #
-# WHY. On a real Crestron ConfigurePro run against C:\Program Files\WindowsApps\... the audit
+# WHY. On a real MSIX-packaged target under C:\Program Files\WindowsApps\... the audit
 # printed "audit complete -- 0 findings" and produced no findings.json, because the WindowsApps
 # ACL blocks the recursive walk even for admin. The tool has to refuse loudly rather than
 # quietly emit a clean-looking report.
