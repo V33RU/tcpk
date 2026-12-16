@@ -148,7 +148,7 @@
       const room = ch && panel.clientWidth ? panel.clientWidth / ch / (other ? 2 : 1) : Infinity;
       // Up to nine digits per address fit the compact gutter.
       const available = room - (other && size() <= 0x1000000000 ? 12 : 16);
-      const next = Number(id('columns').value) || (available >= 64 ? 16 : available >= 32 ? 8 : 4);
+      const next = 32;
       const height = rowHeight();
       if (!initial && next === width && height === previousHeight) { scroll(); return; }
       const oldHeight = previousHeight || height;

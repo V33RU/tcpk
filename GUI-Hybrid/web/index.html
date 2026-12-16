@@ -452,17 +452,11 @@
           </label>
         </div>
         <div id="hex-tabs" role="group" aria-label="Open files"></div>
-        <details id="hex-options">
-          <summary>Display settings</summary>
-          <div class="hex-tools">
-            <label class="field">Bytes per row<select id="hex-columns"><option value="auto">Auto</option><option>8</option><option>16</option><option>32</option></select></label>
-            <label class="field">Font<select id="hex-font"><option>Consolas</option><option>Cascadia Mono</option><option>Courier New</option></select></label>
-            <label class="field">Text size<select id="hex-scale"><option>85%</option><option>100%</option><option>115%</option><option>135%</option></select></label>
-            <label class="field">Bytes<select id="hex-ink"><option>Default</option><option>Teal</option><option>Blue</option></select></label>
-            <label class="field">Selection<select id="hex-tint"><option>Default</option><option>Gold</option><option>Pink</option></select></label>
-            <button type="button" class="btn" id="hex-defaults">Reset display</button>
-          </div>
-        </details>
+        <select id="hex-columns" hidden><option>32</option></select>
+        <select id="hex-font" hidden><option>Cascadia Mono</option></select>
+        <select id="hex-scale" hidden><option>85%</option></select>
+        <select id="hex-ink" hidden><option>Default</option></select>
+        <select id="hex-tint" hidden><option>Gold</option></select>
         <section id="diff-panel" aria-label="File comparison" hidden>
           <div class="diff-files">
             <strong id="diff-a" class="wrap-any"></strong>

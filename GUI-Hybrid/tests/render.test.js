@@ -839,19 +839,9 @@ async function testWorkspace() {
   await tick();
   check('workspace: selection, query and draft restored', $('hex-selection').textContent.includes('4 bytes') &&
     $('hex-query').value === '41' && $('review-note').value === 'draft');
-  for (const width of ['8','16','32']) {
-    change('columns',width);
-    await tick();
-    check('workspace: forced width ' + width, $('hex-head').children.length === Number(width)+2);
-  }
-  change('font','Courier New');
-  change('scale','135%');
-  change('ink','Teal');
-  change('tint','Gold');
-  const saved = P.win.localStorage.getItem('tcpk.hex.display.v1');
-  check('workspace: display only', saved.includes('Courier New') && saved.includes('Gold') && !saved.includes('same.bin'));
-  $('hex-defaults').click();
-  check('workspace: reset', grid.getAttribute('data-font') === 'Consolas' && grid.getAttribute('data-scale') === '100%');
+  check('workspace: hardcoded font', grid.getAttribute('data-font') === 'Cascadia Mono');
+  check('workspace: hardcoded scale', grid.getAttribute('data-scale') === '85%');
+  check('workspace: hardcoded tint', grid.getAttribute('data-tint') === 'Gold');
   P.key(grid,'F11');
   check('workspace: expand', $('view-hex').getAttribute('data-expanded') === 'true');
   P.key(grid,'Escape');
@@ -1182,23 +1172,13 @@ async function testPage() {
   check('hex: ASCII click highlights hex', firstLine.children[2].classList.contains('hex-selected'));
   P.key(hexGrid, 'ArrowRight', {shiftKey:true});
   check('hex: extend selection', $('hex-selection').textContent.includes('2 bytes'));
-  async function resizeHex(room, columns) {
-    $('hex-head').children[1].getBoundingClientRect = () => ({width: 30});
-    hexGrid.clientWidth = room;
-    hexGrid.notifyResize();
-    await tick();
-    check('hex: ' + columns + ' columns at ' + room, $('hex-head').children.length === columns + 2 &&
-      $('hex-rows').firstChild.lastChild.children.length === columns);
-  }
-  await resizeHex(565, 8);
-  check('hex: selection preserved after reflow', $('hex-selection').textContent.includes('2 bytes') &&
+  check('hex: fixed 32 columns', $('hex-head').children.length === 34 &&
+    $('hex-rows').firstChild.lastChild.children.length === 32);
+  check('hex: selection preserved', $('hex-selection').textContent.includes('2 bytes') &&
     $('hex-rows').firstChild.children[2].classList.contains('hex-selected'));
   P.key(hexGrid, 'ArrowDown');
-  check('hex: down moves one narrow row', $('hex-selection').textContent.includes('0x0000000A'));
-  await resizeHex(380, 4);
+  check('hex: down moves one row', $('hex-selection').textContent.includes('0x00000022'));
   P.key(hexGrid, 'ArrowUp');
-  check('hex: up moves four bytes in compact layout', $('hex-selection').textContent.includes('0x00000006'));
-  await resizeHex(900, 16);
   $('hex-offset').value = '0x1000';
   $('hex-go').click();
   await tick();
