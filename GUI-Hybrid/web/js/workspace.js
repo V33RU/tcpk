@@ -4,9 +4,9 @@
   function wire(doc, R, view) {
     const el = name => doc.getElementById(name);
     const id = name => el('hex-' + name);
-    const section = el('view-hex'), picker = el('file-hex'), grid = el('output-hex');
-    const tabs = [], recent = [];
-    let active, expanded = false, serial = 0;
+    const picker = el('file-hex'), grid = el('output-hex');
+    const tabs = [];
+    let active, serial = 0;
     const prefs = { columns:'32', font:'Cascadia Mono', scale:'85%', ink:'Default', tint:'Gold' };
     for (const [name, value] of Object.entries(prefs)) {
       id(name).value = value;
@@ -14,22 +14,17 @@
     }
 
     function render() {
-      function button(entry, closed) {
+      function button(entry) {
         const label = entry.number + ' / ' + (entry.file.name || 'Local file');
         const node = R.h('button', {type:'button', className:'btn', title:label}, label);
-        if (!closed) node.setAttribute('aria-pressed', String(entry === active));
-        node.addEventListener('click', () => {
-          if (closed) reopen(entry);
-          else switchTo(entry);
-        });
+        node.setAttribute('aria-pressed', String(entry === active));
+        node.addEventListener('click', () => switchTo(entry));
         return node;
       }
-      R.replace(id('tabs'), tabs.map(t => button(t, false)));
-      R.replace(id('recent'), recent.length ? recent.map(t => button(t, true)) : 'No recently closed files.');
+      R.replace(id('tabs'), tabs.map(t => button(t)));
       const current = id('tabs').children[tabs.indexOf(active)];
       if (current && current.scrollIntoView) current.scrollIntoView({block:'nearest', inline:'nearest'});
       id('close').disabled = !active;
-      id('clear').disabled = !recent.length;
     }
     function switchTo(entry) {
       if (active === entry) return;
@@ -46,51 +41,30 @@
       for (const item of added) tabs.push(item);
       switchTo(added[0]);
     }
-    function reopen(entry) {
-      if (!entry) return;
-      recent.splice(recent.indexOf(entry), 1);
-      tabs.push(entry);
-      id('history').open = false;
-      switchTo(entry);
-    }
     function close() {
       if (!active) return;
       const i = tabs.indexOf(active);
       tabs.splice(i, 1);
-      recent.unshift(active);
-      if (recent.length > 8) recent.pop();
       switchTo(tabs[i] || tabs[i - 1]);
     }
     id('open').addEventListener('click', () => picker.click());
     picker.addEventListener('change', () => { open(picker.files); picker.value = ''; });
     id('close').addEventListener('click', close);
-    id('clear').addEventListener('click', () => { recent.length = 0; render(); });
     render();
 
-    function expand(on) {
-      expanded = on;
-      section.setAttribute('data-expanded', String(on));
-      id('expand').setAttribute('aria-pressed', String(on));
-      R.setText(id('expand'), on ? 'Exit expanded view' : 'Expand view');
-      section.scrollTop = 0;
-    }
-    id('expand').addEventListener('click', () => expand(!expanded));
+    const section = el('view-hex');
     const blocked = () => section.hidden || ['cancel','path','review','switch'].some(n => el(n + '-dialog').open);
     doc.addEventListener('keydown', e => {
-      if (blocked() || e.altKey || e.metaKey) return;
+      if (blocked() || e.altKey || e.metaKey || !e.ctrlKey) return;
       const k = String(e.key).toLowerCase();
-      if (k === 'f11' || (expanded && k === 'escape')) expand(!expanded);
-      else if (!e.ctrlKey) return;
-      else if (k === 'o') picker.click();
-      else if (k === 't' && e.shiftKey) reopen(recent[0]);
+      if (k === 'o') picker.click();
       else if (k === 'w' && active) close();
       else if (!id('tools').hidden && k === 'g') id('offset').focus();
       else if (!id('tools').hidden && !id('query-field').hidden && k === 'f') id('query').focus();
-      else if (k === 'c' && e.target === grid) id('copy').click();
       else return;
       e.preventDefault();
     });
-    return {open, collapse() { if (expanded) expand(false); }};
+    return {open};
   }
   root.TcpkWorkspace = {wire};
 }(window));
