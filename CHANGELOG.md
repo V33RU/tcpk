@@ -10,6 +10,8 @@ Outdated tab lists old and deprecated packages. Scans now check up to 1000 NuGet
 (was 30 and 60). The hybrid GUI can AI-verify findings. Target search finds installed apps by app or exe name.
 Each window starts empty; saved runs open only when picked.
 
+Labelled secrets are masked in everything sent to an AI model, including decompiled code and MCP replies.
+
 Auto-detect in both GUIs picks the running process, else the main exe, including in subfolders.
 
 CVE matching now finds SQLite in an `e_sqlite3.dll` with no file version, and NuGet advisories

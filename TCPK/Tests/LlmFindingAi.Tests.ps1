@@ -1,0 +1,196 @@
+#requires -Version 5.1
+# Pester 5: explain, narrative and query over findings. Invoke-TcpkLlm is mocked: no model, no network.
+
+BeforeAll {
+    $psd1 = Join-Path (Split-Path (Split-Path $PSCommandPath -Parent) -Parent) 'TCPK.psd1'
+    Import-Module $psd1 -Force
+    function Set-Ai([string]$Url = '') {
+        & (Get-Module TCPK) { param($u)
+            $script:TcpkLlmConfig = [pscustomobject]@{ enabled = $true; provider = 'ollama'; model = 'm'; baseUrl = $u; apiKey = ''; temperature = 0.1; timeoutSeconds = 5; redactSecrets = $true }
+        } $Url
+    }
+    function New-Rows([int]$Count) {
+        1..$Count | ForEach-Object { @{ Severity = @('INFO', 'CRITICAL')[$_ % 2]; RuleId = "rule.$_."; Title = 'T' * 150; File = "C:\App\$_.dll"; Confidence = 'Inferred' } }
+    }
+}
+
+AfterAll { & (Get-Module TCPK) { [void](Get-TcpkLlmConfig -Force) } }
+
+Describe 'Finding AI commands' {
+    BeforeEach { Set-Ai }
+
+    It 'are exported' {
+        foreach ($n in 'Invoke-TcpkLlmExplain', 'Invoke-TcpkLlmNarrative', 'Invoke-TcpkLlmQuery') { Get-Command $n -Module TCPK | Should -Not -BeNullOrEmpty }
+    }
+
+    It 'masks <Text>' -ForEach @(
+        @{ Text = '"password": "hunter2abc"' }, @{ Text = '<add key="DbPassword" value="hunter2abc"/>' }
+        @{ Text = 'Password=hunter2abc;Server=x' }, @{ Text = 'https://bob:hunter2abc@host/x' }, @{ Text = 'sk-hunter2abchunter2abc' }
+    ) {
+        InModuleScope TCPK -Parameters @{ Text = $Text } { Protect-TcpkLlmText $Text | Should -Not -Match 'hunter2abc' }
+    }
+
+    It 'keeps registry paths and public key tokens' {
+        InModuleScope TCPK {
+            foreach ($t in 'missing key=HKLM\Software\App', 'PublicKeyToken=b77a5c561934e089') { Protect-TcpkLlmText $t | Should -BeExactly $t }
+        }
+    }
+
+    It 'explain and narrative send masked evidence' {
+        InModuleScope TCPK {
+            $script:sent = @()
+            Mock Invoke-TcpkLlm { $script:sent += $User; 'text' }
+            $f = @{ Title = 'Config secret'; Evidence = 'password=hunter2abc' }
+            Invoke-TcpkLlmExplain -Finding $f | Should -Be 'text'
+            Invoke-TcpkLlmNarrative -Finding $f | Should -Be 'text'
+            $script:sent.Count | Should -Be 2
+            $script:sent | ForEach-Object { $_ | Should -Match 'Config secret'; $_ | Should -Not -Match 'hunter2abc' }
+        }
+    }
+}
+
+Describe 'Invoke-TcpkLlmQuery coverage' {
+
+    It 'uses one request when the findings fit' {
+        Set-Ai
+        InModuleScope TCPK -Parameters @{ Rows = (New-Rows 5) } {
+            Mock Invoke-TcpkLlm { 'answer' }
+            Invoke-TcpkLlmQuery -Question q -Findings $Rows | Should -Match 'Read all 5 findings; answered from 5\.'
+            Should -Invoke Invoke-TcpkLlm -Times 1 -Exactly
+        }
+    }
+
+    It 'shows every finding to the model and answers from the selected ones' {
+        Set-Ai
+        InModuleScope TCPK -Parameters @{ Rows = (New-Rows 200) } {
+            $script:seen = ''; $script:final = ''
+            Mock Invoke-TcpkLlm {
+                if ($AsJson) { $script:seen += $User; return [pscustomobject]@{ ids = @(1, '2') } }
+                $script:final = $User; 'answer'
+            }
+            Invoke-TcpkLlmQuery -Question q -Findings $Rows | Should -Match 'Read all 200 findings; answered from 2\.'
+            foreach ($r in $Rows) { $script:seen.Contains($r.RuleId) | Should -BeTrue }
+            $script:final | Should -Match '200 findings: CRITICAL 100, HIGH 0, MEDIUM 0, LOW 0, INFO 100'
+        }
+    }
+
+    It 'says so when the relevant findings do not all fit, most severe first' {
+        Set-Ai
+        InModuleScope TCPK -Parameters @{ Rows = (New-Rows 200) } {
+            $script:final = ''
+            Mock Invoke-TcpkLlm { if ($AsJson) { return $null }; $script:final = $User; 'answer' }
+            Invoke-TcpkLlmQuery -Question q -Findings $Rows | Should -Match '200 looked relevant but only the \d+ most severe fit'
+            $script:final | Should -Not -Match '\[INFO\]'
+        }
+    }
+
+    It 'sends the repeated folder once as ~ and restores it in the answer' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:final = ''
+            Mock Invoke-TcpkLlm { $script:final = $User; 'see ~\a.dll' }
+            $rows = 'a', 'b' | ForEach-Object { @{ Severity = 'LOW'; RuleId = 'r'; Title = 't'; File = "C:\Program Files\App\$_.dll"; Confidence = 'x' } }
+            Invoke-TcpkLlmQuery -Question q -Findings $rows | Should -Match ([regex]::Escape('see C:\Program Files\App\a.dll'))
+            $script:final | Should -Match ([regex]::Escape('| ~\a.dll |'))
+            $script:final | Should -Not -Match 'Program Files'
+        }
+    }
+
+    It 'sends larger requests to a remote model' {
+        Set-Ai 'https://models.example.test/v1'
+        InModuleScope TCPK -Parameters @{ Rows = (New-Rows 200) } {
+            Mock Invoke-TcpkLlm { 'answer' }
+            [void](Invoke-TcpkLlmQuery -Question q -Findings $Rows)
+            Should -Invoke Invoke-TcpkLlm -Times 1 -Exactly
+        }
+    }
+}
+
+Describe 'Secrets in code sent to a model' {
+
+    BeforeAll {
+        $script:Dll = Join-Path $TestDrive 'MaskFixture.dll'
+        $src = 'public class MaskFixture { public string password; public string Who; public void Run() { password = "S3cr3tV4lue"; Who = "plainvalue"; System.Diagnostics.Process.Start("tool.exe"); } public bool Check(string password) { return password == "S3cr3tV4lue"; } public bool Reversed(string password) { return "S3cr3tV4lue" == password; } public string Password { get; set; } public bool Property() { return Password == "S3cr3tV4lue"; } public bool Mode(string mode) { return mode == "plainvalue"; } }'
+        # Windows PowerShell compiles it: that gives a plain .NET Framework DLL in both editions.
+        $cmd = "`$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition '$src' -OutputAssembly '$($script:Dll)'"
+        & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd)))
+        function Mock-Send {
+            Mock Invoke-RestMethod -ModuleName TCPK {
+                if ($Body) { & (Get-Module TCPK) { param($b) $script:SentBodies += $b } $Body }
+                [pscustomobject]@{ choices = @([pscustomobject]@{ message = [pscustomobject]@{ content = '{"verdict":"uncertain"}' } }) }
+            }
+            & (Get-Module TCPK) { $script:SentBodies = @() }
+        }
+        function Get-Sent { (& (Get-Module TCPK) { $script:SentBodies }) -join "`n" }
+    }
+    BeforeEach { Set-Ai; Mock-Send }
+    AfterAll { & (Get-Module TCPK) { Clear-TcpkCecilCache } }
+
+    It 'are masked in the scan-time judgment' {
+        $f = & (Get-Module TCPK) { param($d) New-TcpkFinding -Module static -RuleId 'callsites.command-execution' -Severity HIGH -Title t -File $d -Confidence 'Inferred' } $script:Dll
+        [void]($f | Invoke-TcpkLlmCodeJudgment -Votes 1)
+        Get-Sent | Should -Match 'tool\.exe'
+        Get-Sent | Should -Match 'plainvalue'
+        Get-Sent | Should -Not -Match 'S3cr3tV4lue'
+    }
+
+    It 'are masked in the workbench review of <_>' -ForEach 'Run', 'Check', 'Reversed', 'Property' {
+        $r = & (Get-Module TCPK) { param($d, $m) Get-TcpkAgentReview -Dll $d -Method "MaskFixture::$m" } $script:Dll $_
+        $r.error | Should -BeNullOrEmpty
+        Get-Sent | Should -Match 'MaskFixture'
+        Get-Sent | Should -Not -Match 'S3cr3tV4lue'
+    }
+
+    It 'keeps an ordinary compared string, and names arguments only for the model' {
+        $r = & (Get-Module TCPK) { param($d) Get-TcpkAgentReview -Dll $d -Method 'MaskFixture::Mode' } $script:Dll
+        $r.il | Should -Match 'ldarg\.1 mode'
+        Get-Sent | Should -Match 'plainvalue'
+        $plain = & (Get-Module TCPK) { param($d) (Get-TcpkMethodIl -DllPath $d -SymbolHint '^Mode$').Il } $script:Dll
+        $plain | Should -Match '(?m)ldarg\.1\s*$'
+    }
+
+    It 'are masked when the saved settings have no redactSecrets, and kept only when it is false' {
+        InModuleScope TCPK {
+            $script:TcpkLlmConfig.PSObject.Properties.Remove('redactSecrets')
+            Protect-TcpkLlmText 'password=hunter2abc' | Should -Not -Match 'hunter2abc'
+            $script:TcpkLlmConfig | Add-Member redactSecrets $false -Force
+            Protect-TcpkLlmText 'password=hunter2abc' | Should -Match 'hunter2abc'
+        }
+    }
+
+    It 'masks <Case>' -ForEach @(
+        @{ Case = 'a dictionary value'; Text = "ldstr password`nldstr S3cr3tV4lue`ncallvirt System.Void D::Add(System.String,System.String)" }
+        @{ Case = 'a header value'; Text = "ldstr Authorization`nldstr S3cr3tV4lue`ncallvirt System.Void H::Add(System.String,System.String)" }
+        @{ Case = 'a pin field'; Text = "ldstr S3cr3tV4lue`nstfld System.String App.X::userPin" }
+        @{ Case = 'a connection string field'; Text = "ldstr S3cr3tV4lue`nstsfld System.String App.X::connString" }
+        @{ Case = 'a login call'; Text = "ldstr sa`nldstr S3cr3tV4lue`nldc.i4.1`ncall System.Void App.Db::Login(System.String,System.String,System.Boolean)" }
+        @{ Case = 'a SAS signature'; Text = 'https://x.blob.core.windows.net/c?sv=2020&sig=S3cr3tV4lue%3D' }
+        @{ Case = 'a sentence'; Text = 'The default password is S3cr3tV4lue' }
+    ) {
+        InModuleScope TCPK -Parameters @{ Text = $Text } {
+            $r = Protect-TcpkLlmText $Text
+            $r | Should -Not -Match 'S3cr3tV4lue'
+            $r | Should -Match '<REDACTED>'
+        }
+    }
+
+    It 'masks JSON values by their property name and keeps the rest as it was' {
+        InModuleScope TCPK {
+            $j = '{"a":"password=S3cr3tV4lue;\"q\"","Password":"S3cr3tV4lue","when":"2026-01-02T03:04:05","n":[5,true,null],"path":"C:\\token.dll"}'
+            $r = Protect-TcpkLlmJson $j
+            $r | Should -Not -Match 'S3cr3tV4lue'
+            $r | Should -Match ([regex]::Escape('"when":"2026-01-02T03:04:05","n":[5,true,null],"path":"C:\\token.dll"}'))
+            ($r | ConvertFrom-Json).Password | Should -Be '<REDACTED>'
+        }
+    }
+
+    It 'leaves code and prose alone: <_>' -ForEach @(
+        'MD token : 0x06000123', 'HasPrivateKey=True', 'The password is stored in cleartext', 'the key is 1024 bit'
+        "ldstr S`nstfld System.Object App.X::spinner", "ldstr Enter password`nldstr OK`ncall System.Void App.X::Show(System.String,System.String)"
+        'call System.Threading.CancellationToken System.Threading.CancellationToken::get_None()'
+        "ldstr cmd.exe`nnewobj System.Void System.Diagnostics.ProcessStartInfo::.ctor(System.String)"
+        "ldc.i4.1`nret", 'TLS bypass: callback returns true'
+    ) {
+        InModuleScope TCPK -Parameters @{ Text = $_ } { Protect-TcpkLlmText $Text | Should -BeExactly $Text }
+    }
+}

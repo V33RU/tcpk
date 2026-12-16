@@ -255,6 +255,15 @@ function Clear-TcpkCecilCache {
     $script:TcpkManagedConfigCache = @{}
 }
 
+# The name of the parameter a short ldarg.N loads (it has no operand of its own), or ''.
+function Get-TcpkIlArgName {
+    param($Method, $Instruction)
+    if ("$($Instruction.OpCode.Name)" -notmatch '^ldarg\.([0-3])$') { return '' }
+    $i = [int]$matches[1] - [int][bool]$Method.HasThis
+    if ($i -lt 0 -or $i -ge $Method.Parameters.Count) { return '' }
+    return "$($Method.Parameters[$i].Name)"
+}
+
 # Find a method whose name (or a method that references a token) matches a needle,
 # and return its disassembled IL as text. Returns $null if not found.
 # $SymbolHint: the symbol the finding flagged (e.g. a property/method name).
@@ -265,7 +274,8 @@ function Get-TcpkMethodIl {
         [Parameter(Mandatory)][string]$SymbolHint,
         [string[]]$SignatureContains,   # type-name fragments that must ALL appear in param types
         [string]$CallsApi,              # regex on a CALL target (DeclaringType::Name) -- locate a method by the sink it INVOKES
-        [int]$MaxMethods = 3
+        [int]$MaxMethods = 3,
+        [switch]$ArgNames               # name the parameter of each ldarg.N (for a model, not for the IL provers)
     )
     if (-not (Initialize-TcpkCecil)) { return $null }
     if (-not (Test-Path -LiteralPath $DllPath)) { return $null }
@@ -327,7 +337,7 @@ function Get-TcpkMethodIl {
                 [void]$sb.AppendLine("// returns $($m.ReturnType.Name), $($m.Body.Instructions.Count) IL instructions")
                 foreach ($ins in $m.Body.Instructions) {
                     $op = $ins.OpCode.Name
-                    $arg = if ($null -ne $ins.Operand) { " $($ins.Operand)" } else { '' }
+                    $arg = if ($null -ne $ins.Operand) { " $($ins.Operand)" } elseif ($ArgNames) { " $(Get-TcpkIlArgName $m $ins)" } else { '' }
                     [void]$sb.AppendLine(("  {0,-12}{1}" -f $op, $arg))
                     if ($sb.Length -gt 6000) { [void]$sb.AppendLine('  ... (truncated)'); break }
                 }

@@ -123,6 +123,34 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
         }
     }
 
+    Context 'AI replies' {
+        It 'runs the command off this thread with the page settings, and masks the key' {
+            New-Item -ItemType Directory -Path "$TestDrive/fake" | Out-Null
+            $path = "$TestDrive/fake/TCPK.psm1"
+            [IO.File]::WriteAllText($path, 'function Invoke-TcpkLlmExplain { param($Finding) Start-Sleep -Milliseconds 600; "$Finding $($script:TcpkLlmConfig.model) $($script:TcpkLlmCloudEnabled) $($script:TcpkLlmConfig.apiKey)" }')
+            $ctx = New-HybridContext -Root $TestDrive -EnrichModulePath $path
+            $script:aiEvent = $null
+            $ctx.Post = { param($e) $script:aiEvent = $e }
+            $ai = @{ aiProvider = 'claude'; aiModel = 'panel-model'; aiKey = 'k-123'; aiConsent = $true }
+            try {
+                $reply = Start-HybridAiReply $ctx $ai 'Invoke-TcpkLlmExplain' @{ Finding = 'f1' }
+                $script:aiEvent | Should -BeNullOrEmpty
+                Invoke-HybridTick $ctx | Should -BeTrue
+                for ($i = 0; $i -lt 200 -and !$script:aiEvent; $i++) { Start-Sleep -Milliseconds 50; [void](Invoke-HybridTick $ctx) }
+                $script:aiEvent.type | Should -Be 'aiReply'
+                $script:aiEvent.data.ticket | Should -Be $reply.ticket
+                $script:aiEvent.data.ok | Should -BeTrue
+                $script:aiEvent.data.text | Should -Be 'f1 panel-model True [key]'
+                $ctx.AiReplies.Count | Should -Be 0
+            } finally { [void](Close-HybridContext $ctx) }
+        }
+        It 'needs consent for a cloud service' {
+            $ctx = New-HybridContext -Root $TestDrive -EnrichModulePath 'unused'
+            { Start-HybridAiReply $ctx @{ aiProvider = 'claude'; aiModel = 'm'; aiKey = 'k' } 'Invoke-TcpkLlmExplain' @{} } | Should -Throw '*Allow sending*'
+            $ctx.AiReplies.Count | Should -Be 0
+        }
+    }
+
     Context 'Application identity before scanning' {
         It 'returns manifest metadata asynchronously without unpacking a package' {
             Add-Type -AssemblyName System.IO.Compression.FileSystem

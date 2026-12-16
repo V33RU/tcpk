@@ -140,11 +140,11 @@ Reply with ONLY this JSON (no prose, no code fences):
             $methods = $null
             try {
                 if ($sigMatch) {
-                    $methods = Get-TcpkMethodIl -DllPath $f.File -SymbolHint $hint -SignatureContains $sigMatch -MaxMethods 2
+                    $methods = Get-TcpkMethodIl -DllPath $f.File -SymbolHint $hint -SignatureContains $sigMatch -MaxMethods 2 -ArgNames
                 } elseif ($callsApi) {
-                    $methods = Get-TcpkMethodIl -DllPath $f.File -SymbolHint $hint -CallsApi $callsApi -MaxMethods 2
+                    $methods = Get-TcpkMethodIl -DllPath $f.File -SymbolHint $hint -CallsApi $callsApi -MaxMethods 2 -ArgNames
                 } else {
-                    $methods = Get-TcpkMethodIl -DllPath $f.File -SymbolHint $hint -MaxMethods 2
+                    $methods = Get-TcpkMethodIl -DllPath $f.File -SymbolHint $hint -MaxMethods 2 -ArgNames
                 }
             } catch {}
             if (-not $methods) {

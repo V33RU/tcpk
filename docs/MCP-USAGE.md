@@ -27,6 +27,11 @@ The server speaks **newline-delimited JSON-RPC 2.0 over stdio**. `stdout` carrie
 only protocol messages; TCPK's own output is suppressed so the channel stays
 clean. Diagnostics go to `stderr`.
 
+Labelled secrets and known token formats in replies are sent as `<REDACTED>`, because the
+client is usually a cloud model. The report files keep the real values. A secret with no
+label, host names and user names are not masked. Set `redactSecrets` to `false` in
+`TCPK/Data/llm-config.json` to turn masking off.
+
 ---
 
 ## 2. Add it to your MCP client

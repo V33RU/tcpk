@@ -265,6 +265,7 @@ class FDocument extends FNode {
   write() { this.violations.push('document.write'); throw new Error('document.write is forbidden'); }
 }
 
+var aiButtons = function (node) { return allElements(node).filter(function (e) { return e.localName === 'button' && /^(Explain|Attack narrative|Working\.\.\.)$/.test(e.textContent); }); };
 function allElements(root) {
   var out = [];
   var walk = function (n) { n.childNodes.forEach(function (c) { if (c.nodeType === 1) { out.push(c); walk(c); } }); };
@@ -499,31 +500,14 @@ function testRenderers() {
   var detNull = A.renderDetail({ title: 'x', cvss: null, affected: null, cwe: null, category: null }, {});
   check('detail: null CVSS shows Not scored', detNull.textContent.indexOf('Not scored') >= 0);
 
-  var explainClicked = false;
-  var detExplain = A.renderDetail(hostileDetail(0), { onExplain: function () { explainClicked = true; } });
-  var explainBtn = allElements(detExplain).filter(function (e) { return e.localName === 'button' && e.textContent === 'Explain'; });
-  check('detail: explain button present when onExplain given', explainBtn.length === 1);
-  explainBtn[0].click();
-  check('detail: explain callback fired', explainClicked);
-  var detNoExplain = A.renderDetail(hostileDetail(0), {});
-  var noBtn = allElements(detNoExplain).filter(function (e) { return e.localName === 'button' && e.textContent === 'Explain'; });
-  check('detail: no explain button without onExplain', noBtn.length === 0);
-  var detWithExpl = A.renderDetail(Object.assign({}, hostileDetail(0), { explanation: 'Test explanation text' }), {});
-  check('detail: explanation block rendered', detWithExpl.textContent.indexOf('Test explanation text') >= 0);
-  check('detail: explanation heading', detWithExpl.textContent.indexOf('AI explanation') >= 0);
-
-  var narrateClicked = false;
-  var detNarrate = A.renderDetail(hostileDetail(0), { onNarrate: function () { narrateClicked = true; } });
-  var narrateBtn = allElements(detNarrate).filter(function (e) { return e.localName === 'button' && e.textContent === 'Attack narrative'; });
-  check('detail: narrate button present when onNarrate given', narrateBtn.length === 1);
-  narrateBtn[0].click();
-  check('detail: narrate callback fired', narrateClicked);
-  var detNoNarr = A.renderDetail(hostileDetail(0), {});
-  var noNarrBtn = allElements(detNoNarr).filter(function (e) { return e.localName === 'button' && e.textContent === 'Attack narrative'; });
-  check('detail: no narrate button without onNarrate', noNarrBtn.length === 0);
-  var detWithNarr = A.renderDetail(Object.assign({}, hostileDetail(0), { narrative: '1. Step one\n2. Step two' }), {});
-  check('detail: narrative block rendered', detWithNarr.textContent.indexOf('1. Step one') >= 0);
-  check('detail: narrative heading', detWithNarr.textContent.indexOf('Attack narrative') >= 0);
+  var aiAsked = [];
+  var detAi = A.renderDetail(hostileDetail(0), { onAi: function (cmd) { aiAsked.push(cmd); } });
+  aiButtons(detAi).forEach(function (b) { b.click(); });
+  check('detail: AI buttons name their command', aiAsked.join() === 'explainFinding,narrateFinding');
+  check('detail: no AI buttons without onAi', aiButtons(A.renderDetail(hostileDetail(0), {})).length === 0);
+  var detDone = A.renderDetail(hostileDetail(0), { onAi: function () {}, ai: { explainFinding: { busy: true }, narrateFinding: { text: HOSTILE } } });
+  check('detail: running AI button disabled', aiButtons(detDone)[0].disabled && aiButtons(detDone)[0].textContent === 'Working...' && !aiButtons(detDone)[1].disabled);
+  check('detail: AI text stays text', detDone.textContent.indexOf('AI attack narrative' + HOSTILE) >= 0 && allElements(detDone).every(function (e) { return e.localName !== 'img' && e.localName !== 'script'; }));
 
   // prove
   var prove = A.renderProve(hostileDetail(0), { onCopy: function () {} });
@@ -1342,20 +1326,13 @@ async function testPage() {
   check('triage: search covers evidence from the summary row', order() === '1', order());
   P.key(search, 'Escape');
 
-  // AI query row
-  check('triage: ai query row visible when findings loaded', !$('ai-query-row').hidden);
-  check('triage: ai query input exists', $('ai-query').localName === 'input');
-  check('triage: ai query button exists', $('ai-query-btn').localName === 'button');
-  check('triage: ai query answer hidden initially', $('ai-query-answer').hidden);
+  // AI query without usable settings: says where they are, sends no question
+  check('triage: ai query row visible when findings loaded', !$('ai-query-row').hidden && $('ai-query-answer').hidden);
   $('ai-query').value = 'Which findings are critical?';
   $('ai-query-btn').click();
-  var qf = P.last('queryFindings');
-  check('triage: query sends question', qf && qf.args.question === 'Which findings are critical?');
-  check('triage: query button disabled while pending', $('ai-query-btn').disabled);
-  P.reply(qf, { answer: 'There is 1 critical finding.' });
+  P.reply(P.last('getAiProviders'), { saved: null, providers: [] });
   await tick();
-  check('triage: query answer shown', !$('ai-query-answer').hidden && $('ai-query-answer').textContent === 'There is 1 critical finding.');
-  check('triage: query button re-enabled', !$('ai-query-btn').disabled);
+  check('triage: query without AI settings is not sent', !P.last('queryFindings') && /^Error: .*Target page/.test($('ai-query-answer').textContent) && !$('ai-query-btn').disabled);
 
   // keyboard: Alt+3 opens triage and focuses heading; '/' focuses search
   P.key(P.doc.body, '3', { altKey: true });
@@ -1579,6 +1556,40 @@ async function testPage() {
   check('ai: scan arguments', ss.args.aiEnabled === true && ss.args.aiModel === 'c1' && ss.args.aiKey === 'test-key');
   P.replyErr(ss, 'stop');
   await tick();
+
+  // Triage AI commands use the same settings; the text comes in an aiReply event
+  var withSettings = function (r) { return r.args.aiProvider === 'claude' && r.args.aiModel === 'c1' && r.args.aiKey === 'test-key' && r.args.aiConsent === true && r.args.run === RUN1; };
+  $('ai-query').value = ' What is critical? ';
+  $('ai-query-btn').click();
+  await tick();
+  var qf = P.last('queryFindings');
+  check('ai: query sends question and settings', qf.args.question === 'What is critical?' && withSettings(qf));
+  P.key($('ai-query'), 'Enter');
+  await tick();
+  check('ai: one query at a time', P.last('queryFindings') === qf && $('ai-query-btn').disabled);
+  P.reply(qf, { ticket: 'q1' });
+  await tick();
+  P.event('aiReply', { ticket: 'other', ok: true, text: 'stale' });
+  check('ai: unknown ticket ignored', $('ai-query-answer').hidden && $('ai-query-btn').disabled);
+  P.event('aiReply', { ticket: 'q1', ok: true, text: HOSTILE });
+  check('ai: answer shown as text', $('ai-query-answer').textContent === HOSTILE && !$('ai-query-answer').hidden && !$('ai-query-btn').disabled);
+  var rowOf = function (i) { return $('findings-body').children.filter(function (r) { return r.getAttribute('data-index') === String(i); })[0]; };
+  rowOf(0).click();
+  await tick();
+  aiButtons($('detail-body'))[0].click();
+  await tick();
+  var ef = P.last('explainFinding');
+  check('ai: explain sends index and settings', ef.args.index === 0 && withSettings(ef));
+  P.reply(ef, { ticket: 'e1' });
+  await tick();
+  rowOf(1).click();
+  P.reply(P.last('getFinding'), { finding: hostileDetail(1) });
+  await tick();
+  P.event('aiReply', { ticket: 'e1', ok: false, text: 'backend down' });
+  check('ai: late reply does not land on another finding', $('detail-body').textContent.indexOf('backend down') < 0);
+  rowOf(0).click();
+  await tick();
+  check('ai: reply kept with its own finding', $('detail-body').textContent.indexOf('Error: backend down') >= 0 && !aiButtons($('detail-body'))[0].disabled);
   $('ai-enabled').checked = false;
   $('ai-enabled').dispatchEvent(makeEvent('change'));
 
