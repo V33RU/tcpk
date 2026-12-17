@@ -1450,6 +1450,19 @@
     }
     // Scan the loaded run's target folder for managed assemblies, so the DLL can be picked
     // from a list instead of only a finding or a hand-typed path.
+    // Open the host file dialog to choose an assembly, then fill the path box. The decompile
+    // handler still checks the file is inside the scanned application folder.
+    function dcBrowse() {
+      bridge.request('pickTarget', { kind: 'file' }).then(function (d) {
+        if (d && typeof d.path === 'string' && d.path) {
+          byId('dc-finding').value = '';
+          byId('dc-path').value = d.path;
+          byId('dc-path').disabled = false;
+          byId('dc-asm').value = '';
+        }
+        byId('dc-path').focus();
+      }, function (err) { R.setText(byId('dc-status'), errText(err)); });
+    }
     function dcScan() {
       var run = (S.tri && S.tri.run) ? S.tri.run : '';
       var args = {};
@@ -2717,6 +2730,7 @@
     bridge.on('aiReply', onAiReply);
     byId('dc-run').addEventListener('click', runDecompile);
     byId('dc-finding').addEventListener('change', function () { byId('dc-path').disabled = !!byId('dc-finding').value; });
+    byId('dc-browse').addEventListener('click', dcBrowse);
     byId('dc-scan').addEventListener('click', dcScan);
     byId('dc-asm').addEventListener('change', function () {
       var v = byId('dc-asm').value;

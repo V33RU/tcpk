@@ -2199,6 +2199,16 @@ async function testDecompile() {
   check('decompile: picking an assembly fills the path and clears the finding',
     $('dc-path').value === 'plugins\\Other.dll' && $('dc-finding').value === '');
 
+  $('dc-finding').value = '0';
+  $('dc-finding').dispatchEvent(makeEvent('change'));
+  $('dc-browse').click();
+  const bt = P.last('pickTarget');
+  check('decompile: browse opens the host file dialog', bt && bt.args.kind === 'file');
+  P.reply(bt, {path:'C:\\app\\plugins\\Picked.dll'});
+  await tick();
+  check('decompile: browse fills the path and clears the finding',
+    $('dc-path').value === 'C:\\app\\plugins\\Picked.dll' && $('dc-finding').value === '' && $('dc-path').disabled === false);
+
   $('dc-run').click();
   check('decompile: requires a search or type', !P.last('decompile') && $('dc-status').textContent.includes('symbol'));
 
