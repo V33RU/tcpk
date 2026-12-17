@@ -252,7 +252,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('aiSummary', 'cancelScan', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'startScan', 'testAi')
+            $names | Should -Be @('aiSummary', 'cancelScan', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'remediateFinding', 'startScan', 'testAi')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 
@@ -280,6 +280,19 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             $r.type | Should -BeExactly 'result'
             $r.data.ok | Should -BeTrue
             $r.data.index | Should -Be 2
+        }
+
+        It 'remediateFinding takes the merged AI args and routes to a handler' {
+            $spec = Get-HybridCommandSpec
+            $spec.ContainsKey('remediateFinding') | Should -BeTrue
+            foreach ($k in 'aiProvider', 'aiModel', 'aiKey', 'aiUrl', 'aiConsent') {
+                $spec['remediateFinding'].ContainsKey($k) | Should -BeTrue
+            }
+            $h = @{ remediateFinding = { param($a, $c) [ordered]@{ ok = $true; index = $a['index'] } } }
+            $r = & $script:Send '{"id":"rem1","cmd":"remediateFinding","args":{"index":4,"run":"a_2026-12-11_10-00-01","aiProvider":"ollama","aiModel":"m"}}' $h $null
+            $r.type | Should -BeExactly 'result'
+            $r.data.ok | Should -BeTrue
+            $r.data.index | Should -Be 4
         }
 
         It 'runs the handler for a valid message and returns its data' {
@@ -655,6 +668,12 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
         It 'deobfuscateFinding refuses when no run is loaded' {
             $ctx = New-HybridContext -Root $script:FRoot
             $handler = (Get-HybridHandlerTable)['deobfuscateFinding']
+            { & $handler @{ index = 0 } $ctx } | Should -Throw '*no run is loaded*'
+        }
+
+        It 'remediateFinding refuses when no run is loaded' {
+            $ctx = New-HybridContext -Root $script:FRoot
+            $handler = (Get-HybridHandlerTable)['remediateFinding']
             { & $handler @{ index = 0 } $ctx } | Should -Throw '*no run is loaded*'
         }
 

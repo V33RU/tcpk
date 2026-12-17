@@ -357,7 +357,8 @@
       proveBtn.addEventListener('click', function () { opts.onProve(); });
     }
     // opts.ai: state per command, { busy, text }. opts.onAi(cmd, button) starts one.
-    var aiCmds = [['explainFinding', 'Explain', 'AI explanation'], ['narrateFinding', 'Attack narrative', 'AI attack narrative']];
+    var aiCmds = [['explainFinding', 'Explain', 'AI explanation'], ['narrateFinding', 'Attack narrative', 'AI attack narrative'],
+      ['remediateFinding', 'Remediate', 'AI remediation advice']];
     if (hasObfuscation(d)) { aiCmds.push(['deobfuscateFinding', 'Deobfuscate', 'AI deobfuscation hints']); }
     var aiParts = aiCmds.map(function (a) {
       var st = (opts.ai && opts.ai[a[0]]) || {};
