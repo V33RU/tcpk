@@ -103,6 +103,7 @@
         'Invoke-TcpkLlmQuery',
         'Invoke-TcpkLlmRemediate',
         'Invoke-TcpkLlmSummary',
+        'Invoke-TcpkLlmTriage',
         'Invoke-TcpkLogoutProbe',
         'Invoke-TcpkManagedCarve',
         'Invoke-TcpkMemoryFlagFlip',
