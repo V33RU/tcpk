@@ -129,6 +129,47 @@ function Resolve-HybridRunDir {
     return $full.TrimEnd('\', '/')
 }
 
+# Canonical path of an existing file or directory, following every junction / symlink in
+# it (GetFinalPathNameByHandle). Lets the reader confirm a linked path still resolves inside
+# the output tree instead of rejecting all links outright. On a non-Windows host there is no
+# kernel32, so it falls back to GetFullPath; reports there are a sanity exercise only.
+function Resolve-HybridFinalPath {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-HybridIsWindows)) { return [IO.Path]::GetFullPath($Path) }
+    if (-not ('TcpkHybridFinalPath' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class TcpkHybridFinalPath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, [Out] char[] buf, uint len, uint flags);
+    public static string Final(string path) {
+        using (var h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+            if (h.IsInvalid) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            char[] buf = new char[1024];
+            uint n = GetFinalPathNameByHandleW(h, buf, (uint)buf.Length, 0);
+            if (n == 0) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            if (n > buf.Length) {
+                buf = new char[n];
+                n = GetFinalPathNameByHandleW(h, buf, (uint)buf.Length, 0);
+                if (n == 0) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            }
+            return new string(buf, 0, (int)n);
+        }
+    }
+}
+'@
+    }
+    $full = [TcpkHybridFinalPath]::Final($Path)
+    if ($full.StartsWith('\\?\UNC\')) { return '\\' + $full.Substring(8) }
+    if ($full.StartsWith('\\?\'))     { return $full.Substring(4) }
+    return $full
+}
+
 # Origin check for e.Source and for navigation / resource URIs. Ordinal, case-insensitive,
 # and the trailing slash is part of the prefix, so https://tcpk.local.evil/ does not pass.
 function Test-HybridAllowedUri {

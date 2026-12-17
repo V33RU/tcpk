@@ -202,6 +202,25 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             { Read-HybridRunData $TestDrive Example signing } | Should -Throw '*signing.json*'
             { Read-HybridRunData $TestDrive '../Example' recon } | Should -Throw
         }
+        It 'allows a relocated (junctioned) output tree but refuses a link that escapes it' -Skip:(-not (Test-HybridIsWindows)) {
+            $root = Join-Path $TestDrive 'reloc'
+            $realOut = Join-Path $TestDrive 'realout'
+            [void][IO.Directory]::CreateDirectory((Join-Path $root 'work'))
+            [void][IO.Directory]::CreateDirectory($realOut)
+            New-Item -ItemType Junction -Path (Join-Path $root 'work\out') -Target $realOut | Out-Null
+            $run = Join-Path $realOut 'J'
+            [void][IO.Directory]::CreateDirectory($run)
+            [IO.File]::WriteAllText((Join-Path $run 'findings.json'), '[]')
+            [IO.File]::WriteAllText((Join-Path $run 'profile.json'), '{"Name":"Reloc"}')
+            (Read-HybridRunData $root J recon).text | Should -BeExactly '{"Name":"Reloc"}'
+
+            $outside = Join-Path $TestDrive 'outside'
+            [void][IO.Directory]::CreateDirectory($outside)
+            [IO.File]::WriteAllText((Join-Path $outside 'findings.json'), '[]')
+            [IO.File]::WriteAllText((Join-Path $outside 'profile.json'), '{"Name":"Escape"}')
+            New-Item -ItemType Junction -Path (Join-Path $realOut 'E') -Target $outside | Out-Null
+            { Read-HybridRunData $root E recon } | Should -Throw '*Linked report paths*'
+        }
         It 'returns only elapsed time from the audit event and tolerates missing logs' {
             $folder = Join-Path (Get-HybridOutRoot $TestDrive) 'Timing'
             [void][IO.Directory]::CreateDirectory($folder)

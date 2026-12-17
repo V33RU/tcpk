@@ -1911,8 +1911,16 @@ function Read-HybridRunData {
     $path = [IO.Path]::Combine($dir, $names[$Section])
     if (-not [IO.File]::Exists([IO.Path]::Combine($dir, 'findings.json'))) { throw 'Run is incomplete.' }
     if (-not [IO.File]::Exists($path)) { throw ('No ' + $names[$Section] + ' for this run.') }
-    foreach ($item in @([IO.Path]::Combine($Root,'work'), (Get-HybridOutRoot $Root), $dir, $path)) {
-        if ([IO.File]::GetAttributes($item) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked report paths are not supported.' }
+    # A junction or symlink is allowed only when its real target stays inside the real output
+    # folder. A link that redirects the read out of the tree is refused. Resolve both ends and
+    # compare; fail closed if either cannot be resolved. This replaces a blanket reparse-point
+    # rejection that also broke a legitimately relocated work folder.
+    try {
+        $realOut  = (Resolve-HybridFinalPath (Get-HybridOutRoot $Root)).TrimEnd('\', '/')
+        $realPath = Resolve-HybridFinalPath $path
+    } catch { throw 'Linked report paths are not supported.' }
+    if (-not $realPath.StartsWith($realOut + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Linked report paths are not supported.'
     }
     # Send bounded text. JSON parsing and table pagination happen in WebView2.
     $stream = [IO.File]::OpenRead($path)
