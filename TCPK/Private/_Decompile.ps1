@@ -944,6 +944,21 @@ function Get-TcpkCryptoVerdicts {
                                     $reason = "Constructs $($weak[$ak].n) [newobj $($ctor.DeclaringType.Name)]."
                                 }
                             }
+                            if (-not $kind -and $dt -match '(?i)X509Certificate2') {
+                                # The keyStorageFlags arg is a constant; Exportable is the 0x04 bit. Scan the
+                                # ctor arg loads (a plain flag is one ldc; a combo is ldc ... ldc ... or).
+                                $a = $ins.Previous; $c = 0
+                                while ($a -and $c -lt 8) {
+                                    $iv = Get-TcpkIlI4Value $a
+                                    if ($null -ne $iv -and ($iv -band 4)) {
+                                        $kind = 'cert-exportable-key'; $sev = 'MEDIUM'
+                                        $reason = "X509Certificate2 constructed with X509KeyStorageFlags.Exportable (0x04 bit set, ldc.i4.$iv): any local process can call PrivateKey.ExportParameters(true) or ExportPkcs8PrivateKey and extract the private key."
+                                        break
+                                    }
+                                    if ($a.OpCode.Name -eq 'newobj') { break }
+                                    $a = $a.Previous; $c++
+                                }
+                            }
                         }
                     }
                     elseif ($opn -eq 'call' -or $opn -eq 'callvirt') {

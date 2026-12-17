@@ -277,6 +277,20 @@ function Test-TcpkCryptoMisuse {
                 -Fix 'Use DataProtectionScope.LocalMachine with ACLs on the ciphertext file, or use a per-install random key stored in a machine-level key container with explicit CryptoKeySecurity.'
         }
 
+        # ---- crypto.cert-exportable-key: certificate loaded with an exportable private key ----
+        foreach ($cm in [regex]::Matches($text, '(?i)X509Certificate2')) {
+            $wStart = [Math]::Max(0, $cm.Index - 500)
+            $w = $text.Substring($wStart, [Math]::Min(1000, $text.Length - $wStart))
+            if ($w -notmatch '(?i)X509KeyStorageFlags\s*\.\s*Exportable' -and $w -notmatch '(?i)X509KeyStorageFlags\s*\)\s*4\b') { continue }
+            New-TcpkFinding -Module 'static' -RuleId 'crypto.cert-exportable-key' `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
+                -Title "Certificate loaded with an exportable private key in $($pe.Name)" `
+                -File $pe.FullName -Evidence 'X509KeyStorageFlags.Exportable near an X509Certificate2 constructor within 500 chars' -Cwe @('CWE-522','CWE-320') `
+                -Description ('An X509Certificate2 is constructed with X509KeyStorageFlags.Exportable. The private key then leaves the key store marked exportable, so any local process in the same context can call PrivateKey.ExportParameters(true) or ExportPkcs8PrivateKey and extract the key material. Inferred from a string match; Get-TcpkCryptoVerdicts proves the flag from IL (the 0x04 bit on the ldc.i4 fed to the constructor).') `
+                -Fix 'Load certificates with X509KeyStorageFlags.MachineKeySet and without Exportable unless export is a business requirement. Store in the Windows Certificate Store with restricted ACLs.'
+            break
+        }
+
         # ---- 3) IL-PROVEN weak crypto (Confirmed): read the actual construction / constant ----
         # A source-string regex rarely survives compilation (a hardcoded key becomes a
         # newarr + InitializeArray; ECB becomes ldc.i4.2 + set_Mode). Reading the IL proves
@@ -284,6 +298,7 @@ function Test-TcpkCryptoMisuse {
         foreach ($v in (Get-TcpkCryptoVerdicts -DllPath $pe.FullName)) {
             $meta = switch -Regex ($v.Kind) {
                 'dpapi-currentuser-scope' { @{ cwe = @('CWE-522','CWE-311'); fix = 'Use DataProtectionScope.LocalMachine with ACLs on the ciphertext file, or use a per-install random key stored in a machine-level key container with explicit CryptoKeySecurity.' } }
+                'cert-exportable-key' { @{ cwe = @('CWE-522','CWE-320'); fix = 'Load certificates with X509KeyStorageFlags.MachineKeySet and without Exportable unless export is a business requirement. Store in the Windows Certificate Store with restricted ACLs.' } }
                 'hardcoded-key-container' { @{ cwe = @('CWE-321','CWE-522'); fix = 'Do not protect credentials with a fixed-name user key container. Use DPAPI with app entropy or the OS credential store; ACL the container (CryptoKeySecurity) if one is required.' } }
                 'hardcoded-key$' { @{ cwe = @('CWE-321','CWE-798'); fix = 'Derive keys per-user (DPAPI / a server secret); never bake a symmetric key into the binary. Rotate the exposed key.' } }
                 'hardcoded-iv'  { @{ cwe = @('CWE-329','CWE-1204'); fix = 'Generate a fresh random IV per encryption and store it with the ciphertext; never a static / all-zero IV.' } }

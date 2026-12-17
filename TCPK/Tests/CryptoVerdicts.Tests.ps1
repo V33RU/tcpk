@@ -18,7 +18,7 @@ BeforeAll {
     New-Item -ItemType Directory -Path $script:work -Force | Out-Null
     if ($script:cecil -and $script:desktop) {
         $cs = @'
-using System; using System.Text; using System.Security.Cryptography;
+using System; using System.Text; using System.Security.Cryptography; using System.Security.Cryptography.X509Certificates;
 public class CryptoBad {
   public void WeakCipher(){ var d = new DESCryptoServiceProvider(); d.GenerateKey(); }
   public void WeakHash(){ var h = MD5.Create(); h.ComputeHash(new byte[1]); }
@@ -29,12 +29,14 @@ public class CryptoBad {
   public void KeyContainer(){ var p = new CspParameters(); p.KeyContainerName = "CrestronSetup"; var r = new RSACryptoServiceProvider(p); }
   public byte[] DpapiUser(byte[] d){ return ProtectedData.Protect(d, null, DataProtectionScope.CurrentUser); }
   public byte[] DpapiMachine(byte[] d){ return ProtectedData.Protect(d, null, DataProtectionScope.LocalMachine); }
+  public void CertExportable(byte[] raw){ var c = new X509Certificate2(raw, "pw", X509KeyStorageFlags.Exportable); }
+  public void CertMachine(byte[] raw){ var c = new X509Certificate2(raw, "pw", X509KeyStorageFlags.MachineKeySet); }
   public void GoodKey(byte[] k){ var a = Aes.Create(); a.Key = k; a.Mode = CipherMode.CBC; }
 }
 '@
         $script:dll = Join-Path $script:work 'CryptoBad.dll'
-        # ProtectedData lives in System.Security.dll, which is not in Add-Type's default reference set.
-        Add-Type -TypeDefinition $cs -OutputAssembly $script:dll -OutputType Library -ReferencedAssemblies 'System.Security'
+        # ProtectedData / X509Certificate2 live in System.Security.dll + System.dll, not in Add-Type's defaults.
+        Add-Type -TypeDefinition $cs -OutputAssembly $script:dll -OutputType Library -ReferencedAssemblies 'System.Security', 'System'
         $script:v = @(& (Get-Module TCPK) { param($d) Get-TcpkCryptoVerdicts -DllPath $d } $script:dll)
     }
 }
@@ -90,6 +92,15 @@ Describe 'Get-TcpkCryptoVerdicts (IL-proven weak crypto)' {
     It 'does NOT flag DPAPI LocalMachine scope (precision)' {
         ($script:v | Where-Object { $_.Method -eq 'DpapiMachine' -and $_.Kind -eq 'dpapi-currentuser-scope' }) | Should -BeNullOrEmpty
     }
+    It 'proves an exportable certificate key (X509KeyStorageFlags.Exportable = ldc.i4.4)' {
+        $f = @($script:v | Where-Object { $_.Method -eq 'CertExportable' -and $_.Kind -eq 'cert-exportable-key' })
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'MEDIUM'
+        $f[0].Reason | Should -Match 'Exportable'
+    }
+    It 'does NOT flag a MachineKeySet-only certificate (precision)' {
+        ($script:v | Where-Object { $_.Method -eq 'CertMachine' -and $_.Kind -eq 'cert-exportable-key' }) | Should -BeNullOrEmpty
+    }
     It 'does NOT flag a variable key + CBC mode (precision)' {
         ($script:v | Where-Object { $_.Method -eq 'GoodKey' }) | Should -BeNullOrEmpty
     }
@@ -102,6 +113,9 @@ Describe 'Get-TcpkCryptoVerdicts (IL-proven weak crypto)' {
         $dp | Should -Not -BeNullOrEmpty
         $dp[0].Cwe | Should -Contain 'CWE-522'
         $dp[0].Cwe | Should -Contain 'CWE-311'
+        $ce = @($f | Where-Object { $_.RuleId -eq 'crypto.cert-exportable-key' })
+        $ce | Should -Not -BeNullOrEmpty
+        $ce[0].Cwe | Should -Contain 'CWE-320'
     }
 }
 
@@ -122,6 +136,8 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
         $script:cred = New-Pe 'AppCred.dll' 'var rsa = new RSACryptoServiceProvider(); var password = GetPassword(); var blob = rsa.Encrypt(password, true);'
         $script:clean = New-Pe 'AppClean.dll' 'var rsa = new RSACryptoServiceProvider(); var blob = rsa.Encrypt(payload, true);'
         $script:dpapi = New-Pe 'AppDpapi.dll' 'var blob = ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser);'
+        $script:certExp = New-Pe 'AppCertExp.dll' 'var c = new X509Certificate2(raw, pw, X509KeyStorageFlags.Exportable);'
+        $script:certMachine = New-Pe 'AppCertM.dll' 'var c = new X509Certificate2(raw, pw, X509KeyStorageFlags.MachineKeySet);'
     }
     AfterAll {
         if ($script:tdir -and (Test-Path -LiteralPath $script:tdir)) {
@@ -163,6 +179,17 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
         $f[0].Confidence | Should -Be 'Inferred'
         $f[0].Cwe | Should -Contain 'CWE-522'
         $f[0].Cwe | Should -Contain 'CWE-311'
+    }
+    It 'flags an exportable certificate key from a text scan (MEDIUM, CWE-522 + CWE-320)' {
+        $f = Find-Rule $script:certExp 'crypto.cert-exportable-key'
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'MEDIUM'
+        $f[0].Confidence | Should -Be 'Inferred'
+        $f[0].Cwe | Should -Contain 'CWE-522'
+        $f[0].Cwe | Should -Contain 'CWE-320'
+    }
+    It 'does NOT flag a MachineKeySet-only certificate from a text scan (precision)' {
+        (Find-Rule $script:certMachine 'crypto.cert-exportable-key').Count | Should -Be 0
     }
     It 'does NOT flag dpapi-currentuser-scope on a PE with no ProtectedData (precision)' {
         (Find-Rule $script:clean 'crypto.dpapi-currentuser-scope').Count | Should -Be 0
