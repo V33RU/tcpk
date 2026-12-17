@@ -277,6 +277,14 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 
+        It 'decompile and searchCode are deterministic and take no AI model arg' {
+            $spec = Get-HybridCommandSpec
+            $spec['decompile'].ContainsKey('aiModel')  | Should -BeFalse
+            $spec['decompile'].ContainsKey('aiProvider') | Should -BeFalse
+            $spec['searchCode'].ContainsKey('aiModel') | Should -BeFalse
+            $spec['searchCode'].ContainsKey('aiProvider') | Should -BeFalse
+        }
+
         It 'aiSummary takes the merged AI args and routes to a handler' {
             $spec = Get-HybridCommandSpec
             $spec.ContainsKey('aiSummary') | Should -BeTrue
