@@ -1426,7 +1426,7 @@
     // Decompiler tab state. codeLines holds the C# currently in the view; hlPattern
     // is the persistent search highlight; the find.* fields drive the inline find bar.
     var dc = { results: [], history: [], codeLines: [], activeLine: 0, hlPattern: null,
-      searchRe: null, hlSpans: [], findOn: false, findIdx: 0 };
+      searchRe: null, hlSpans: [], findOn: false, findIdx: 0, cats: Object.create(null), methodName: '' };
     function dcDll(file) {
       var f = str(file).trim().replace(/:\d+(:\d+)?$/, '');
       return /\.(dll|exe)$/i.test(f) ? f : '';
@@ -1493,6 +1493,7 @@
       byId('dc-output').hidden = true;
       R.setText(byId('dc-status'), 'Decompiling...');
       setDisabled(byId('dc-run'), true);
+      dc.methodName = '';
       sendTicketed('decompile', args, function (text) {
         setDisabled(byId('dc-run'), false);
         R.setText(byId('dc-status'), '');
@@ -1531,6 +1532,7 @@
       dc.activeLine = activeLine || 0;
       byId('dc-output').hidden = dc.codeLines.length === 0;
       byId('dc-clear').hidden = !dc.hlPattern;
+      dcAiEnabled(dc.codeLines.length > 0);
       dcPaintCode();
     }
     // The pattern painted right now: the inline find text when the find bar is open,
@@ -1548,7 +1550,8 @@
       dc.hlSpans = [];
       var lines = [];
       for (var i = 0; i < dc.codeLines.length; i++) {
-        var lc = h('span', { className: 'lc' }, dcMatchChildren(dc.codeLines[i], rx, dc.findOn ? dc.hlSpans : null));
+        var kids = dc.findOn ? dcMatchChildren(dc.codeLines[i], rx, dc.hlSpans) : dcSegments(dc.codeLines[i]);
+        var lc = h('span', { className: 'lc' }, kids);
         lines.push(h('div', { className: 'code-line' }, h('span', { className: 'ln' }, String(i + 1)), lc));
       }
       R.replace.apply(R, [out].concat(lines));
@@ -1629,6 +1632,7 @@
       var args = dcTargetArgs(byId('dc-status'));
       if (!args) { return; }
       args.type = str(r.Type);
+      dc.methodName = str(r.Method);
       R.setText(byId('dc-status'), 'Loading ' + str(r.Type) + '...');
       sendTicketed('decompile', args, function (text) {
         R.setText(byId('dc-status'), '');
@@ -1667,6 +1671,143 @@
       dcCloseFind();
       if (dc.codeLines.length) { dcPaintCode(); }
     }
+    // --- security category highlighting ---------------------------------------
+    // Client-side heuristics; refine as needed. Order sets the Ctrl+1..7 mapping.
+    var DC_CATS = [
+      { key: 'credential', label: 'Credential', rx: /password|passwd|pwd|secret|api[_-]?key|apikey|token|connectionstring|credential/i },
+      { key: 'crypto', label: 'Crypto', rx: /\b(AES|DES|TripleDES|RC2|RC4|MD5|SHA1|RSA|Rijndael|CipherMode|CryptoStream|RNGCryptoServiceProvider|PasswordDeriveBytes|Rfc2898DeriveBytes|ProtectedData|CreateEncryptor|CreateDecryptor|HMAC)\b/ },
+      { key: 'dangerousApi', label: 'Dangerous API', rx: /\b(Process\.Start|ProcessStartInfo|ShellExecute|Assembly\.Load|Activator\.CreateInstance|Marshal|DllImport|File\.(WriteAllText|WriteAllBytes|Delete)|Registry|GetEnvironmentVariable)\b/ },
+      { key: 'deserialization', label: 'Deserialization', rx: /\b(BinaryFormatter|NetDataContractSerializer|LosFormatter|ObjectStateFormatter|SoapFormatter|XmlSerializer|DataContractSerializer|JavaScriptSerializer|TypeNameHandling|Deserialize)\b/ },
+      { key: 'network', label: 'Network', rx: /\b(HttpClient|WebClient|HttpWebRequest|Socket|TcpClient|DownloadString|DownloadData|UploadData|WebRequest|SendAsync|GetAsync|PostAsync)\b/ },
+      { key: 'injection', label: 'Injection', rx: /\b(SqlCommand|OleDbCommand|ExecuteNonQuery|ExecuteReader|ExecuteScalar|CommandText)\b|(SELECT|INSERT|UPDATE|DELETE)\s/i },
+      { key: 'xml', label: 'XML', rx: /\b(XmlDocument|XmlReader|XmlTextReader|XmlResolver|XmlUrlResolver|LoadXml|XDocument|XmlReaderSettings|DtdProcessing|ProhibitDtd)\b/ }
+    ];
+    function dcActiveHighlighters() {
+      var regs = [];
+      if (dc.hlPattern) {
+        var f = dc.hlPattern.flags.indexOf('g') >= 0 ? dc.hlPattern.flags : dc.hlPattern.flags + 'g';
+        regs.push({ cls: 'hl', rx: new RegExp(dc.hlPattern.source, f) });
+      }
+      for (var i = 0; i < DC_CATS.length; i++) {
+        if (dc.cats[DC_CATS[i].key]) { regs.push({ cls: 'cat-' + DC_CATS[i].key, rx: new RegExp(DC_CATS[i].rx.source, 'gi') }); }
+      }
+      return regs;
+    }
+    // One code line split into text and highlight spans, merging the search pattern and every
+    // enabled category. Overlaps resolve to the earlier (then higher-priority) range.
+    function dcSegments(text) {
+      var regs = dcActiveHighlighters();
+      if (!regs.length) { return [text]; }
+      var ranges = [];
+      for (var i = 0; i < regs.length; i++) {
+        var rx = regs[i].rx; rx.lastIndex = 0; var m, g = 0;
+        while ((m = rx.exec(text)) !== null && g < 2000) {
+          g++;
+          if (m[0].length > 0) { ranges.push({ s: m.index, e: m.index + m[0].length, cls: regs[i].cls, pri: i }); }
+          if (m[0].length === 0) { rx.lastIndex++; }
+        }
+      }
+      if (!ranges.length) { return [text]; }
+      ranges.sort(function (a, b) { return (a.s - b.s) || (a.pri - b.pri); });
+      var out = [], pos = 0;
+      for (var j = 0; j < ranges.length; j++) {
+        var r = ranges[j];
+        if (r.s < pos) { continue; }
+        if (r.s > pos) { out.push(text.slice(pos, r.s)); }
+        out.push(h('span', { className: r.cls }, text.slice(r.s, r.e)));
+        pos = r.e;
+      }
+      if (pos < text.length) { out.push(text.slice(pos)); }
+      return out;
+    }
+    function renderDcCats() {
+      var dots = [];
+      for (var i = 0; i < DC_CATS.length; i++) {
+        (function (c, n) {
+          var btn = h('button', { type: 'button', className: 'cat-dot', 'aria-pressed': dc.cats[c.key] ? 'true' : 'false', title: c.label + ' (Ctrl+' + n + ')' },
+            h('span', { className: 'swatch cat-' + c.key }), c.label);
+          btn.addEventListener('click', function () { dcToggleCat(c.key); });
+          dots.push(btn);
+        })(DC_CATS[i], i + 1);
+      }
+      R.replace.apply(R, [byId('dc-cats')].concat(dots));
+    }
+    function dcToggleCat(key) {
+      dc.cats[key] = !dc.cats[key];
+      renderDcCats();
+      if (dc.codeLines.length) { dcPaintCode(); }
+    }
+    // --- AI code analysis -----------------------------------------------------
+    var DC_AI_MODES = [
+      { mode: 'explain', label: 'Explain' }, { mode: 'vulnscan', label: 'Vuln Scan' },
+      { mode: 'dataflow', label: 'Data Flow' }, { mode: 'deobfuscate', label: 'Deobfuscate' },
+      { mode: 'attack', label: 'Attack' }, { mode: 'crypto-audit', label: 'Crypto Audit' },
+      { mode: 'remediate', label: 'Remediate' }
+    ];
+    function renderDcAi() {
+      var btns = [];
+      for (var i = 0; i < DC_AI_MODES.length; i++) {
+        (function (m) {
+          var b = h('button', { type: 'button', className: 'btn', id: 'dc-ai-' + m.mode, disabled: true }, m.label);
+          b.addEventListener('click', function () { dcAnalyze(m.mode, m.label); });
+          btns.push(b);
+        })(DC_AI_MODES[i]);
+      }
+      R.replace.apply(R, [byId('dc-ai-bar')].concat(btns));
+    }
+    function dcAiEnabled(on) {
+      for (var i = 0; i < DC_AI_MODES.length; i++) { setDisabled(byId('dc-ai-' + DC_AI_MODES[i].mode), !on); }
+    }
+    function dcAnalyze(mode, label, codeOverride) {
+      var code = str((typeof codeOverride === 'string' && codeOverride) ? codeOverride : dc.codeLines.join('\n'));
+      if (!code.trim()) { return; }
+      if (code.length > 20000) { code = code.slice(0, 20000); }
+      var args = { code: code, mode: mode };
+      var run = (S.tri && S.tri.run) ? S.tri.run : '';
+      if (run) { args.run = run; }
+      if (dc.methodName) { args.methodName = dc.methodName; }
+      dcShowAi(label || mode, 'Analyzing...');
+      dcAiEnabled(false);
+      askAi('aiCodeAnalysis', args, function (text) {
+        dcAiEnabled(dc.codeLines.length > 0);
+        dcShowAi(label || mode, text);
+      });
+    }
+    function dcShowAi(title, text) {
+      byId('dc-ai-panel').hidden = false;
+      byId('dc-ai-panel').open = true;
+      R.setText(byId('dc-ai-title'), 'AI: ' + str(title));
+      R.setText(byId('dc-ai-body'), str(text));
+    }
+    // --- right-click actions on the code view ---------------------------------
+    // CSP here is style-src 'self' with no inline style, so the menu cannot float at the
+    // pointer; it opens in flow under the code view with the same items and dismissal.
+    function dcSelection() { return (typeof win.getSelection === 'function') ? str(win.getSelection().toString()) : ''; }
+    function dcCtxItems() {
+      var sel = dcSelection();
+      var has = sel.trim().length > 0;
+      var items = [
+        { label: 'Explain selection', on: function () { dcAnalyze('explain', 'Explain selection', sel); } },
+        { label: 'Find vulnerabilities', on: function () { dcAnalyze('vulnscan', 'Vulnerabilities in selection', sel); } },
+        { label: 'Trace data flow', on: function () { dcAnalyze('dataflow', 'Data flow in selection', sel); } },
+        { label: 'Search for this', on: function () { byId('dc-query').value = sel; dcSearch(); } },
+        { label: 'Copy', on: function () { copyText(sel, byId('dc-status'), byId('dc-output')); } }
+      ];
+      var nodes = [];
+      for (var i = 0; i < items.length; i++) {
+        (function (it) {
+          var b = h('button', { type: 'button', className: 'dc-ctx-item', role: 'menuitem', disabled: !has }, it.label);
+          b.addEventListener('click', function () { dcCtxClose(); it.on(); });
+          nodes.push(b);
+        })(items[i]);
+      }
+      return nodes;
+    }
+    function dcCtxOpen() {
+      R.replace.apply(R, [byId('dc-ctx')].concat(dcCtxItems()));
+      byId('dc-ctx').hidden = false;
+    }
+    function dcCtxClose() { byId('dc-ctx').hidden = true; R.replace(byId('dc-ctx')); }
     function loadAi() {
       return bridge.request('getAiProviders').then(function (reply) {
         ai.providers = Array.isArray(reply.providers) ? reply.providers.filter(function (p) { return isObj(p) && typeof p.Provider === 'string'; }) : [];
@@ -2740,6 +2881,7 @@
     byId('dc-find-prev').addEventListener('click', function () { dcFindStep(-1); });
     byId('dc-find-close').addEventListener('click', dcCloseFind);
     byId('view-decompile').addEventListener('keydown', function (e) {
+      if (e.defaultPrevented) { return; }
       var k = String(e.key).toLowerCase();
       if ((e.ctrlKey || e.metaKey) && k === 'f') {
         if (e.shiftKey) {
@@ -2750,11 +2892,26 @@
           e.preventDefault(); e.stopPropagation();
           dcOpenFind();
         }
-      } else if (k === 'escape' && !dc.findOn && dc.hlPattern) {
+      } else if ((e.ctrlKey || e.metaKey) && k >= '1' && k <= '7') {
         e.preventDefault(); e.stopPropagation();
-        dcClearHighlights();
+        dcToggleCat(DC_CATS[Number(k) - 1].key);
+      } else if (k === 'escape') {
+        if (!byId('dc-ctx').hidden) { e.preventDefault(); e.stopPropagation(); dcCtxClose(); }
+        else if (dc.findOn) { e.preventDefault(); e.stopPropagation(); dcCloseFind(); }
+        else if (!byId('dc-ai-panel').hidden) { e.preventDefault(); e.stopPropagation(); byId('dc-ai-panel').hidden = true; }
+        else if (dc.hlPattern) { e.preventDefault(); e.stopPropagation(); dcClearHighlights(); }
       }
     });
+    byId('dc-output').addEventListener('contextmenu', function (e) {
+      if (!dc.codeLines.length) { return; }
+      e.preventDefault();
+      dcCtxOpen();
+    });
+    doc.addEventListener('click', function (e) {
+      if (!byId('dc-ctx').hidden && !byId('dc-ctx').contains(e.target)) { dcCtxClose(); }
+    });
+    renderDcCats();
+    renderDcAi();
     byId('btn-start').addEventListener('click', startScan);
     byId('target-path').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); startScan(); }
