@@ -2206,6 +2206,61 @@ async function testDecompile() {
   check('decompile: output renders the returned C#',
     !$('dc-output').hidden && $('dc-output').textContent.includes('checkLogin'));
 
+  // code search over the selected assembly
+  const hls = el => allElements(el).filter(e => e.localName === 'span' && (' ' + e.className + ' ').indexOf(' hl ') >= 0);
+  $('dc-query').value = 'return';
+  $('dc-search-btn').click();
+  const sc = P.last('searchCode');
+  check('search: sends pattern with the assembly and default toggles',
+    sc && sc.args.index === 0 && sc.args.pattern === 'return' && sc.args.regex === false && sc.args.caseSensitive === false);
+  P.reply(sc, {ticket:'tkt-sc-1'});
+  await tick();
+  P.event('aiReply', {ticket:'tkt-sc-1', ok:true, text: JSON.stringify([
+    {Namespace:'Acme.Core',Type:'Acme.Core.DbAccess',Method:'CheckLogin',Token:1,LineNumber:5,MatchedLine:'  return q.Length > 0;',Source:'CSharp',Context:{Before:[],After:[]}},
+    {Namespace:'Acme.Core',Type:'Acme.Core.DbAccess',Method:'GetConn',Token:2,LineNumber:3,MatchedLine:'IL_0002: ret',Source:'IL',Context:{Before:[],After:[]}}
+  ])});
+  await tick();
+  check('search: count shows matches and method total', $('dc-count').textContent === '2 matches in 2 methods');
+  check('search: a result row per match is shown', !$('dc-results').hidden && $('dc-results').children.length === 2);
+  check('search: the matched line highlights the hit', hls($('dc-results')).length >= 1);
+
+  $('dc-results').children[0].click();
+  const dr = P.last('decompile');
+  check('search: clicking a result decompiles its type', dr && dr.args.index === 0 && dr.args.type === 'Acme.Core.DbAccess');
+  P.reply(dr, {ticket:'tkt-sc-2'});
+  await tick();
+  P.event('aiReply', {ticket:'tkt-sc-2', ok:true, text:'return one\nreturn two\nlast return'});
+  await tick();
+  check('search: opened code keeps the search highlight', hls($('dc-output')).length === 3);
+  check('search: clear-highlights becomes available', $('dc-clear').hidden === false);
+
+  P.key($('dc-output'), 'f', {ctrlKey:true});
+  check('find: Ctrl+F opens the inline find bar', $('dc-find-bar').hidden === false);
+  $('dc-find').value = 'return';
+  $('dc-find').dispatchEvent(makeEvent('input'));
+  check('find: counts matches in the current view', $('dc-find-count').textContent === '1 / 3');
+  P.key($('dc-find'), 'Enter');
+  check('find: Enter steps to the next match', $('dc-find-count').textContent === '2 / 3');
+  P.key($('dc-find'), 'Escape');
+  check('find: Escape closes the find bar', $('dc-find-bar').hidden === true);
+
+  check('search: the query is stored in the history dropdown',
+    allElements($('dc-history')).some(o => o.localName === 'option' && o.value === 'return'));
+  $('dc-clear').click();
+  check('search: clear removes highlights and hides the button', hls($('dc-output')).length === 0 && $('dc-clear').hidden === true);
+
+  $('dc-regex').click();
+  check('search: the regex toggle flips aria-pressed', $('dc-regex').getAttribute('aria-pressed') === 'true');
+  $('dc-query').value = '.';
+  $('dc-search-btn').click();
+  const sc2 = P.last('searchCode');
+  check('search: the regex toggle sends regex true', sc2 && sc2.args.regex === true);
+  P.reply(sc2, {ticket:'tkt-sc-3'});
+  await tick();
+  P.event('aiReply', {ticket:'tkt-sc-3', ok:true, text:'[]'});
+  await tick();
+  check('search: empty results report zero', $('dc-count').textContent === '0 matches in 0 methods' && $('dc-results').hidden === true);
+
   $('dc-finding').value = '';
   $('dc-finding').dispatchEvent(makeEvent('change'));
   check('decompile: clearing the finding re-enables the path box', $('dc-path').disabled === false);

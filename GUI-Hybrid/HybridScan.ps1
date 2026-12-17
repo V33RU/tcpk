@@ -1603,30 +1603,36 @@ function Get-HybridAiFinding {
 # Runs one engine AI command off the WinForms thread with the page's AI settings.
 # Returns a ticket; the text follows in an 'aiReply' event.
 function Start-HybridAiReply {
-    param($Context, [hashtable]$CmdArgs, [string]$Command, [hashtable]$Params, [int]$MaxChars = 0)
+    param($Context, [hashtable]$CmdArgs, [string]$Command, [hashtable]$Params, [int]$MaxChars = 0, [switch]$AsJson)
     if (!$Context.EnrichModulePath) { throw 'the TCPK engine is not available' }
     $config = Get-HybridAiConfig $CmdArgs (Get-HybridSavedAi)
     if ($Context.AiReplies.Count -ge 3 -or $Context.EnrichParked.Count -ge 3) { throw 'Other requests are still running. Try again shortly.' }
     $ps = [PowerShell]::Create()
     try {
         # MaxChars > 0 bounds the success text before it crosses the bridge (a whole-module
-        # decompile can be large). 0 leaves AI replies untouched.
+        # decompile can be large). 0 leaves AI replies untouched. AsJson serialises a command
+        # that returns objects (code search) to a JSON array the page can parse.
         [void]$ps.AddScript({
-            param($modulePath, $config, $command, $params, $maxChars)
+            param($modulePath, $config, $command, $params, $maxChars, $asJson)
             $module = Import-Module $modulePath -PassThru -ErrorAction Stop | Where-Object Name -eq TCPK | Select-Object -First 1
             & $module { param($c)
                 $script:TcpkLlmConfig = [pscustomobject]$c
                 $script:TcpkLlmCloudEnabled = [bool]$c.allowCloud
             } $config
             try {
-                $text = [string](& $command @params)
+                if ($asJson) {
+                    $text = ConvertTo-Json -InputObject @(& $command @params) -Depth 8 -Compress
+                    if ($null -eq $text) { $text = '[]' }
+                } else {
+                    $text = [string](& $command @params)
+                }
                 if ($maxChars -gt 0 -and $text.Length -gt $maxChars) {
                     $text = $text.Substring(0, $maxChars) + "`n... (output truncated at $maxChars characters)"
                 }
                 @{ ok = $true; text = $text }
             }
             catch { @{ ok = $false; text = [string]$_.Exception.Message } }
-        }).AddArgument($Context.EnrichModulePath).AddArgument($config).AddArgument($Command).AddArgument($Params).AddArgument($MaxChars)
+        }).AddArgument($Context.EnrichModulePath).AddArgument($config).AddArgument($Command).AddArgument($Params).AddArgument($MaxChars).AddArgument([bool]$AsJson)
         $async = $ps.BeginInvoke()
     } catch { $ps.Dispose(); throw 'Unable to start the request.' }
     $job = @{ Ticket = [guid]::NewGuid().ToString('N'); Start = [datetime]::UtcNow; PowerShell = $ps; Runspace = $null; Async = $async; Disposed = $false; Key = $config.apiKey }
@@ -2295,28 +2301,55 @@ function Get-HybridHandlerTable {
         $search = if ($a.ContainsKey('search')) { ([string]$a['search']).Trim() } else { '' }
         $type   = if ($a.ContainsKey('type'))   { ([string]$a['type']).Trim() }   else { '' }
         if (-not $search -and -not $type) { throw 'enter a symbol to search for, or a full type name' }
-        $installRoot = Get-HybridInstallRoot -Context $ctx -RunDir $t.Dir -Run $t.Run
-        $hasIndex = $a.ContainsKey('index') -and $null -ne $a['index']
-        if ($hasIndex) {
-            $detail = Get-HybridFindingDetail -RunDir $t.Dir -Index ([int]$a['index']) -Module $ctx.Module -Cache $ctx.Cache -EnrichOn (Test-HybridEnrichOn $ctx) -KeepKey (Get-HybridEnrichKey $ctx)
-            $dll = Get-HybridDllFromFinding $detail.file
-            if (-not $dll) { throw 'that finding is not tied to a .NET assembly on disk' }
-            if ($installRoot) { $dll = Assert-HybridFileUnderRoot -Root $installRoot -File $dll }
-        } else {
-            $path = if ($a.ContainsKey('path')) { ([string]$a['path']).Trim() } else { '' }
-            if (-not $path) { throw 'pick a finding or enter an assembly path' }
-            if (-not $installRoot) { throw 'this run has no recorded install folder, so a typed path cannot be checked; pick a finding instead' }
-            if (-not [IO.Path]::IsPathRooted($path)) { $path = [IO.Path]::Combine($installRoot, $path) }
-            $dll = Assert-HybridFileUnderRoot -Root $installRoot -File $path
-        }
-        $ext = [IO.Path]::GetExtension($dll)
-        if ($ext -ine '.dll' -and $ext -ine '.exe') { throw 'only .dll or .exe assemblies can be decompiled' }
-        if (-not [IO.File]::Exists($dll)) { throw 'that assembly was not found on disk' }
+        $dll = Resolve-HybridAssemblyArg -Context $ctx -CmdArgs $a -RunTarget $t
         $params = @{ Dll = $dll; Search = $(if ($search) { $search } else { $type }); Context = 6 }
         if ($type) { $params['Type'] = $type }
         return (Start-HybridAiReply $ctx $a 'Invoke-TcpkDecompile' $params -MaxChars 200000)
     }
+    # Search every method in the same assembly (IL always, C# where the engine is loaded).
+    # Runs off the UI thread; the JSON result array comes back on the aiReply channel.
+    $h['searchCode'] = {
+        param($a, $ctx)
+        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
+        if ($null -eq $t) { throw 'no run is loaded' }
+        $pattern = if ($a.ContainsKey('pattern')) { [string]$a['pattern'] } else { '' }
+        if (-not $pattern.Trim()) { throw 'enter something to search for' }
+        if (-not $a['regex']) { $pattern = [regex]::Escape($pattern) }
+        $dll = Resolve-HybridAssemblyArg -Context $ctx -CmdArgs $a -RunTarget $t
+        $params = @{ AssemblyPath = $dll; Pattern = $pattern; MaxResults = 200; Source = 'Both' }
+        if ($a['caseSensitive']) { $params['CaseSensitive'] = $true }
+        return (Start-HybridAiReply $ctx $a 'Search-TcpkDecompiledCode' $params -AsJson -MaxChars 600000)
+    }
     return $h
+}
+
+# Resolve the .NET assembly a decompile or code-search command targets: the DLL recorded in
+# a finding (index), or a path typed by the page contained to the scanned app folder. Throws
+# a page-safe message on anything invalid. Shared so both commands apply the same containment.
+function Resolve-HybridAssemblyArg {
+    param(
+        [Parameter(Mandatory)][hashtable]$Context,
+        [Parameter(Mandatory)][hashtable]$CmdArgs,
+        [Parameter(Mandatory)][hashtable]$RunTarget
+    )
+    $installRoot = Get-HybridInstallRoot -Context $Context -RunDir $RunTarget.Dir -Run $RunTarget.Run
+    $hasIndex = $CmdArgs.ContainsKey('index') -and $null -ne $CmdArgs['index']
+    if ($hasIndex) {
+        $detail = Get-HybridFindingDetail -RunDir $RunTarget.Dir -Index ([int]$CmdArgs['index']) -Module $Context.Module -Cache $Context.Cache -EnrichOn (Test-HybridEnrichOn $Context) -KeepKey (Get-HybridEnrichKey $Context)
+        $dll = Get-HybridDllFromFinding $detail.file
+        if (-not $dll) { throw 'that finding is not tied to a .NET assembly on disk' }
+        if ($installRoot) { $dll = Assert-HybridFileUnderRoot -Root $installRoot -File $dll }
+    } else {
+        $path = if ($CmdArgs.ContainsKey('path')) { ([string]$CmdArgs['path']).Trim() } else { '' }
+        if (-not $path) { throw 'pick a finding or enter an assembly path' }
+        if (-not $installRoot) { throw 'this run has no recorded install folder, so a typed path cannot be checked; pick a finding instead' }
+        if (-not [IO.Path]::IsPathRooted($path)) { $path = [IO.Path]::Combine($installRoot, $path) }
+        $dll = Assert-HybridFileUnderRoot -Root $installRoot -File $path
+    }
+    $ext = [IO.Path]::GetExtension($dll)
+    if ($ext -ine '.dll' -and $ext -ine '.exe') { throw 'only .dll or .exe assemblies can be decompiled' }
+    if (-not [IO.File]::Exists($dll)) { throw 'that assembly was not found on disk' }
+    return $dll
 }
 
 # --- timer tick and shutdown --------------------------------------------------------------

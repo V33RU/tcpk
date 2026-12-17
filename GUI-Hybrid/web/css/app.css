@@ -597,6 +597,35 @@ tr.frow.selected { background: var(--row-selected); }
   overflow: auto;
   font-size: 0.857rem;
 }
+.dc-searchbar { align-items: flex-end; gap: 8px; margin-top: 10px; }
+.dc-searchbar #dc-query { flex: 1 1 260px; min-width: 180px; }
+.dc-hist-wrap { margin: 0; min-width: 120px; }
+.btn.toggle { min-width: 2.75rem; font-family: Consolas, "Cascadia Mono", monospace; }
+.btn.toggle[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.dc-results { max-height: 260px; overflow: auto; margin: 4px 0; }
+.dc-result {
+  display: block; width: 100%; text-align: left; margin: 3px 0; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 3px; background: var(--input-bg);
+  color: inherit; font: inherit; cursor: pointer;
+}
+.dc-result:hover, .dc-result:focus { background: var(--row-hover); }
+.dc-result .dc-sig { display: block; color: var(--accent-text); font-size: 0.8rem; }
+.dc-result .dc-line {
+  display: block; margin-top: 2px; font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 0.82rem; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.code {
+  background: var(--input-bg); border: 1px solid var(--border); border-radius: 3px;
+  max-height: 420px; overflow: auto; padding: 6px 0; margin: 4px 0; font-size: 0.857rem;
+}
+.code-line { display: flex; gap: 10px; padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.code-line .ln { flex: 0 0 auto; min-width: 3.5em; text-align: right; color: var(--muted); -webkit-user-select: none; user-select: none; }
+.code-line .lc { flex: 1 1 auto; }
+.code-line.line-active { background: var(--row-selected); }
+.hl { background: #ffd23f; color: #121416; border-radius: 2px; }
+.hl.hl-current { outline: 1px solid var(--text); }
+.dc-find { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+.dc-find #dc-find { flex: 1 1 200px; }
 
 .affected { margin: 4px 0; padding-left: 20px; font-size: 0.857rem; overflow-wrap: anywhere; }
 .prove h3 { margin-top: 0; overflow-wrap: anywhere; }

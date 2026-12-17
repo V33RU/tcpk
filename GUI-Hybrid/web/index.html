@@ -616,7 +616,28 @@
           <button type="button" id="dc-run" class="btn">Decompile</button>
         </div>
         <p class="muted wrap-any" id="dc-status" role="status"></p>
-        <pre id="dc-output" class="pre mono" hidden></pre>
+        <div class="dc-searchbar row wrap" role="search">
+          <input id="dc-query" type="text" spellcheck="false" class="mono" placeholder="Search all methods in this assembly" aria-label="Search code">
+          <button type="button" id="dc-regex" class="btn toggle" aria-pressed="false" title="Regular expression">.*</button>
+          <button type="button" id="dc-case" class="btn toggle" aria-pressed="false" title="Case sensitive">Aa</button>
+          <button type="button" id="dc-search-btn" class="btn">Search code</button>
+          <label class="field dc-hist-wrap">Recent
+            <select id="dc-history" aria-label="Recent searches"><option value="">-</option></select>
+          </label>
+        </div>
+        <p class="muted" id="dc-count" role="status"></p>
+        <div id="dc-results" class="dc-results" role="list" hidden></div>
+        <div class="row wrap dc-codebar">
+          <button type="button" id="dc-clear" class="btn" hidden>Clear highlights</button>
+        </div>
+        <div id="dc-find-bar" class="dc-find" hidden>
+          <input id="dc-find" type="text" spellcheck="false" class="mono" placeholder="Find in this view" aria-label="Find in code">
+          <span id="dc-find-count" class="muted"></span>
+          <button type="button" id="dc-find-prev" class="btn" aria-label="Previous match">Prev</button>
+          <button type="button" id="dc-find-next" class="btn" aria-label="Next match">Next</button>
+          <button type="button" id="dc-find-close" class="btn" aria-label="Close find">Close</button>
+        </div>
+        <div id="dc-output" class="code mono" tabindex="0" aria-label="Decompiled code" hidden></div>
       </div>
     </section>
   </main>
