@@ -101,3 +101,56 @@ Describe 'Invoke-TcpkLlmCodeJudgment - leads-only, never overrides deterministic
         }
     }
 }
+
+Describe 'Invoke-TcpkLlmCodeJudgment - evidence-reasoning families (no IL)' {
+
+    BeforeEach {
+        # The evidence path judges from the finding's reported text, so no Cecil and no readable
+        # DLL are required. Prove that by making both unavailable in these tests.
+        Mock -ModuleName TCPK Test-TcpkLlmAvailable { $true }
+        Mock -ModuleName TCPK Test-TcpkCecilAvailable { $false }
+        Mock -ModuleName TCPK Test-TcpkThirdPartyLead { $false }
+    }
+
+    It 'judges each new lead family and never reads IL' -ForEach @(
+        @{ Rule = 'dllsearch.loadlibrary-plantable' }
+        @{ Rule = 'pe-imports.phantom' }
+        @{ Rule = 'electron.bridge-exposes-node' }
+        @{ Rule = 'app-config.connstring-password' }
+    ) {
+        InModuleScope TCPK -Parameters @{ Rule = $Rule } {
+            Mock Get-TcpkMethodIl { throw 'IL must not be extracted on the evidence path' }
+            Mock Invoke-TcpkLlmSkepticVote { [pscustomobject]@{ Tier='Confirmed (LLM)'; Real=2; NotReal=0; Abstain=0; Cast=2; Majority=2; Reasons=@('real: evidence shows it') } }
+            $f = New-TcpkFinding -Module static -RuleId $Rule -Severity HIGH -Title t -File 'c:\app\x.config' -Confidence 'Inferred' -Evidence 'writable=true; plaintext password'
+            $out = $f | Invoke-TcpkLlmCodeJudgment
+            $out.Confidence | Should -Be 'Confirmed (LLM)'
+            Should -Invoke Invoke-TcpkLlmSkepticVote -Times 1 -Exactly
+            Should -Invoke Get-TcpkMethodIl -Times 0 -Exactly
+        }
+    }
+
+    It 'demotes an evidence lead on a not-real majority' {
+        InModuleScope TCPK {
+            Mock Invoke-TcpkLlmSkepticVote { [pscustomobject]@{ Tier='Likely-FP (LLM)'; Real=0; NotReal=2; Abstain=0; Cast=2; Majority=2; Reasons=@('not-real: path not writable') } }
+            $f = New-TcpkFinding -Module static -RuleId 'dllsearch.sideload-candidate' -Severity MEDIUM -Title t -File 'x.dll' -Confidence 'Inferred' -Evidence 'resolves to System32'
+            ($f | Invoke-TcpkLlmCodeJudgment).Confidence | Should -Be 'Likely-FP (LLM)'
+        }
+    }
+
+    It 'leaves an evidence lead as-is when the vote is uncertain' {
+        InModuleScope TCPK {
+            Mock Invoke-TcpkLlmSkepticVote { [pscustomobject]@{ Tier='Uncertain (LLM)'; Real=1; NotReal=1; Abstain=1; Cast=3; Majority=2; Reasons=@() } }
+            $f = New-TcpkFinding -Module static -RuleId 'electron.custom-protocol' -Severity HIGH -Title t -File 'app.exe' -Confidence 'Inferred'
+            ($f | Invoke-TcpkLlmCodeJudgment).Confidence | Should -Be 'Inferred'
+        }
+    }
+
+    It 'never second-guesses a deterministic tier in an evidence family' {
+        InModuleScope TCPK {
+            Mock Invoke-TcpkLlmSkepticVote { throw 'must not be called for a proven finding' }
+            $f = New-TcpkFinding -Module static -RuleId 'dllsearch.loadlibrary-plantable' -Severity HIGH -Title t -File 'x.dll' -Confidence 'Confirmed'
+            ($f | Invoke-TcpkLlmCodeJudgment).Confidence | Should -Be 'Confirmed'
+            Should -Invoke Invoke-TcpkLlmSkepticVote -Times 0 -Exactly
+        }
+    }
+}

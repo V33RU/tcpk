@@ -55,7 +55,7 @@ function Invoke-TcpkLlmCodeJudgment {
         }
         $cecilOk = Test-TcpkCecilAvailable
         if ($llmOk -and -not $cecilOk) {
-            Write-Warning "Mono.Cecil (ILSpy) not found -- cannot extract IL. Findings returned unchanged."
+            Write-Warning "Mono.Cecil (ILSpy) not found -- cannot extract IL. Code-construct leads returned unchanged; evidence-reasoning leads are still judged."
         }
         $systemPrompt = @'
 You are a skeptical senior application-security reviewer performing an ADVERSARIAL second
@@ -94,23 +94,97 @@ Worked examples:
 Reply with ONLY this JSON (no prose, no code fences):
 {"verdict":"real|not-real|uncertain","confidence":"high|medium|low","reason":"one concise sentence grounded in the specific opcodes you saw"}
 '@
+        # Evidence-reasoning skeptic: families whose weakness lives in the reported evidence
+        # (writable path, config value, Electron flag, import resolution), not in method IL.
+        $evidenceRules = '^(dllsearch\.|dll-search\.|pe-imports\.|electron\.|app-config\.)'
+        $evidenceCommon = @'
+
+Use ONLY the evidence text given; never assume a fact it does not state. DEFAULT to 'not-real'
+and answer 'real' only when the evidence itself establishes the weakness.
+Reply with ONLY this JSON (no prose, no code fences):
+{"verdict":"real|not-real|uncertain","confidence":"high|medium|low","reason":"one concise sentence citing the evidence"}
+'@
+        $evidencePrompts = @{
+            dllsearch = @'
+You are a skeptical reviewer doing an ADVERSARIAL second pass over a DLL search-order / planting
+LEAD. The evidence states the resolver verdict, the searched path, and often whether that path is
+user-writable and whether the host runs elevated. Answer 'real' only if the evidence shows a
+user-writable or current-directory / document-directory search path, an unresolved phantom name,
+or a plantable side-load candidate the loader reaches before a trusted copy. Answer 'not-real' if
+the name resolves to a protected system path, the directory is not user-writable, or safe search
+flags (LOAD_LIBRARY_SEARCH_SYSTEM32) are shown. Elevation raises impact but is not required.
+'@
+            peimports = @'
+You are a skeptical reviewer doing an ADVERSARIAL second pass over a native import LEAD. The
+evidence names the imported DLL and the resolver verdict. Answer 'real' only if the evidence shows
+a phantom / unresolved import or a name the loader resolves from a plantable location. Answer
+'not-real' if the evidence shows the import resolves to a known protected system DLL. The mere
+presence of an import name such as LoadLibrary or ShellExecute is not by itself a weakness.
+'@
+            electron = @'
+You are a skeptical reviewer doing an ADVERSARIAL second pass over an Electron hardening LEAD.
+Answer 'real' only if the evidence shows an insecure setting: nodeIntegration enabled (true),
+contextIsolation disabled (false), sandbox disabled, or webSecurity false. Answer 'not-real' if
+the evidence shows the secure value (nodeIntegration false, contextIsolation true) or does not
+state the setting.
+'@
+            config = @'
+You are a skeptical reviewer doing an ADVERSARIAL second pass over a config LEAD. Answer 'real'
+only if the evidence shows a sensitive value stored in plaintext (a password, connection-string
+password, or key) or a debug / development flag enabled in a shipped config. Answer 'not-real' if
+the value is a placeholder, empty, encrypted or DPAPI-protected, or not sensitive.
+'@
+        }
+        $evidenceKey = {
+            param($rid)
+            switch -Regex ($rid) {
+                '^pe-imports\.'               { 'peimports' }
+                '^(dllsearch\.|dll-search\.)' { 'dllsearch' }
+                '^electron\.'                 { 'electron' }
+                '^app-config\.'               { 'config' }
+                default                       { $null }
+            }
+        }
     }
 
     process { foreach ($f in $Findings) { $all.Add($f) } }
 
     end {
         foreach ($f in $all) {
-            # Pass through: LLM/Cecil unavailable, non-code-construct rule, non-lead (a
+            # Pass through: LLM unavailable, a rule in no judged family, a non-lead (a
             # deterministic tier is never second-guessed by the model), or no readable DLL.
-            if (-not $llmOk -or -not $cecilOk) { $f; continue }
-            if ($f.RuleId -notmatch $codeRules) { $f; continue }
+            if (-not $llmOk) { $f; continue }
             # deser.idunno-anticsrf-* leads are leads because of web.config registration or an
             # unreadable image, which the method IL the model sees cannot settle.
-            if ($f.RuleId -like 'deser.idunno-anticsrf-*') { $f; continue }
-            # A third-party lead is a lead because the application's path to the package code is
-            # unproven, which the method IL the model sees cannot settle either.
+            $isCode = ($f.RuleId -match $codeRules) -and ($f.RuleId -notlike 'deser.idunno-anticsrf-*')
+            $isEvidence = (-not $isCode) -and ($f.RuleId -match $evidenceRules)
+            if (-not $isCode -and -not $isEvidence) { $f; continue }
+            # A third-party lead is unproven at the application's path to the package code, which
+            # neither the method IL nor the reported evidence the model sees can settle.
             if (Test-TcpkThirdPartyLead $f) { $f; continue }
             if ("$($f.Confidence)" -notin $leadConf) { $f; continue }
+
+            # Evidence-reasoning path: judge from the finding's reported evidence (writable path,
+            # config value, Electron flag, import resolution). No IL and no DLL read required.
+            if ($isEvidence) {
+                $sys = $evidencePrompts[(& $evidenceKey $f.RuleId)] + $evidenceCommon
+                $verd = $null
+                try { $verd = Invoke-TcpkLlmSkepticVote -System $sys -User (Get-TcpkLlmFindingText $f) -Votes $Votes } catch {
+                    $f.Description = "$($f.Description) [LLM evidence skeptic errored: $($_.Exception.Message)]"
+                    $f; continue
+                }
+                switch ($verd.Tier) {
+                    'Confirmed (LLM)' { $f.Confidence = 'Confirmed (LLM)' }
+                    'Likely-FP (LLM)' { $f.Confidence = 'Likely-FP (LLM)' }
+                    default           { }
+                }
+                $reasonTxt = if ($verd.Reasons.Count) { (($verd.Reasons | Select-Object -First 2) -join ' | ') } else { 'no parseable model reason' }
+                $f.Description = "$($f.Description) [LLM evidence skeptic: $($verd.Real) real / $($verd.NotReal) not-real / $($verd.Abstain) abstain of $($verd.Cast) votes (majority $($verd.Majority)) -> $($verd.Tier). $reasonTxt. Advisory only; deterministic evidence intact; severity unchanged.]"
+                $f; continue
+            }
+
+            # IL (code-construct) path: needs Mono.Cecil and a readable managed image.
+            if (-not $cecilOk) { $f; continue }
             if (-not $f.File -or -not (Test-Path -LiteralPath $f.File)) { $f; continue }
             if ($f.File -notmatch '\.(dll|exe)$') { $f; continue }
 
