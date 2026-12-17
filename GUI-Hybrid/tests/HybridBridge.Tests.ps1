@@ -196,6 +196,8 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             { Read-HybridRunData $TestDrive Example recon } | Should -Throw '*incomplete*'
             [IO.File]::WriteAllText((Join-Path $folder 'findings.json'), '[]')
             (Read-HybridRunData $TestDrive Example recon).text | Should -BeExactly '{"Name":"Demo"}'
+            [IO.File]::WriteAllText((Join-Path $folder 'strings.json'), '{"Urls":["x"]}')
+            (Read-HybridRunData $TestDrive Example strings).text | Should -BeExactly '{"Urls":["x"]}'
             { Read-HybridRunData $TestDrive Example '../profile' } | Should -Throw '*unknown section*'
             { Read-HybridRunData $TestDrive Example signing } | Should -Throw '*signing.json*'
             { Read-HybridRunData $TestDrive '../Example' recon } | Should -Throw

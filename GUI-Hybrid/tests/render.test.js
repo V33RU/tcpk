@@ -1148,6 +1148,25 @@ async function testPage() {
   check('inventory: boolean values retained', tools.reportTable('hardening', [{ DLL:'a', CFG:false }]).rows[0][4] === 'false');
   check('inventory: explicit links only', tools.reportTable('dependencies', {components:[], dependencies:[{ref:'a', dependsOn:['b']}]}).rows[0][1] === 'b');
   check('inventory: SHA-256 displayed', tools.reportTable('sbom', {components:[{name:'x',hashes:[{alg:'SHA-256',content:'abc'}]}]}).rows[0][4] === 'abc');
+  var reconProfile = tools.reportTable('recon', {
+    Name:'App', PrivilegeModel:'asInvoker', Counts:{ Com:2, Pipe:1 },
+    Endpoints:[{ Host:'api.x', Detail:'y [first-party]' }],
+    ListeningPorts:[{ Proto:'TCP', Endpoint:'0.0.0.0:443', Scope:'ALL interfaces' }],
+    UpdateUrls:['u1'], NonProdEndpoints:['staging.x'],
+    ComServers:[{ Title:'{CLSID-1}' }], NamedPipes:[{ Title:'pipeA' }],
+    ProtocolHandlers:[{ Title:'myapp' }], FileAssociations:[{ Title:'.foo' }],
+    ThirdPartySdks:['Sentry'], TlsPosture:['certificate pinning: ABSENT'],
+    _strings:{ Urls:['uu'], RegistryKeys:['HKLM\\x'], Commands:['powershell'] }
+  });
+  var reconLabels = reconProfile.rows.map(function (r) { return r[0]; });
+  function reconHas(label) { return reconLabels.indexOf(label) >= 0; }
+  check('recon: privilege section', reconHas('Privilege model'));
+  check('recon: attack-surface counts', reconHas('Count Com') && reconHas('Count Pipe'));
+  check('recon: network sections', reconHas('Endpoint') && reconHas('Port') && reconHas('Update URL') && reconHas('Non-prod endpoint'));
+  check('recon: com pipe uri assoc sections', reconHas('COM server') && reconHas('Named pipe') && reconHas('URI handler') && reconHas('File association'));
+  check('recon: sdk and tls sections', reconHas('SDK') && reconHas('TLS'));
+  check('recon: interesting strings section', reconHas('URL') && reconHas('Registry key') && reconHas('Command'));
+  check('recon: no strings section when sidecar absent', tools.reportTable('recon', { Name:'App' }).rows.map(function (r) { return r[0]; }).indexOf('URL') < 0);
   var runtimeInfo = tools.reportTable('runtime', {checks:[], processAttached:'SyntheticDesk',attachedPid:42, elevated:true, onlineCve:true}).caption;
   check('inventory: runtime context', runtimeInfo.includes('PID 42') && runtimeInfo.includes('Elevated') && runtimeInfo.includes('Online CVE enabled'));
   check('inventory: name alone does not establish attachment', tools.reportTable('runtime', {checks:[],processAttached:'SyntheticDesk',attachedPid:null}).caption.includes('attachment unconfirmed'));
