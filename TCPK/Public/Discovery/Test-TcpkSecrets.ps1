@@ -57,6 +57,22 @@ function Test-TcpkSecrets {
         Get-Item -LiteralPath $Path
     }
 
+    # A .NET executable keeps its shipped config in a sibling app.exe.config / lib.dll.config.
+    # A single-file -Path to the .exe/.dll would otherwise miss it; add the companion when it
+    # exists. On a directory walk it is already in the set, so dedup by full path.
+    $fileList = [System.Collections.Generic.List[object]]::new()
+    $have = @{}
+    foreach ($x in @($files)) { $fileList.Add($x); $have[$x.FullName.ToLowerInvariant()] = $true }
+    foreach ($x in @($fileList)) {
+        if ($x.Extension.ToLowerInvariant() -in '.exe', '.dll') {
+            $sib = "$($x.FullName).config"
+            if (-not $have.ContainsKey($sib.ToLowerInvariant()) -and (Test-Path -LiteralPath $sib -PathType Leaf)) {
+                try { $fileList.Add((Get-Item -LiteralPath $sib)); $have[$sib.ToLowerInvariant()] = $true } catch {}
+            }
+        }
+    }
+    $files = $fileList
+
     # Scan one decoded text view against every rule, emitting findings. Shared by the
     # full-load path (normal files) and the chunked-streaming path (large files). Reads
     # $rules / $seen / $f from the enclosing scope; $seen dedupes within a file (and across
