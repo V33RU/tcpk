@@ -96,6 +96,7 @@
         'Invoke-TcpkJavaDecompile',
         'Invoke-TcpkJwtAttack',
         'Invoke-TcpkJwtCrack',
+        'Invoke-TcpkLlmCodeAnalysis',
         'Invoke-TcpkLlmCodeJudgment',
         'Invoke-TcpkLlmDeobfuscate',
         'Invoke-TcpkLlmExplain',
