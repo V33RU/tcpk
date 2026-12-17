@@ -2210,16 +2210,23 @@ async function testDecompile() {
     $('dc-path').value === 'C:\\app\\plugins\\Picked.dll' && $('dc-finding').value === '' && $('dc-path').disabled === false);
 
   $('dc-run').click();
-  check('decompile: requires a search or type', !P.last('decompile') && $('dc-status').textContent.includes('symbol'));
+  const mw = P.last('decompile');
+  check('decompile: no type decompiles the whole assembly (path, no type/search)',
+    mw && mw.args.path === 'C:\\app\\plugins\\Picked.dll' && !('type' in mw.args) && !('search' in mw.args)
+    && $('dc-status').textContent.toLowerCase().includes('whole assembly'));
+  P.reply(mw, {ticket:'tkt-dc-0'});
+  await tick();
+  P.event('aiReply', {ticket:'tkt-dc-0', ok:true, text:'public class Whole {}'});
+  await tick();
+  check('decompile: whole-assembly result renders', !$('dc-output').hidden && $('dc-output').textContent.includes('Whole'));
 
   $('dc-finding').value = '0';
   $('dc-finding').dispatchEvent(makeEvent('change'));
   check('decompile: choosing a finding disables the path box', $('dc-path').disabled === true);
-  $('dc-search').value = 'checkLogin';
   $('dc-run').click();
   const m = P.last('decompile');
-  check('decompile: finding mode sends index + search, no path',
-    m && m.args.run === run && m.args.index === 0 && m.args.search === 'checkLogin' && !('path' in m.args));
+  check('decompile: finding mode sends index, no path',
+    m && m.args.run === run && m.args.index === 0 && !('path' in m.args));
   P.reply(m, {ticket:'tkt-dc-1'});
   await tick();
   P.event('aiReply', {ticket:'tkt-dc-1', ok:true, text:'public bool checkLogin() { return true; }'});
@@ -2286,12 +2293,17 @@ async function testDecompile() {
   $('dc-finding').dispatchEvent(makeEvent('change'));
   check('decompile: clearing the finding re-enables the path box', $('dc-path').disabled === false);
   $('dc-path').value = 'plugins\\Other.dll';
-  $('dc-search').value = '';
   $('dc-type').value = 'Other.Thing';
   $('dc-run').click();
   const m2 = P.last('decompile');
   check('decompile: path mode sends path + type, no index',
     m2 && m2.args.path === 'plugins\\Other.dll' && m2.args.type === 'Other.Thing' && !('index' in m2.args));
+  P.reply(m2, {ticket:'tkt-dc-err'});
+  await tick();
+  P.event('aiReply', {ticket:'tkt-dc-err', ok:false, text:'Other.dll is a native file with no .NET metadata, so it cannot be decompiled.'});
+  await tick();
+  check('decompile: a host error shows in the status, not as code',
+    $('dc-output').hidden === true && $('dc-status').textContent.includes('native file'));
 }
 
 (async function main() {

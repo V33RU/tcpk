@@ -598,6 +598,7 @@ tr.frow.selected { background: var(--row-selected); }
   font-size: 0.857rem;
 }
 .dc-searchbar { align-items: flex-end; gap: 8px; margin-top: 10px; }
+.dc-step { font-size: 0.92rem; font-weight: 600; color: var(--muted); margin: 16px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
 .dc-pathrow { align-items: flex-end; gap: 10px; }
 .dc-pathrow .field { flex: 1 1 320px; min-width: 180px; }
 .dc-searchbar #dc-query { flex: 1 1 260px; min-width: 180px; }

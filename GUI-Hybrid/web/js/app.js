@@ -1496,22 +1496,21 @@
       return args;
     }
     function runDecompile() {
-      var search = byId('dc-search').value.trim();
       var type = byId('dc-type').value.trim();
-      if (!search && !type) { R.setText(byId('dc-status'), 'Enter a symbol to search for, or a full type name.'); return; }
       var args = dcTargetArgs(byId('dc-status'));
       if (!args) { return; }
-      if (search) { args.search = search; }
       if (type) { args.type = type; }
       byId('dc-output').hidden = true;
-      R.setText(byId('dc-status'), 'Decompiling...');
+      R.setText(byId('dc-status'), type ? ('Decompiling ' + type + '...') : 'Decompiling the whole assembly...');
       setDisabled(byId('dc-run'), true);
       sendTicketed('decompile', args, function (text) {
         setDisabled(byId('dc-run'), false);
+        var t = str(text);
+        if (t.indexOf('Error:') === 0) { byId('dc-output').hidden = true; R.setText(byId('dc-status'), t.slice(6).trim()); return; }
         R.setText(byId('dc-status'), '');
         dc.hlPattern = null;
         dcCloseFind();
-        dcSetCode(str(text), 0);
+        dcSetCode(t, 0);
       });
     }
     // --- code view -----------------------------------------------------------
