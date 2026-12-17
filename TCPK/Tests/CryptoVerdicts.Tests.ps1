@@ -27,11 +27,14 @@ public class CryptoBad {
   public void HardKeyStr(){ var a = Aes.Create(); a.Key = Encoding.UTF8.GetBytes("hardcodedkey1234"); }
   public void StaticIv(){ var a = Aes.Create(); a.IV = new byte[16]; }
   public void KeyContainer(){ var p = new CspParameters(); p.KeyContainerName = "VendorSetup"; var r = new RSACryptoServiceProvider(p); }
+  public byte[] DpapiUser(byte[] d){ return ProtectedData.Protect(d, null, DataProtectionScope.CurrentUser); }
+  public byte[] DpapiMachine(byte[] d){ return ProtectedData.Protect(d, null, DataProtectionScope.LocalMachine); }
   public void GoodKey(byte[] k){ var a = Aes.Create(); a.Key = k; a.Mode = CipherMode.CBC; }
 }
 '@
         $script:dll = Join-Path $script:work 'CryptoBad.dll'
-        Add-Type -TypeDefinition $cs -OutputAssembly $script:dll -OutputType Library
+        # ProtectedData lives in System.Security.dll, which is not in Add-Type's default reference set.
+        Add-Type -TypeDefinition $cs -OutputAssembly $script:dll -OutputType Library -ReferencedAssemblies 'System.Security'
         $script:v = @(& (Get-Module TCPK) { param($d) Get-TcpkCryptoVerdicts -DllPath $d } $script:dll)
     }
 }
@@ -78,6 +81,15 @@ Describe 'Get-TcpkCryptoVerdicts (IL-proven weak crypto)' {
         $f[0].Severity | Should -Be 'HIGH'
         $f[0].Reason | Should -Match 'VendorSetup'
     }
+    It 'proves DPAPI CurrentUser scope (ldc.i4.0 before ProtectedData.Protect)' {
+        $f = @($script:v | Where-Object { $_.Method -eq 'DpapiUser' -and $_.Kind -eq 'dpapi-currentuser-scope' })
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'MEDIUM'
+        $f[0].Reason | Should -Match 'CurrentUser'
+    }
+    It 'does NOT flag DPAPI LocalMachine scope (precision)' {
+        ($script:v | Where-Object { $_.Method -eq 'DpapiMachine' -and $_.Kind -eq 'dpapi-currentuser-scope' }) | Should -BeNullOrEmpty
+    }
     It 'does NOT flag a variable key + CBC mode (precision)' {
         ($script:v | Where-Object { $_.Method -eq 'GoodKey' }) | Should -BeNullOrEmpty
     }
@@ -86,6 +98,10 @@ Describe 'Get-TcpkCryptoVerdicts (IL-proven weak crypto)' {
         $f.Count | Should -BeGreaterThan 4
         ($f | Where-Object { $_.RuleId -eq 'crypto.hardcoded-key' }) | Should -Not -BeNullOrEmpty
         ($f | Where-Object { $_.RuleId -eq 'crypto.hardcoded-key-container' }) | Should -Not -BeNullOrEmpty
+        $dp = @($f | Where-Object { $_.RuleId -eq 'crypto.dpapi-currentuser-scope' })
+        $dp | Should -Not -BeNullOrEmpty
+        $dp[0].Cwe | Should -Contain 'CWE-522'
+        $dp[0].Cwe | Should -Contain 'CWE-311'
     }
 }
 
@@ -105,6 +121,7 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
         $script:kcMachine = New-Pe 'AppKcMachine.dll' 'var p = new CspParameters { KeyContainerName = "VendorSetup", Flags = CspProviderFlags.UseMachineKeyStore };'
         $script:cred = New-Pe 'AppCred.dll' 'var rsa = new RSACryptoServiceProvider(); var password = GetPassword(); var blob = rsa.Encrypt(password, true);'
         $script:clean = New-Pe 'AppClean.dll' 'var rsa = new RSACryptoServiceProvider(); var blob = rsa.Encrypt(payload, true);'
+        $script:dpapi = New-Pe 'AppDpapi.dll' 'var blob = ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser);'
     }
     AfterAll {
         if ($script:tdir -and (Test-Path -LiteralPath $script:tdir)) {
@@ -138,5 +155,16 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
     }
     It 'does NOT flag local-key-credential-store without a credential name (precision)' {
         (Find-Rule $script:clean 'crypto.local-key-credential-store').Count | Should -Be 0
+    }
+    It 'flags DPAPI CurrentUser scope from a text scan (MEDIUM, CWE-522 + CWE-311)' {
+        $f = Find-Rule $script:dpapi 'crypto.dpapi-currentuser-scope'
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'MEDIUM'
+        $f[0].Confidence | Should -Be 'Inferred'
+        $f[0].Cwe | Should -Contain 'CWE-522'
+        $f[0].Cwe | Should -Contain 'CWE-311'
+    }
+    It 'does NOT flag dpapi-currentuser-scope on a PE with no ProtectedData (precision)' {
+        (Find-Rule $script:clean 'crypto.dpapi-currentuser-scope').Count | Should -Be 0
     }
 }

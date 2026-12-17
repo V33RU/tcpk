@@ -266,12 +266,24 @@ function Test-TcpkCryptoMisuse {
             break
         }
 
+        # ---- crypto.dpapi-currentuser-scope: DPAPI protect/unprotect scoped to the user session ----
+        if ($text.IndexOf('ProtectedData', [StringComparison]::Ordinal) -ge 0 -and
+            $text.IndexOf('DataProtectionScope', [StringComparison]::Ordinal) -ge 0) {
+            New-TcpkFinding -Module 'static' -RuleId 'crypto.dpapi-currentuser-scope' `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
+                -Title "DPAPI data protection scoped to the user session in $($pe.Name)" `
+                -File $pe.FullName -Evidence 'ProtectedData with DataProtectionScope referenced; the CurrentUser scope value is an enum constant, not provable from strings (Get-TcpkCryptoVerdicts confirms it from IL)' -Cwe @('CWE-522','CWE-311') `
+                -Description ('The assembly calls ProtectedData.Protect or Unprotect with a DataProtectionScope. Under DataProtectionScope.CurrentUser any process running as the same user can call Unprotect and recover the data, so the encryption is cosmetic against local code in that session. Same weakness class as a named user key container: encryption is cosmetic when every local process shares the decryption capability. Inferred from a string match; the scope is an enum compiled to a constant, so the IL prover reads ldc.i4.0 to confirm CurrentUser.') `
+                -Fix 'Use DataProtectionScope.LocalMachine with ACLs on the ciphertext file, or use a per-install random key stored in a machine-level key container with explicit CryptoKeySecurity.'
+        }
+
         # ---- 3) IL-PROVEN weak crypto (Confirmed): read the actual construction / constant ----
         # A source-string regex rarely survives compilation (a hardcoded key becomes a
         # newarr + InitializeArray; ECB becomes ldc.i4.2 + set_Mode). Reading the IL proves
         # the construct deterministically, so these are Confirmed (IL), not Inferred.
         foreach ($v in (Get-TcpkCryptoVerdicts -DllPath $pe.FullName)) {
             $meta = switch -Regex ($v.Kind) {
+                'dpapi-currentuser-scope' { @{ cwe = @('CWE-522','CWE-311'); fix = 'Use DataProtectionScope.LocalMachine with ACLs on the ciphertext file, or use a per-install random key stored in a machine-level key container with explicit CryptoKeySecurity.' } }
                 'hardcoded-key-container' { @{ cwe = @('CWE-321','CWE-522'); fix = 'Do not protect credentials with a fixed-name user key container. Use DPAPI with app entropy or the OS credential store; ACL the container (CryptoKeySecurity) if one is required.' } }
                 'hardcoded-key$' { @{ cwe = @('CWE-321','CWE-798'); fix = 'Derive keys per-user (DPAPI / a server secret); never bake a symmetric key into the binary. Rotate the exposed key.' } }
                 'hardcoded-iv'  { @{ cwe = @('CWE-329','CWE-1204'); fix = 'Generate a fresh random IV per encryption and store it with the ciphertext; never a static / all-zero IV.' } }
