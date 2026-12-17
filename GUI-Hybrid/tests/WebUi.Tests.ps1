@@ -22,7 +22,7 @@ BeforeAll {
     $script:IndexText = [System.IO.File]::ReadAllText($script:IndexPath)
     $script:WebFiles = @(Get-ChildItem -LiteralPath $script:WebRoot -Recurse -File)
     $script:Csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
-    $script:Commands = @('getAiProviders', 'getInstalledApps', 'testAi', 'pickTarget', 'detectProcess', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence', 'decompile', 'searchCode')
+    $script:Commands = @('getAiProviders', 'getInstalledApps', 'testAi', 'pickTarget', 'detectProcess', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence', 'decompile', 'searchCode', 'listAssemblies')
     $script:Events = @('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest', 'aiReply')
 
     # Case-sensitive patterns, matched line by line.

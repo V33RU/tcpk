@@ -2188,6 +2188,17 @@ async function testDecompile() {
   check('decompile: picker lists only assemblies', $('dc-finding').children.length === 3);
   check('decompile: picker label drops the line suffix', $('dc-finding').children[1].textContent.indexOf('Acme.Core.dll') === 0);
 
+  $('dc-scan').click();
+  const sa = P.last('listAssemblies');
+  check('decompile: scan requests the target assemblies', sa && sa.args.run === run);
+  P.reply(sa, {root:'C:\\app', items:['Acme.Core.dll', 'plugins\\Other.dll']});
+  await tick();
+  check('decompile: scan fills the assembly dropdown', $('dc-asm').children.length === 3);
+  $('dc-asm').value = 'plugins\\Other.dll';
+  $('dc-asm').dispatchEvent(makeEvent('change'));
+  check('decompile: picking an assembly fills the path and clears the finding',
+    $('dc-path').value === 'plugins\\Other.dll' && $('dc-finding').value === '');
+
   $('dc-run').click();
   check('decompile: requires a search or type', !P.last('decompile') && $('dc-status').textContent.includes('symbol'));
 

@@ -1448,6 +1448,28 @@
       R.replace(sel, opts);
       byId('dc-path').disabled = false;
     }
+    // Scan the loaded run's target folder for managed assemblies, so the DLL can be picked
+    // from a list instead of only a finding or a hand-typed path.
+    function dcScan() {
+      var run = (S.tri && S.tri.run) ? S.tri.run : '';
+      var args = {};
+      if (run) { args.run = run; }
+      R.setText(byId('dc-status'), 'Scanning the target for assemblies...');
+      setDisabled(byId('dc-scan'), true);
+      bridge.request('listAssemblies', args).then(function (r) {
+        setDisabled(byId('dc-scan'), false);
+        var items = (r && Array.isArray(r.items)) ? r.items : [];
+        var opts = [h('option', { value: '' }, items.length ? ('Pick one of ' + items.length + ' assemblies') : 'No assemblies found')];
+        for (var i = 0; i < items.length; i++) { opts.push(h('option', { value: str(items[i]) }, str(items[i]))); }
+        R.replace.apply(R, [byId('dc-asm')].concat(opts));
+        R.setText(byId('dc-status'), items.length
+          ? (items.length + ' assembly(ies) under ' + str(r.root) + '. Pick one, then Decompile or Search code.')
+          : 'No .NET assemblies under the target folder.');
+      }, function (err) {
+        setDisabled(byId('dc-scan'), false);
+        R.setText(byId('dc-status'), 'Scan failed. ' + errText(err));
+      });
+    }
     // The assembly selection shared by Decompile and Search code. Returns the common
     // args (run plus index or path), or null after writing a message to msgEl.
     function dcTargetArgs(msgEl) {
@@ -2695,6 +2717,11 @@
     bridge.on('aiReply', onAiReply);
     byId('dc-run').addEventListener('click', runDecompile);
     byId('dc-finding').addEventListener('change', function () { byId('dc-path').disabled = !!byId('dc-finding').value; });
+    byId('dc-scan').addEventListener('click', dcScan);
+    byId('dc-asm').addEventListener('change', function () {
+      var v = byId('dc-asm').value;
+      if (v) { byId('dc-finding').value = ''; byId('dc-path').value = v; byId('dc-path').disabled = false; }
+    });
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });
     byId('dc-regex').addEventListener('click', function () { dcToggle(byId('dc-regex')); });
