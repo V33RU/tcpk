@@ -97,6 +97,7 @@
         'Invoke-TcpkJwtAttack',
         'Invoke-TcpkJwtCrack',
         'Invoke-TcpkLlmCodeJudgment',
+        'Invoke-TcpkLlmDeobfuscate',
         'Invoke-TcpkLlmExplain',
         'Invoke-TcpkLlmNarrative',
         'Invoke-TcpkLlmQuery',
