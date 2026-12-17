@@ -4758,10 +4758,12 @@ $decCodeBox = New-Object System.Windows.Forms.Panel; $decCodeBox.Dock = 'Fill'; 
 $decCodeBar = New-Object System.Windows.Forms.Panel; $decCodeBar.Dock = 'Top'; $decCodeBar.Height = 30
 $btnDecIl = New-Object System.Windows.Forms.Button; $btnDecIl.Text = 'IL'; $btnDecIl.Location = New-Object System.Drawing.Point(0, 2); $btnDecIl.Size = New-Object System.Drawing.Size(60, 24)
 $btnDecCs = New-Object System.Windows.Forms.Button; $btnDecCs.Text = 'Decompile C#'; $btnDecCs.Location = New-Object System.Drawing.Point(66, 2); $btnDecCs.Size = New-Object System.Drawing.Size(120, 24)
-$btnDecHex = New-Object System.Windows.Forms.Button; $btnDecHex.Text = 'Open in Hex'; $btnDecHex.Location = New-Object System.Drawing.Point(192, 2); $btnDecHex.Size = New-Object System.Drawing.Size(104, 24); $btnDecHex.Enabled = $false
-$chkDecWrap = New-Object System.Windows.Forms.CheckBox; $chkDecWrap.Text = 'Wrap'; $chkDecWrap.Checked = $true; $chkDecWrap.Location = New-Object System.Drawing.Point(304, 5); $chkDecWrap.Size = New-Object System.Drawing.Size(60, 20)
-$lblDecCodeHint = New-Object System.Windows.Forms.Label; $lblDecCodeHint.Text = 'IL via Mono.Cecil; C# via bundled ILSpy engine (no install). Native PE shows analysis, not IL.'; $lblDecCodeHint.Location = New-Object System.Drawing.Point(372, 2); $lblDecCodeHint.Size = New-Object System.Drawing.Size(700, 24); $lblDecCodeHint.TextAlign = 'MiddleLeft'
-$decCodeBar.Controls.Add($btnDecIl); $decCodeBar.Controls.Add($btnDecCs); $decCodeBar.Controls.Add($btnDecHex); $decCodeBar.Controls.Add($chkDecWrap); $decCodeBar.Controls.Add($lblDecCodeHint)
+$btnDecSearch = New-Object System.Windows.Forms.Button; $btnDecSearch.Text = 'Search Code'; $btnDecSearch.Location = New-Object System.Drawing.Point(192, 2); $btnDecSearch.Size = New-Object System.Drawing.Size(104, 24)
+$btnDecClear = New-Object System.Windows.Forms.Button; $btnDecClear.Text = 'Clear highlights'; $btnDecClear.Location = New-Object System.Drawing.Point(302, 2); $btnDecClear.Size = New-Object System.Drawing.Size(120, 24); $btnDecClear.Enabled = $false
+$btnDecHex = New-Object System.Windows.Forms.Button; $btnDecHex.Text = 'Open in Hex'; $btnDecHex.Location = New-Object System.Drawing.Point(428, 2); $btnDecHex.Size = New-Object System.Drawing.Size(104, 24); $btnDecHex.Enabled = $false
+$chkDecWrap = New-Object System.Windows.Forms.CheckBox; $chkDecWrap.Text = 'Wrap'; $chkDecWrap.Checked = $true; $chkDecWrap.Location = New-Object System.Drawing.Point(540, 5); $chkDecWrap.Size = New-Object System.Drawing.Size(60, 20)
+$lblDecCodeHint = New-Object System.Windows.Forms.Label; $lblDecCodeHint.Text = 'IL via Mono.Cecil; C# via bundled ILSpy engine (no install). Native PE shows analysis, not IL.'; $lblDecCodeHint.Location = New-Object System.Drawing.Point(606, 2); $lblDecCodeHint.Size = New-Object System.Drawing.Size(560, 24); $lblDecCodeHint.TextAlign = 'MiddleLeft'
+$decCodeBar.Controls.Add($btnDecIl); $decCodeBar.Controls.Add($btnDecCs); $decCodeBar.Controls.Add($btnDecSearch); $decCodeBar.Controls.Add($btnDecClear); $decCodeBar.Controls.Add($btnDecHex); $decCodeBar.Controls.Add($chkDecWrap); $decCodeBar.Controls.Add($lblDecCodeHint)
 # Staged by Load-DecAssembly when the selection turns out to be native, so the operator can
 # go straight to the bytes instead of retyping the path into the Hex tab.
 $btnDecHex.Add_Click({
@@ -5107,6 +5109,7 @@ function Show-DecIl {
         } catch { }
     }
     $txtDecCode.Select(0, 0); $txtDecCode.SelectionStart = 0; $txtDecCode.ScrollToCaret()
+    Apply-DecHighlight
 }
 
 # --- wire events ---
@@ -5206,9 +5209,230 @@ $btnDecCs.Add_Click({
         $idx = $txtDecCode.Find($m.Name)
         if ($idx -ge 0) { $txtDecCode.Select($idx, $m.Name.Length); $txtDecCode.ScrollToCaret() }
         else { $txtDecCode.SelectionStart = 0; $txtDecCode.ScrollToCaret() }
+        Apply-DecHighlight
         $lblDecStatus.Text = "Decompiled $declType to C#."
     } catch { $txtDecCode.Text = "Decompile failed: $($_.Exception.Message)"; $lblDecStatus.Text = 'Decompile failed.' }
 })
+
+# --- code search across all methods (engine: Search-TcpkDecompiledCode) ----------------
+# The search runs on a background runspace (a whole-assembly C# decompile can take seconds)
+# and reports back through a timer, exactly like the AI jobs. A yellow highlight of the
+# pattern persists across method views until Clear highlights or Escape.
+$script:DecHlPattern = $null
+$script:DecHlRegex = $false
+$script:DecHlCase = $false
+$script:DecSearchHistory = New-Object 'System.Collections.Generic.List[string]'
+$script:DecSearchForm = $null
+$script:DecSearchLv = $null
+$script:DecSearchBtn = $null
+$script:DecSearchStatus = $null
+$script:DecSearchQuery = $null
+$script:DecSearchRegex = $null
+$script:DecSearchCase = $null
+$script:DecSearchJob = $null
+
+# Paint every match of the stored pattern yellow. Capped so a pathological pattern on a huge
+# type cannot lock the UI thread; leaves the caret where it was.
+function Apply-DecHighlight {
+    if (-not $script:DecHlPattern) { return }
+    $text = $txtDecCode.Text
+    if (-not $text) { return }
+    $opts = [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+    if (-not $script:DecHlCase) { $opts = $opts -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase }
+    $src = if ($script:DecHlRegex) { $script:DecHlPattern } else { [regex]::Escape($script:DecHlPattern) }
+    $rx = $null
+    try { $rx = New-Object System.Text.RegularExpressions.Regex ($src, $opts) } catch { return }
+    $keepStart = $txtDecCode.SelectionStart; $keepLen = $txtDecCode.SelectionLength
+    $yellow = [System.Drawing.Color]::FromArgb(255, 210, 63)
+    $black = [System.Drawing.Color]::FromArgb(20, 20, 20)
+    $n = 0
+    foreach ($m in $rx.Matches($text)) {
+        if ($m.Length -le 0) { continue }
+        $txtDecCode.Select($m.Index, $m.Length)
+        $txtDecCode.SelectionBackColor = $yellow
+        $txtDecCode.SelectionColor = $black
+        $n++
+        if ($n -ge 5000) { break }
+    }
+    $txtDecCode.Select($keepStart, $keepLen)
+    $btnDecClear.Enabled = $true
+}
+
+function Clear-DecHighlight {
+    $script:DecHlPattern = $null
+    $text = $txtDecCode.Text
+    if ($text) {
+        $keepStart = $txtDecCode.SelectionStart; $keepLen = $txtDecCode.SelectionLength
+        $txtDecCode.Select(0, $text.Length)
+        $txtDecCode.SelectionBackColor = $txtDecCode.BackColor
+        $txtDecCode.Select($keepStart, $keepLen)
+    }
+    $btnDecClear.Enabled = $false
+}
+$btnDecClear.Add_Click({ Clear-DecHighlight })
+$txtDecCode.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) { Clear-DecHighlight } })
+
+# Jump the main code view to a search result: decompile its type, scroll to the method, and
+# reapply the highlight so the hit stands out.
+function Navigate-DecToResult($r) {
+    if (-not $r -or -not $script:DecDllPath) { return }
+    $tabs.SelectedTab = $tabDec
+    $declType = "$($r.Type)"
+    $method = "$($r.Method)"
+    $lblDecStatus.Text = "Loading $declType..."
+    $txtDecCode.Text = "Decompiling $declType to C#..."; [System.Windows.Forms.Application]::DoEvents()
+    try {
+        $res = Invoke-TcpkDecompile -Dll $script:DecDllPath -Search $method -Type $declType -Context 10 3>$null
+        if (-not $res -or -not "$res".Trim()) { $res = "(no C# produced for '$declType'. Try the IL button on the method.)" }
+        $txtDecCode.Text = "$res"
+        $idx = -1
+        if ($method -and $method -ne '.ctor' -and $method -ne '.cctor') { $idx = $txtDecCode.Find($method) }
+        if ($idx -lt 0) { $idx = 0 }
+        $txtDecCode.Select($idx, 0); $txtDecCode.ScrollToCaret()
+        Apply-DecHighlight
+        $lblDecStatus.Text = "Decompiled $declType ($method)."
+    } catch { $txtDecCode.Text = "Decompile failed: $($_.Exception.Message)"; $lblDecStatus.Text = 'Decompile failed.' }
+}
+
+# Runs in a worker runspace: import the module and call the search cmdlet. A literal (non
+# regex) pattern is escaped here, matching the hybrid GUI.
+$script:DecSearchWorker = {
+    param($psd1, $dll, $pattern, $useRegex, $caseSensitive)
+    try {
+        Import-Module $psd1 -Force
+        $p = if ($useRegex) { $pattern } else { [regex]::Escape($pattern) }
+        $rows = @(Search-TcpkDecompiledCode -AssemblyPath $dll -Pattern $p -CaseSensitive:([bool]$caseSensitive) -MaxResults 500)
+        @{ ok = $true; rows = $rows }
+    } catch {
+        @{ ok = $false; text = "$($_.Exception.Message)" }
+    }
+}
+
+function Populate-DecSearchResults($res) {
+    $lv = $script:DecSearchLv
+    if (-not $lv) { return }
+    $lv.BeginUpdate(); $lv.Items.Clear()
+    if (-not $res -or -not $res.ok) {
+        $msg = if ($res -and $res.text) { "$($res.text)" } else { 'no result' }
+        if ($script:DecSearchStatus) { $script:DecSearchStatus.Text = "Search failed: $msg" }
+        $lv.EndUpdate(); return
+    }
+    $rows = @($res.rows)
+    $methods = @{}
+    foreach ($r in $rows) {
+        if (-not $r) { continue }
+        $it = New-Object System.Windows.Forms.ListViewItem ("$($r.Type)")
+        [void]$it.SubItems.Add("$($r.Method)")
+        [void]$it.SubItems.Add("$($r.Source)")
+        [void]$it.SubItems.Add("$($r.LineNumber)")
+        [void]$it.SubItems.Add((("$($r.MatchedLine)") -replace '\s+', ' ').Trim())
+        $it.Tag = $r
+        [void]$lv.Items.Add($it)
+        $methods["$($r.Type)::$($r.Method)"] = 1
+    }
+    $lv.EndUpdate()
+    if ($script:DecSearchStatus) {
+        $script:DecSearchStatus.Text = ("{0} match(es) in {1} method(s)" -f $rows.Count, $methods.Keys.Count)
+    }
+}
+
+$script:DecSearchTimer = New-Object System.Windows.Forms.Timer
+$script:DecSearchTimer.Interval = 250
+$script:DecSearchTimer.Add_Tick({
+    if (-not $script:DecSearchJob -or -not $script:DecSearchJob.Handle.IsCompleted) { return }
+    $script:DecSearchTimer.Stop()
+    $job = $script:DecSearchJob; $script:DecSearchJob = $null
+    $res = $null
+    try { $res = @($job.PS.EndInvoke($job.Handle)) | Select-Object -Last 1 } catch { $res = @{ ok = $false; text = "$($_.Exception.Message)" } }
+    try { $job.PS.Dispose() } catch { }
+    if ($script:DecSearchBtn) { $script:DecSearchBtn.Enabled = $true }
+    Populate-DecSearchResults $res
+})
+
+function Run-DecSearch {
+    if (-not $script:DecDllPath) { $script:DecSearchStatus.Text = 'Load a .NET assembly in the Decompiler tab first.'; return }
+    if ($script:DecSearchJob) { return }
+    $q = "$($script:DecSearchQuery.Text)".Trim()
+    if (-not $q) { $script:DecSearchStatus.Text = 'Enter something to search for.'; return }
+    $useRegex = [bool]$script:DecSearchRegex.Checked
+    $useCase = [bool]$script:DecSearchCase.Checked
+    $script:DecHlPattern = $q; $script:DecHlRegex = $useRegex; $script:DecHlCase = $useCase
+    $h = $script:DecSearchHistory
+    [void]$h.Remove($q); $h.Insert(0, $q)
+    while ($h.Count -gt 10) { $h.RemoveAt($h.Count - 1) }
+    $script:DecSearchQuery.Items.Clear()
+    foreach ($x in $h) { [void]$script:DecSearchQuery.Items.Add($x) }
+    $script:DecSearchQuery.Text = $q
+    $script:DecSearchStatus.Text = 'Searching...'
+    $script:DecSearchBtn.Enabled = $false
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript($script:DecSearchWorker).AddArgument($tcpkPsd1).AddArgument($script:DecDllPath).AddArgument($q).AddArgument($useRegex).AddArgument($useCase)
+    $handle = $ps.BeginInvoke()
+    $script:DecSearchJob = @{ PS = $ps; Handle = $handle }
+    $script:DecSearchTimer.Start()
+}
+
+function Show-DecSearchForm {
+    if ($script:DecSearchForm -and -not $script:DecSearchForm.IsDisposed) {
+        $script:DecSearchQuery.Items.Clear()
+        foreach ($x in $script:DecSearchHistory) { [void]$script:DecSearchQuery.Items.Add($x) }
+        $script:DecSearchForm.Show(); $script:DecSearchForm.BringToFront()
+        return
+    }
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Search decompiled code'
+    $f.Size = New-Object System.Drawing.Size(820, 480)
+    $f.StartPosition = 'CenterParent'
+    $f.ShowInTaskbar = $false
+    $f.MinimizeBox = $false
+
+    $cmb = New-Object System.Windows.Forms.ComboBox
+    $cmb.Location = New-Object System.Drawing.Point(12, 12); $cmb.Size = New-Object System.Drawing.Size(470, 24)
+    $cmb.DropDownStyle = 'DropDown'; $cmb.Font = New-Object System.Drawing.Font('Consolas', 9)
+    foreach ($x in $script:DecSearchHistory) { [void]$cmb.Items.Add($x) }
+    $f.Controls.Add($cmb)
+
+    $chkR = New-Object System.Windows.Forms.CheckBox; $chkR.Text = 'Regex'; $chkR.Location = New-Object System.Drawing.Point(494, 14); $chkR.Size = New-Object System.Drawing.Size(66, 20)
+    $f.Controls.Add($chkR)
+    $chkC = New-Object System.Windows.Forms.CheckBox; $chkC.Text = 'Case sensitive'; $chkC.Location = New-Object System.Drawing.Point(566, 14); $chkC.Size = New-Object System.Drawing.Size(120, 20)
+    $f.Controls.Add($chkC)
+    $btn = New-Object System.Windows.Forms.Button; $btn.Text = 'Search'; $btn.Location = New-Object System.Drawing.Point(698, 10); $btn.Size = New-Object System.Drawing.Size(96, 27)
+    $f.Controls.Add($btn)
+
+    $lbl = New-Object System.Windows.Forms.Label; $lbl.Location = New-Object System.Drawing.Point(12, 42); $lbl.Size = New-Object System.Drawing.Size(782, 18)
+    $lbl.Text = 'IL is always searched; C# too when the decompiler engine is loaded. Double-click a result to open it.'
+    $f.Controls.Add($lbl)
+
+    $lv = New-Object System.Windows.Forms.ListView
+    $lv.Location = New-Object System.Drawing.Point(12, 64); $lv.Size = New-Object System.Drawing.Size(782, 372)
+    $lv.Anchor = 'Top,Bottom,Left,Right'
+    $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.GridLines = $true; $lv.MultiSelect = $false
+    $lv.Font = New-Object System.Drawing.Font('Consolas', 9)
+    [void]$lv.Columns.Add('Type', 230)
+    [void]$lv.Columns.Add('Method', 150)
+    [void]$lv.Columns.Add('Src', 50)
+    [void]$lv.Columns.Add('Line', 50)
+    [void]$lv.Columns.Add('Match', 260)
+    $f.Controls.Add($lv)
+
+    $script:DecSearchQuery = $cmb
+    $script:DecSearchRegex = $chkR
+    $script:DecSearchCase = $chkC
+    $script:DecSearchBtn = $btn
+    $script:DecSearchStatus = $lbl
+    $script:DecSearchLv = $lv
+
+    $btn.Add_Click({ Run-DecSearch })
+    $cmb.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $e.SuppressKeyPress = $true; Run-DecSearch } })
+    $lv.Add_DoubleClick({ if ($script:DecSearchLv.SelectedItems.Count -gt 0) { Navigate-DecToResult $script:DecSearchLv.SelectedItems[0].Tag } })
+    # Hide rather than dispose so the window (and its history) can be reopened, but only when
+    # the operator closes it; let the app shutdown (owner closing) dispose it normally.
+    $f.Add_FormClosing({ param($s, $e) if ($e.CloseReason -eq [System.Windows.Forms.CloseReason]::UserClosing) { $e.Cancel = $true; $s.Hide() } })
+
+    $script:DecSearchForm = $f
+    $f.Show($form)
+}
+$btnDecSearch.Add_Click({ Show-DecSearchForm })
 
 # ================= TAB: Process Monitor (live watch + activity capture) =================
 # One tab, two clickable modes sharing a target picker + console:
