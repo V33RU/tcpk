@@ -20,7 +20,7 @@ Describe 'Finding AI commands' {
     BeforeEach { Set-Ai }
 
     It 'are exported' {
-        foreach ($n in 'Invoke-TcpkLlmDeobfuscate', 'Invoke-TcpkLlmExplain', 'Invoke-TcpkLlmNarrative', 'Invoke-TcpkLlmQuery', 'Invoke-TcpkLlmRemediate', 'Invoke-TcpkLlmSummary') { Get-Command $n -Module TCPK | Should -Not -BeNullOrEmpty }
+        foreach ($n in 'Invoke-TcpkLlmDeobfuscate', 'Invoke-TcpkLlmExplain', 'Invoke-TcpkLlmNarrative', 'Invoke-TcpkLlmQuery', 'Invoke-TcpkLlmRemediate', 'Invoke-TcpkLlmSummary', 'Invoke-TcpkLlmTriage') { Get-Command $n -Module TCPK | Should -Not -BeNullOrEmpty }
     }
 
     It 'masks <Text>' -ForEach @(
@@ -273,6 +273,108 @@ Describe 'Invoke-TcpkLlmRemediate coverage' {
             Mock Invoke-TcpkLlm { $script:sys = $System; 'advice' }
             [void](Invoke-TcpkLlmRemediate -Finding @{ Title = 'x'; Cwe = 'CWE-89' })
             $script:sys | Should -Not -Match '(?i)owasp|sans|nist|mitre'
+        }
+    }
+}
+
+Describe 'Invoke-TcpkLlmTriage coverage' {
+
+    It 'throws when AI is not enabled' {
+        InModuleScope TCPK {
+            $script:TcpkLlmConfig = [pscustomobject]@{ enabled = $false }
+            { Invoke-TcpkLlmTriage -Findings @(@{ Confidence = 'Inferred'; RuleId = 'r'; Title = 't' }) } | Should -Throw '*not enabled*'
+        }
+    }
+
+    It 'triages only Inferred/Unverified leads and returns a row each' {
+        Set-Ai
+        InModuleScope TCPK {
+            Mock Invoke-TcpkLlm {
+                $res = foreach ($m in [regex]::Matches($User, '(?m)^(\d+)\.([^\r\n]*)')) {
+                    $id = [int]$m.Groups[1].Value
+                    $dismiss = $m.Groups[2].Value -match 'NOISE'
+                    [pscustomobject]@{ id = $id; decision = $(if ($dismiss) { 'dismiss' } else { 'keep' }); confidence = 80; reason = "row $id" }
+                }
+                [pscustomobject]@{ results = $res }
+            }
+            $find = @(
+                @{ Confidence = 'Inferred';      RuleId = 'dllsearch.x'; Severity = 'HIGH';   Title = 'lead one';    File = 'a.dll'; Evidence = 'e1' }
+                @{ Confidence = 'Unverified';    RuleId = 'scheme.y';    Severity = 'MEDIUM'; Title = 'lead NOISE';  File = 'b.exe'; Evidence = 'e2' }
+                @{ Confidence = 'Confirmed (IL)';RuleId = 'crypto.z';    Severity = 'HIGH';   Title = 'proven';      File = 'c.dll'; Evidence = 'e3' }
+            )
+            $r = @(Invoke-TcpkLlmTriage -Findings $find)
+            $r.Count | Should -Be 2
+            ($r | Where-Object { $_.RuleId -eq 'crypto.z' }) | Should -BeNullOrEmpty
+            ($r | Where-Object { $_.RuleId -eq 'dllsearch.x' }).Decision | Should -Be 'keep'
+            ($r | Where-Object { $_.RuleId -eq 'scheme.y' }).Decision | Should -Be 'dismiss'
+            ($r | Where-Object { $_.RuleId -eq 'dllsearch.x' }).Confidence | Should -Be 80
+        }
+    }
+
+    It 'returns empty when there are no leads' {
+        Set-Ai
+        InModuleScope TCPK {
+            Mock Invoke-TcpkLlm { throw 'should not be called' }
+            @(Invoke-TcpkLlmTriage -Findings @(@{ Confidence = 'Confirmed (IL)'; RuleId = 'r'; Title = 't' })).Count | Should -Be 0
+            Should -Invoke Invoke-TcpkLlm -Times 0 -Exactly
+        }
+    }
+
+    It 'keeps every lead by default when the batch call fails' {
+        Set-Ai
+        InModuleScope TCPK {
+            Mock Invoke-TcpkLlm { throw 'backend down' }
+            $r = @(Invoke-TcpkLlmTriage -Findings @(
+                @{ Confidence = 'Inferred'; RuleId = 'pe-imports.a'; Severity = 'LOW'; Title = 't1'; File = 'x.dll'; Evidence = 'e' }
+                @{ Confidence = 'Inferred'; RuleId = 'devcomm.b';    Severity = 'LOW'; Title = 't2'; File = 'y.dll'; Evidence = 'e' }
+            ))
+            $r.Count | Should -Be 2
+            ($r | ForEach-Object { $_.Decision }) | Should -Not -Contain 'dismiss'
+            ($r[0].Reason) | Should -Match 'triage unavailable'
+        }
+    }
+
+    It 'keeps a lead the model omits from the results' {
+        Set-Ai
+        InModuleScope TCPK {
+            Mock Invoke-TcpkLlm { [pscustomobject]@{ results = @([pscustomobject]@{ id = 0; decision = 'dismiss'; confidence = 90; reason = 'fp' }) } }
+            $r = @(Invoke-TcpkLlmTriage -Findings @(
+                @{ Confidence = 'Inferred'; RuleId = 'callsites.a'; Severity = 'LOW'; Title = 't1'; File = 'x.dll'; Evidence = 'e' }
+                @{ Confidence = 'Inferred'; RuleId = 'callsites.b'; Severity = 'LOW'; Title = 't2'; File = 'y.dll'; Evidence = 'e' }
+            ))
+            $r[0].Decision | Should -Be 'dismiss'
+            $r[1].Decision | Should -Be 'keep'
+            $r[1].Reason | Should -Match 'triage unavailable'
+        }
+    }
+
+    It 'splits into multiple batches when the rows exceed the budget' {
+        Set-Ai
+        InModuleScope TCPK {
+            Mock Get-TcpkLlmPromptBudget { 90 }
+            Mock Invoke-TcpkLlm {
+                $res = foreach ($m in [regex]::Matches($User, '(?m)^(\d+)\.([^\r\n]*)')) {
+                    $id = [int]$m.Groups[1].Value
+                    $dismiss = $m.Groups[2].Value -match 'NOISE'
+                    [pscustomobject]@{ id = $id; decision = $(if ($dismiss) { 'dismiss' } else { 'keep' }); confidence = 80; reason = "row $id" }
+                }
+                [pscustomobject]@{ results = $res }
+            }
+            $find = 1..4 | ForEach-Object { @{ Confidence = 'Inferred'; RuleId = "fam$_.rule"; Severity = 'HIGH'; Title = ('T' * 60); File = "f$_.dll"; Evidence = 'e' } }
+            $r = @(Invoke-TcpkLlmTriage -Findings $find)
+            $r.Count | Should -Be 4
+            ($r | Where-Object { $_.RuleId -eq 'fam1.rule' }).Decision | Should -Be 'keep'
+            Should -Invoke Invoke-TcpkLlm -Times 2 -Because 'rows over the budget must split into more than one batch'
+        }
+    }
+
+    It 'masks a secret in a lead before it is sent' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:usr = ''
+            Mock Invoke-TcpkLlm { $script:usr = $User; [pscustomobject]@{ results = @() } }
+            [void](Invoke-TcpkLlmTriage -Findings @(@{ Confidence = 'Inferred'; RuleId = 'secret.x'; Severity = 'HIGH'; Title = 'k'; File = 'x.dll'; Evidence = 'password=hunter2abc' }))
+            $script:usr | Should -Not -Match 'hunter2abc'
         }
     }
 }
