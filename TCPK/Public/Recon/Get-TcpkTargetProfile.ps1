@@ -386,10 +386,15 @@ function Get-TcpkTargetProfile {
     $protoHandlers = _Find '^(protocol-handler|msix\.protocol-handler)$' | ForEach-Object {
         [pscustomobject]@{ Title = $_.Title; Detail = $_.Evidence }
     }
-    # COM servers
-    $comServers = _Find '^(com\.|msix\.com-server$)' | ForEach-Object {
-        [pscustomobject]@{ Title = $_.Title; Detail = $_.Evidence }
-    }
+    # COM servers the target app registers, hosts, or references. The machine-wide DCOM
+    # defaults from Test-TcpkComMachineDefaults (HKLM\SOFTWARE\Microsoft\Ole EnableDCOM and
+    # the machine-default Launch/Access SDDL) are OS-wide policy that exists on every box,
+    # not a COM server of this app, so they are excluded from the recon COM list and count.
+    # They remain in the findings output under their own com.* rule ids.
+    $comMachineWide = @('com.enable-dcom-network', 'com.machine-default-perms-weak', 'com.machine-default-absent')
+    $comServers = _Find '^(com\.|msix\.com-server$)' |
+        Where-Object { $comMachineWide -notcontains "$($_.RuleId)" } |
+        ForEach-Object { [pscustomobject]@{ Title = $_.Title; Detail = $_.Evidence } }
     # Named pipes
     $namedPipes = _Find '^pipe\.exists$' | ForEach-Object {
         [pscustomobject]@{ Title = $_.Title; Detail = $_.Evidence }
