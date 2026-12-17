@@ -1603,9 +1603,12 @@ function Get-HybridAiFinding {
 # Runs one engine AI command off the WinForms thread with the page's AI settings.
 # Returns a ticket; the text follows in an 'aiReply' event.
 function Start-HybridAiReply {
-    param($Context, [hashtable]$CmdArgs, [string]$Command, [hashtable]$Params, [int]$MaxChars = 0, [switch]$AsJson)
+    param($Context, [hashtable]$CmdArgs, [string]$Command, [hashtable]$Params, [int]$MaxChars = 0, [switch]$AsJson, [switch]$NoAi)
     if (!$Context.EnrichModulePath) { throw 'the TCPK engine is not available' }
-    $config = Get-HybridAiConfig $CmdArgs (Get-HybridSavedAi)
+    # NoAi runs a deterministic engine command (decompile, code search) off the UI thread and
+    # returns on the same channel. It needs no provider, model, key or consent, so the AI
+    # config and its model-name check are skipped.
+    $config = if ($NoAi) { @{} } else { Get-HybridAiConfig $CmdArgs (Get-HybridSavedAi) }
     if ($Context.AiReplies.Count -ge 3 -or $Context.EnrichParked.Count -ge 3) { throw 'Other requests are still running. Try again shortly.' }
     $ps = [PowerShell]::Create()
     try {
@@ -2306,7 +2309,7 @@ function Get-HybridHandlerTable {
         $params = @{ Dll = $dll; Context = 6 }
         if ($search) { $params['Search'] = $search }
         if ($type)   { $params['Type']   = $type }
-        return (Start-HybridAiReply $ctx $a 'Invoke-TcpkDecompile' $params -MaxChars 200000)
+        return (Start-HybridAiReply $ctx $a 'Invoke-TcpkDecompile' $params -MaxChars 200000 -NoAi)
     }
     # Search every method in the same assembly (IL always, C# where the engine is loaded).
     # Runs off the UI thread; the JSON result array comes back on the aiReply channel.
@@ -2319,7 +2322,7 @@ function Get-HybridHandlerTable {
         $dll = Resolve-HybridAssemblyArg -Context $ctx -CmdArgs $a -RunTarget $t
         $params = @{ AssemblyPath = $dll; Pattern = $pattern; MaxResults = 200; Source = 'Both' }
         if ($a['caseSensitive']) { $params['CaseSensitive'] = $true }
-        return (Start-HybridAiReply $ctx $a 'Search-TcpkDecompiledCode' $params -AsJson -MaxChars 600000)
+        return (Start-HybridAiReply $ctx $a 'Search-TcpkDecompiledCode' $params -AsJson -MaxChars 600000 -NoAi)
     }
     # List the managed .NET assemblies under the scanned target folder so the page can pick
     # one to decompile or search, instead of only a finding's DLL or a hand-typed path. Paths
