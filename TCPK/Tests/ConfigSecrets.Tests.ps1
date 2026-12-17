@@ -75,3 +75,98 @@ Describe 'Hardcoded config secrets (appSettings)' {
         } finally { [IO.Directory]::Delete($dir, $true) }
     }
 }
+
+Describe 'Hardcoded config secrets (applicationSettings, bare token, custom XML)' {
+
+    It 'flags a secret in an applicationSettings <setting><value>' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-cfg-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            $cfg = @'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <applicationSettings>
+    <MyApp.Properties.Settings>
+      <setting name="ApiKey" serializeAs="String"><value>sk-abc123DEADBEEF456789xyz</value></setting>
+      <setting name="SmtpPassword" serializeAs="String"><value>P@ssw0rd!2345</value></setting>
+      <setting name="Theme" serializeAs="String"><value>Dark</value></setting>
+    </MyApp.Properties.Settings>
+  </applicationSettings>
+</configuration>
+'@
+            Set-Content -LiteralPath (Join-Path $dir 'app.exe.config') -Value $cfg -Encoding UTF8
+            $f = @(Test-TcpkSecrets -Path $dir | Where-Object { $_.RuleId -eq 'secrets.config-applicationsetting-secret' })
+            $f.Count | Should -Be 2
+            ($f | Where-Object { $_.Evidence -match 'sk-abc123DEADBEEF456789xyz' }) | Should -Not -BeNullOrEmpty
+            ($f | Where-Object { $_.Evidence -match 'Dark' }) | Should -BeNullOrEmpty
+        } finally { [IO.Directory]::Delete($dir, $true) }
+    }
+
+    It 'flags a bare token key in appSettings without double-flagging access/auth tokens' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-cfg-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            $cfg = @'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <appSettings>
+    <add key="SessionToken" value="abc123DEADBEEFtok99value" />
+    <add key="AccessToken" value="ownedByExistingRule12345" />
+    <add key="TokenTimeoutSeconds" value="120" />
+  </appSettings>
+</configuration>
+'@
+            Set-Content -LiteralPath (Join-Path $dir 'app.exe.config') -Value $cfg -Encoding UTF8
+            $all = @(Test-TcpkSecrets -Path $dir)
+            $tok = @($all | Where-Object { $_.RuleId -eq 'secrets.config-appsetting-token' })
+            $tok.Count | Should -Be 1
+            $tok[0].Evidence | Should -Match 'abc123DEADBEEFtok99value'
+            # the access-token value is owned by config-hardcoded-secret; the new rule must not double it
+            ($tok | Where-Object { $_.Evidence -match 'ownedByExistingRule' }) | Should -BeNullOrEmpty
+            # the numeric value is not a credential
+            ($tok | Where-Object { $_.Evidence -match '120' }) | Should -BeNullOrEmpty
+        } finally { [IO.Directory]::Delete($dir, $true) }
+    }
+
+    It 'flags a credential in a custom XML element and leaves the username alone' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-cfg-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            $cfg = @'
+<?xml version="1.0" encoding="utf-8"?>
+<DeviceConfig>
+  <Credentials>
+    <Username>admin</Username>
+    <Password>S3cr3tP@ss123</Password>
+  </Credentials>
+  <ClientSecret>oauthClientSecret9988</ClientSecret>
+</DeviceConfig>
+'@
+            Set-Content -LiteralPath (Join-Path $dir 'device.config') -Value $cfg -Encoding UTF8
+            $f = @(Test-TcpkSecrets -Path $dir | Where-Object { $_.RuleId -eq 'secrets.config-xml-credential-element' })
+            ($f | Where-Object { $_.Evidence -match 'S3cr3tP@ss123' }) | Should -Not -BeNullOrEmpty
+            ($f | Where-Object { $_.Evidence -match 'oauthClientSecret9988' }) | Should -Not -BeNullOrEmpty
+            ($f | Where-Object { $_.Evidence -match 'admin' }) | Should -BeNullOrEmpty
+        } finally { [IO.Directory]::Delete($dir, $true) }
+    }
+
+    It 'scans the companion .exe.config when -Path is the executable itself' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-cfg-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            $exe = Join-Path $dir 'MyApp.exe'
+            [IO.File]::WriteAllText($exe, 'MZ placeholder, not a real PE')
+            $cfg = @'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <appSettings>
+    <add key="SmtpPassword" value="Comp@nionP@ss55" />
+  </appSettings>
+</configuration>
+'@
+            Set-Content -LiteralPath ($exe + '.config') -Value $cfg -Encoding UTF8
+            $ids = @(Test-TcpkSecrets -Path $exe | ForEach-Object { "$($_.RuleId)" })
+            $ids | Should -Contain 'secrets.config-hardcoded-secret'
+        } finally { [IO.Directory]::Delete($dir, $true) }
+    }
+}
