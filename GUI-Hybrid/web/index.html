@@ -597,12 +597,18 @@
     <section id="view-decompile" class="view" role="tabpanel" aria-labelledby="h-decompile" hidden>
       <h2 id="h-decompile" tabindex="-1">Decompiler</h2>
       <div class="panel">
-        <p class="muted">Decompile a .NET assembly to C#. Browse to a .dll or .exe, then Decompile it or search its code.</p>
+        <p class="muted">Decompile a .NET assembly to C#. Browse to a .dll or .exe, pick a type (or the whole assembly), then Decompile. You can also search its code.</p>
         <div class="row wrap dc-pathrow">
           <label class="field">Assembly
             <input id="dc-path" type="text" spellcheck="false" readonly placeholder="Browse to a .dll or .exe...">
           </label>
           <button type="button" id="dc-browse" class="btn">Browse...</button>
+        </div>
+        <div class="row wrap dc-pathrow">
+          <label class="field">Type
+            <select id="dc-type-list" aria-label="Type to decompile"><option value="">Browse to an assembly first</option></select>
+          </label>
+          <input id="dc-type-filter" type="text" spellcheck="false" class="mono dc-type-filter" placeholder="Filter types..." aria-label="Filter types">
           <button type="button" id="dc-run" class="btn">Decompile</button>
         </div>
         <p class="muted wrap-any" id="dc-status" role="status"></p>

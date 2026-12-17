@@ -1425,20 +1425,55 @@
     // Decompiler tab state. codeLines holds the C# currently in the view; hlPattern
     // is the persistent search highlight; the find.* fields drive the inline find bar.
     var dc = { results: [], history: [], codeLines: [], activeLine: 0, hlPattern: null,
-      searchRe: null, hlSpans: [], findOn: false, findIdx: 0 };
+      searchRe: null, hlSpans: [], findOn: false, findIdx: 0, types: [] };
+    var DC_TYPE_CAP = 2000;
     function dcDll(file) {
       var f = str(file).trim().replace(/:\d+(:\d+)?$/, '');
       return /\.(dll|exe)$/i.test(f) ? f : '';
     }
-    // Open the host file dialog to choose any .dll or .exe, then show it in the path box.
+    // Open the host file dialog to choose any .dll or .exe, then load its type list.
     // No scan needs to be loaded; the chosen file can live anywhere on disk.
     function dcBrowse() {
       bridge.request('pickTarget', { kind: 'file' }).then(function (d) {
         if (d && typeof d.path === 'string' && d.path) {
           byId('dc-path').value = d.path;
-          R.setText(byId('dc-status'), '');
+          byId('dc-type-filter').value = '';
+          dcLoadTypes();
         }
       }, function (err) { R.setText(byId('dc-status'), errText(err)); });
+    }
+    // Read the managed types in the browsed assembly and fill the type picker. A native or
+    // unreadable file reports a plain message here instead of failing later.
+    function dcLoadTypes() {
+      var path = byId('dc-path').value.trim();
+      if (!path) { return; }
+      dc.types = [];
+      R.replace(byId('dc-type-list'), [h('option', { value: '' }, 'Reading types...')]);
+      R.setText(byId('dc-status'), 'Reading the assembly...');
+      bridge.request('listTypes', { path: path }).then(function (r) {
+        dc.types = (r && Array.isArray(r.types)) ? r.types : [];
+        dcFillTypes('');
+        R.setText(byId('dc-status'), (r && r.name ? r.name : 'Assembly') + ': ' + dc.types.length + ' type' + (dc.types.length === 1 ? '' : 's') + '. Pick one, or decompile the whole assembly.');
+      }, function (err) {
+        dc.types = [];
+        R.replace(byId('dc-type-list'), [h('option', { value: '' }, 'No types')]);
+        R.setText(byId('dc-status'), errText(err));
+      });
+    }
+    // Build the type dropdown: the whole assembly first, then the (optionally filtered)
+    // types, capped so a huge assembly stays responsive.
+    function dcFillTypes(filter) {
+      var f = str(filter).toLowerCase();
+      var opts = [h('option', { value: '' }, '(whole assembly)')];
+      var shown = 0, matched = 0;
+      for (var i = 0; i < dc.types.length; i++) {
+        var name = str(dc.types[i]);
+        if (f && name.toLowerCase().indexOf(f) < 0) { continue; }
+        matched++;
+        if (shown < DC_TYPE_CAP) { opts.push(h('option', { value: name }, name)); shown++; }
+      }
+      if (matched > shown) { opts.push(h('option', { value: '', disabled: true }, '... ' + (matched - shown) + ' more, type to filter')); }
+      R.replace(byId('dc-type-list'), opts);
     }
     // The assembly selection shared by Decompile and Search code: the browsed path.
     function dcTargetArgs(msgEl) {
@@ -1449,8 +1484,10 @@
     function runDecompile() {
       var args = dcTargetArgs(byId('dc-status'));
       if (!args) { return; }
+      var type = byId('dc-type-list').value;
+      if (type) { args.type = type; }
       byId('dc-output').hidden = true;
-      R.setText(byId('dc-status'), 'Decompiling the whole assembly...');
+      R.setText(byId('dc-status'), type ? ('Decompiling ' + type + '...') : 'Decompiling the whole assembly...');
       setDisabled(byId('dc-run'), true);
       sendTicketed('decompile', args, function (text) {
         setDisabled(byId('dc-run'), false);
@@ -2678,6 +2715,7 @@
     bridge.on('aiReply', onAiReply);
     byId('dc-run').addEventListener('click', runDecompile);
     byId('dc-browse').addEventListener('click', dcBrowse);
+    byId('dc-type-filter').addEventListener('input', function () { dcFillTypes(byId('dc-type-filter').value); });
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });
     byId('dc-regex').addEventListener('click', function () { dcToggle(byId('dc-regex')); });

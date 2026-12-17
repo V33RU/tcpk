@@ -2311,6 +2311,16 @@ function Get-HybridHandlerTable {
         if ($type)   { $params['Type']   = $type }
         return (Start-HybridAiReply $ctx $a 'Invoke-TcpkDecompile' $params -MaxChars 200000 -NoAi)
     }
+    # List the managed types in the chosen assembly so the page can show a type picker.
+    # Runs in the host (Cecil is fast); Resolve-HybridAssemblyArg rejects native files with a
+    # clear message before we get here.
+    $h['listTypes'] = {
+        param($a, $ctx)
+        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
+        $dll = Resolve-HybridAssemblyArg -Context $ctx -CmdArgs $a -RunTarget $t
+        $types = @(& $ctx.Module { param($p) Get-TcpkDecompileTypeList -Dll $p } $dll)
+        return @{ name = [IO.Path]::GetFileName($dll); count = $types.Count; types = $types }
+    }
     # Search every method in the same assembly (IL always, C# where the engine is loaded).
     # Runs off the UI thread; the JSON result array comes back on the aiReply channel.
     $h['searchCode'] = {

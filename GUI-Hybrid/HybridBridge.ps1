@@ -274,6 +274,11 @@ function Get-HybridCommandSpec {
             regex         = @{ Type = 'bool'; Required = $false; Default = $false }
             caseSensitive = @{ Type = 'bool'; Required = $false; Default = $false }
         }
+        listTypes = @{
+            run   = $run
+            index = @{ Type = 'int'; Required = $false; Min = 0 }
+            path  = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
+        }
         listAssemblies = @{ run = $run }
     }
     foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary') {
