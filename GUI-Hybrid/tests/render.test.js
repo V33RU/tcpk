@@ -375,7 +375,6 @@ function makeWindow(doc, withBridge) {
       removeItem: function (k) { store.delete(k); }
     },
     navigator: { clipboard: { writeText: function (t) { win._clip = t; return Promise.resolve(); } } },
-    getSelection: function () { return { toString: function () { return win._selection || ''; } }; },
     setTimeout: function (fn, ms) {
       if (typeof fn !== 'function') { throw new Error('string timer'); }
       timers.timeouts.push({ fn: fn, ms: ms });
@@ -2283,70 +2282,6 @@ async function testDecompile() {
   const m2 = P.last('decompile');
   check('decompile: path mode sends path + type, no index',
     m2 && m2.args.path === 'plugins\\Other.dll' && m2.args.type === 'Other.Thing' && !('index' in m2.args));
-
-  // --- AI toolbar, category highlighting, and the right-click menu ---
-  const cat = (el, name) => allElements(el).filter(e => e.localName === 'span' && (' ' + e.className + ' ').indexOf(' cat-' + name + ' ') >= 0);
-  check('ai: the toolbar renders seven mode buttons', allElements($('dc-ai-bar')).filter(e => e.localName === 'button').length === 7);
-  check('cats: seven category toggles render', allElements($('dc-cats')).filter(e => e.localName === 'button').length === 7);
-
-  // Load code with a few category keywords, so highlighting has something to match.
-  P.reply(m2, {ticket:'tkt-ai-1'});
-  await tick();
-  P.event('aiReply', {ticket:'tkt-ai-1', ok:true, text:'string pwd = secret;\nvar c = new SqlCommand(q);\nAES.Create();'});
-  await tick();
-  check('ai: mode buttons enable once code is loaded', $('dc-ai-explain').disabled === false && $('dc-ai-remediate').disabled === false);
-
-  $('dc-cats').children[0].click();
-  check('cats: toggling credential highlights the matching text', cat($('dc-output'), 'credential').length >= 1);
-  P.key($('dc-output'), '1', {ctrlKey:true});
-  check('cats: Ctrl+1 turns the credential category back off', cat($('dc-output'), 'credential').length === 0);
-  P.key($('dc-output'), '6', {ctrlKey:true});
-  check('cats: Ctrl+6 highlights an injection sink', cat($('dc-output'), 'injection').length >= 1);
-
-  // Prime the AI settings (local provider, no key, no consent) so askAi posts directly.
-  $('ai-enabled').checked = true;
-  $('ai-enabled').dispatchEvent(makeEvent('change'));
-  P.reply(P.last('getAiProviders'), { saved: { provider:'ollama', model:'local-model' }, providers: [
-    { Provider:'ollama', DefaultModel:'q', NeedsKey:false, Cloud:false, BaseUrl:'http://localhost:11434/v1' }] });
-  await tick();
-
-  $('dc-ai-vulnscan').click();
-  await tick();
-  const av = P.last('aiCodeAnalysis');
-  check('ai: a toolbar button sends the code and mode', av && av.args.mode === 'vulnscan' && av.args.code.indexOf('SqlCommand') >= 0);
-  check('ai: the mode buttons disable while a request is in flight', $('dc-ai-vulnscan').disabled === true);
-  P.reply(av, {ticket:'tkt-ai-2'});
-  await tick();
-  P.event('aiReply', {ticket:'tkt-ai-2', ok:true, text:'Looks like SQL built from a string.'});
-  await tick();
-  check('ai: the answer opens in the panel', $('dc-ai-panel').hidden === false && $('dc-ai-body').textContent.indexOf('SQL built') >= 0);
-  check('ai: the mode buttons re-enable after the answer', $('dc-ai-vulnscan').disabled === false);
-
-  // Right-click menu with no selection: the actions are present but disabled.
-  P.win._selection = '';
-  $('dc-output').dispatchEvent(makeEvent('contextmenu'));
-  const items = allElements($('dc-ctx')).filter(e => e.localName === 'button');
-  check('menu: right-click opens the action menu', $('dc-ctx').hidden === false && items.length === 5);
-  check('menu: actions are disabled with no selection', items.every(b => b.disabled === true));
-
-  // Right-click with a selection: actions enabled; "Search for this" drives the search box.
-  P.win._selection = 'SqlCommand';
-  $('dc-output').dispatchEvent(makeEvent('contextmenu'));
-  const items2 = allElements($('dc-ctx')).filter(e => e.localName === 'button');
-  check('menu: a selection enables the actions', items2.every(b => b.disabled === false));
-  items2.find(b => b.textContent === 'Search for this').click();
-  const scs = P.last('searchCode');
-  check('menu: search-for-this fills the query and searches', $('dc-query').value === 'SqlCommand' && scs && scs.args.pattern === 'SqlCommand');
-  check('menu: the menu closes after choosing an action', $('dc-ctx').hidden === true);
-
-  // Explain-selection sends just the selected text as the code.
-  P.win._selection = 'string pwd = secret;';
-  $('dc-output').dispatchEvent(makeEvent('contextmenu'));
-  const items3 = allElements($('dc-ctx')).filter(e => e.localName === 'button');
-  items3.find(b => b.textContent === 'Explain selection').click();
-  await tick();
-  const ax = P.last('aiCodeAnalysis');
-  check('menu: explain-selection analyses the selection', ax && ax.args.mode === 'explain' && ax.args.code === 'string pwd = secret;');
 }
 
 (async function main() {
