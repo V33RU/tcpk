@@ -487,13 +487,56 @@
     }
     if (view === 'recon') {
       if (!isObj(data) || !data.Name) { throw new Error('Expected profile.json.'); }
-      var rows = ['Name','Version','Publisher','Architecture','AppType','Runtime','RuntimeDetail',
-        'UiFrameworks','MainExecutable','PackageFullName','InstallPath'].map(function (key) {
-          return [key, value(data[key])];
+      var rows = [];
+      function add(label, v) { var s = value(v); if (s !== '') { rows.push([label, s]); } }
+      function addEach(label, arr, fmt) {
+        if (!Array.isArray(arr)) { return; }
+        arr.forEach(function (item) {
+          var s = fmt ? fmt(item) : value(item);
+          if (s !== '') { rows.push([label, s]); }
         });
-      rows.push(['Signature', value(data.Signature && data.Signature.Status)]);
-      rows.push(['Signer', value(data.Signature && data.Signature.Subject)]);
-      return { headers: ['Property','Saved value'], rows: rows, caption: 'Identity recorded at scan time' };
+      }
+      function title(c) { return isObj(c) ? value(c.Title) : value(c); }
+      ['Name','Version','Publisher','Architecture','AppType','Runtime','RuntimeDetail',
+        'UiFrameworks','MainExecutable','PackageFullName','InstallPath'].forEach(function (key) { add(key, data[key]); });
+      var sig = data.Signature;
+      add('Signature', sig && sig.Status);
+      add('Signer', sig && sig.Subject);
+      add('Cert thumbprint', sig && sig.Thumbprint);
+      add('Cert expires', sig && (sig.Expires || sig.NotAfter));
+      add('Cert issuer', sig && sig.Issuer);
+      add('Privilege model', data.PrivilegeModel);
+      if (isObj(data.Counts)) {
+        Object.keys(data.Counts).forEach(function (k) {
+          var n = data.Counts[k];
+          if (n != null && n !== '') { rows.push(['Count ' + k, String(n)]); }
+        });
+      }
+      addEach('Endpoint', data.Endpoints, function (e) {
+        return isObj(e) ? ((e.Host ? e.Host + ' ' : '') + value(e.Detail)).trim() : value(e);
+      });
+      addEach('Port', data.ListeningPorts, function (p) {
+        return isObj(p) ? (value(p.Proto) + ' ' + value(p.Endpoint) + (p.Scope ? ' (' + value(p.Scope) + ')' : '')).trim() : value(p);
+      });
+      addEach('Update URL', data.UpdateUrls);
+      addEach('Non-prod endpoint', data.NonProdEndpoints);
+      addEach('COM server', data.ComServers, title);
+      addEach('Named pipe', data.NamedPipes, title);
+      addEach('URI handler', data.ProtocolHandlers, title);
+      addEach('File association', data.FileAssociations, title);
+      addEach('SDK', data.ThirdPartySdks);
+      addEach('TLS', data.TlsPosture);
+      var strings = data._strings;
+      if (isObj(strings)) {
+        addEach('URL', strings.Urls);
+        addEach('File path', strings.FilePaths);
+        addEach('Registry key', strings.RegistryKeys);
+        addEach('IP address', strings.IpAddresses);
+        addEach('Email', strings.Emails);
+        addEach('Command', strings.Commands);
+        addEach('Interesting', strings.Interesting);
+      }
+      return { headers: ['Property','Value'], rows: rows, caption: 'Recon profile and attack surface recorded at scan time' };
     }
     if (view === 'sbom') {
       if (!Array.isArray(data.components)) { throw new Error('Expected a CycloneDX component list.'); }
@@ -901,6 +944,17 @@
           name === 'dependencies' ? graphs.dependencies(box, data, state, run, renderInventory) :
           renderInventory(box, reportTable(name, data), run, state);
         if (positions[name] && !byId('main').scrollTop) byId('main').scrollTop = positions[name];
+        if (name === 'recon') {
+          // Interesting strings are a sidecar; fetch best-effort and re-render if present.
+          bridge.request('getRunData', { run: run, section: 'strings' }).then(function (sreply) {
+            if (token !== reportRequest) { return; }
+            var sdata;
+            try { sdata = JSON.parse(sreply.text); } catch (e) { return; }
+            if (!isObj(sdata)) { return; }
+            data._strings = sdata;
+            activeFilter = renderInventory(box, reportTable('recon', data), run, state);
+          }, function () { return; });
+        }
       }).catch(function (error) {
         if (token === reportRequest) { R.setText(box, 'Cannot display this report. ' + errText(error)); }
       });
