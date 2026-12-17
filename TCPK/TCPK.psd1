@@ -101,6 +101,7 @@
         'Invoke-TcpkLlmExplain',
         'Invoke-TcpkLlmNarrative',
         'Invoke-TcpkLlmQuery',
+        'Invoke-TcpkLlmRemediate',
         'Invoke-TcpkLlmSummary',
         'Invoke-TcpkLogoutProbe',
         'Invoke-TcpkManagedCarve',

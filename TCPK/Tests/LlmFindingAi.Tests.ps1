@@ -20,7 +20,7 @@ Describe 'Finding AI commands' {
     BeforeEach { Set-Ai }
 
     It 'are exported' {
-        foreach ($n in 'Invoke-TcpkLlmDeobfuscate', 'Invoke-TcpkLlmExplain', 'Invoke-TcpkLlmNarrative', 'Invoke-TcpkLlmQuery', 'Invoke-TcpkLlmSummary') { Get-Command $n -Module TCPK | Should -Not -BeNullOrEmpty }
+        foreach ($n in 'Invoke-TcpkLlmDeobfuscate', 'Invoke-TcpkLlmExplain', 'Invoke-TcpkLlmNarrative', 'Invoke-TcpkLlmQuery', 'Invoke-TcpkLlmRemediate', 'Invoke-TcpkLlmSummary') { Get-Command $n -Module TCPK | Should -Not -BeNullOrEmpty }
     }
 
     It 'masks <Text>' -ForEach @(
@@ -237,6 +237,42 @@ Describe 'Invoke-TcpkLlmDeobfuscate coverage' {
             Mock Invoke-TcpkLlm { $script:usr = $User; 'hints' }
             [void](Invoke-TcpkLlmDeobfuscate -Code ('A' * ((Get-TcpkLlmPromptBudget) + 500)))
             $script:usr | Should -Match '\[cut\]'
+        }
+    }
+}
+
+Describe 'Invoke-TcpkLlmRemediate coverage' {
+
+    It 'throws when AI is not enabled' {
+        InModuleScope TCPK {
+            $script:TcpkLlmConfig = [pscustomobject]@{ enabled = $false }
+            { Invoke-TcpkLlmRemediate -Finding @{ Title = 'x' } } | Should -Throw '*not enabled*'
+        }
+    }
+
+    It 'sends the finding with the remediation sections and the CWE, and masks secrets' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:sys = ''; $script:usr = ''
+            Mock Invoke-TcpkLlm { $script:sys = $System; $script:usr = $User; 'advice' }
+            $f = @{ Title = 'Hardcoded key'; RuleId = 'secret.literal'; Severity = 'HIGH'; Cwe = 'CWE-798'; Evidence = 'apiKey=hunter2abc' }
+            Invoke-TcpkLlmRemediate -Finding $f | Should -Be 'advice'
+            Should -Invoke Invoke-TcpkLlm -Times 1 -Exactly
+            $script:sys | Should -Match 'WHAT TO FIX'
+            $script:sys | Should -Match 'SECURE PATTERN'
+            $script:usr | Should -Match 'CWE-798'
+            $script:usr | Should -Match 'Hardcoded key'
+            $script:usr | Should -Not -Match 'hunter2abc'
+        }
+    }
+
+    It 'does not name a security organisation in its instructions' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:sys = ''
+            Mock Invoke-TcpkLlm { $script:sys = $System; 'advice' }
+            [void](Invoke-TcpkLlmRemediate -Finding @{ Title = 'x'; Cwe = 'CWE-89' })
+            $script:sys | Should -Not -Match '(?i)owasp|sans|nist|mitre'
         }
     }
 }

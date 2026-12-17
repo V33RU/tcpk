@@ -520,6 +520,14 @@ function testRenderers() {
   if (deobBtn) { deobBtn.click(); }
   check('detail: Deobfuscate button names deobfuscateFinding', obfAsked.join() === 'deobfuscateFinding');
 
+  // Remediate button is on every finding, like Explain and Attack narrative.
+  var remAsked = [];
+  var detRem = A.renderDetail(hostileDetail(0), { onAi: function (cmd) { remAsked.push(cmd); } });
+  var remBtn = allElements(detRem).filter(function (e) { return e.localName === 'button' && e.textContent === 'Remediate'; })[0];
+  check('detail: every finding shows a Remediate button', !!remBtn);
+  if (remBtn) { remBtn.click(); }
+  check('detail: Remediate button names remediateFinding', remAsked.join() === 'remediateFinding');
+
   // prove
   var prove = A.renderProve(hostileDetail(0), { onCopy: function () {} });
   var proveEls = allElements(prove);
