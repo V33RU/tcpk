@@ -307,6 +307,39 @@ function Test-TcpkCryptoMisuse {
             break
         }
 
+        # ---- secrets.hardcoded-oauth-client-secret: high-entropy literal near an OAuth endpoint ----
+        # The named client_secret="literal" shape is the secrets.json rule; this is the complementary
+        # signal: a string-heap literal (which is what an ldstr constant decodes to) sitting next to an
+        # OAuth endpoint, entropy-gated so endpoint URLs and resource strings do not match.
+        $oauthRx = '(?i)(/token|/authorize|/oauth|oauth2|openid[-_]?connect|\.well-known)'
+        if ([regex]::IsMatch($text, $oauthRx)) {
+            $litRx = '["'']([A-Za-z0-9\-_.+/=]{20,200})["'']'
+            $done = $false
+            foreach ($om in [regex]::Matches($text, $oauthRx)) {
+                if ($done) { break }
+                $wStart = [Math]::Max(0, $om.Index - 500)
+                $w = $text.Substring($wStart, [Math]::Min(1000, $text.Length - $wStart))
+                foreach ($lm in [regex]::Matches($w, $litRx)) {
+                    $val = $lm.Groups[1].Value
+                    if ($val -match '(?i)^(https?|ftp|www\.)' -or $val -match '/') { continue }   # a URL/path, not a secret
+                    if ($val -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { continue }   # GUID = client/tenant id
+                    if ($val -match '(?i)(example|your[-_]|placeholder|sample|dummy|changeme|redacted|xxxx)') { continue }
+                    # the named client_secret= shape belongs to the secrets.json rule; skip it here
+                    $pStart = [Math]::Max(0, $lm.Index - 24)
+                    if ($w.Substring($pStart, $lm.Index - $pStart) -match '(?i)client[_]?(secret|id)') { continue }
+                    if ((Get-TcpkShannonEntropy -Text $val) -lt 3.6) { continue }
+                    $red = $val.Substring(0, [Math]::Min(6, $val.Length)) + '...' + " (len=$($val.Length))"
+                    New-TcpkFinding -Module 'static' -RuleId 'secrets.hardcoded-oauth-client-secret' `
+                        -Severity 'HIGH' -Confidence 'Inferred' `
+                        -Title "High-entropy literal near an OAuth endpoint in $($pe.Name)" `
+                        -File $pe.FullName -Evidence "literal near an OAuth endpoint: $red" -Cwe @('CWE-798','CWE-522') `
+                        -Description ('A high-entropy string literal sits within 500 chars of an OAuth endpoint marker (/token, /authorize, oauth, openid-connect). That is the shape of an OAuth client secret hardcoded in the binary. Inferred from co-location and entropy, not a proven live credential; URLs, GUIDs (client/tenant ids) and placeholders are excluded.') `
+                        -Fix 'Move OAuth client secrets to a secure vault or environment variable. For public clients (desktop/mobile apps), use PKCE with no client secret instead of a confidential client flow.'
+                    $done = $true; break
+                }
+            }
+        }
+
         # ---- 3) IL-PROVEN weak crypto (Confirmed): read the actual construction / constant ----
         # A source-string regex rarely survives compilation (a hardcoded key becomes a
         # newarr + InitializeArray; ECB becomes ldc.i4.2 + set_Mode). Reading the IL proves
