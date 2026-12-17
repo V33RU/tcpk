@@ -2320,6 +2320,18 @@ function Get-HybridHandlerTable {
         if ($a['caseSensitive']) { $params['CaseSensitive'] = $true }
         return (Start-HybridAiReply $ctx $a 'Search-TcpkDecompiledCode' $params -AsJson -MaxChars 600000)
     }
+    # Analyse the code currently in the view with the LLM, in one of several modes. The code
+    # is passed directly (already on the page), so no assembly resolution is needed. Runs off
+    # the UI thread through the shared AI runner; the answer arrives on the aiReply channel.
+    $h['aiCodeAnalysis'] = {
+        param($a, $ctx)
+        $code = if ($a.ContainsKey('code')) { [string]$a['code'] } else { '' }
+        if (-not $code.Trim()) { throw 'there is no code to analyse' }
+        $mode = [string]$a['mode']
+        $params = @{ Code = $code; Mode = $mode }
+        if ($a.ContainsKey('methodName') -and ([string]$a['methodName']).Trim()) { $params['MethodName'] = [string]$a['methodName'] }
+        return (Start-HybridAiReply $ctx $a 'Invoke-TcpkLlmCodeAnalysis' $params -MaxChars 100000)
+    }
     # List the managed .NET assemblies under the scanned target folder so the page can pick
     # one to decompile or search, instead of only a finding's DLL or a hand-typed path. Paths
     # come back relative to the install root, which is exactly what decompile/searchCode take.

@@ -273,7 +273,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('aiSummary', 'cancelScan', 'decompile', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'listAssemblies', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'remediateFinding', 'searchCode', 'startScan', 'testAi')
+            $names | Should -Be @('aiCodeAnalysis', 'aiSummary', 'cancelScan', 'decompile', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'listAssemblies', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'remediateFinding', 'searchCode', 'startScan', 'testAi')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 
@@ -451,6 +451,10 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             @{ j = '{"id":"t1","cmd":"searchCode","args":{"pattern":"a\n"}}' }
             @{ j = '{"id":"t1","cmd":"searchCode","args":{"pattern":"x","path":"a<b"}}' }
             @{ j = '{"id":"t1","cmd":"searchCode","args":{"pattern":"x","regex":"yes"}}' }
+            @{ j = '{"id":"t1","cmd":"aiCodeAnalysis","args":{"mode":"explain"}}' }
+            @{ j = '{"id":"t1","cmd":"aiCodeAnalysis","args":{"code":"x"}}' }
+            @{ j = '{"id":"t1","cmd":"aiCodeAnalysis","args":{"code":"x","mode":"bogus"}}' }
+            @{ j = '{"id":"t1","cmd":"aiCodeAnalysis","args":{"code":"x\u0000y","mode":"explain"}}' }
         ) {
             $r = & $script:Send $j $script:Fake $null
             $r.type | Should -BeExactly 'error'
@@ -483,6 +487,13 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             $m.Args['pattern'] | Should -BeExactly 'needle'
             $m.Args['regex'] | Should -BeFalse
             $m.Args['caseSensitive'] | Should -BeFalse
+        }
+
+        It 'accepts aiCodeAnalysis with code and a known mode' {
+            $m = ConvertFrom-HybridMessage -Json '{"id":"c1","cmd":"aiCodeAnalysis","args":{"code":"var x = 1;","mode":"vulnscan"}}'
+            $m.Cmd | Should -BeExactly 'aiCodeAnalysis'
+            $m.Args['code'] | Should -BeExactly 'var x = 1;'
+            $m.Args['mode'] | Should -BeExactly 'vulnscan'
         }
     }
 
