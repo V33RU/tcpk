@@ -2320,7 +2320,58 @@ function Get-HybridHandlerTable {
         if ($a['caseSensitive']) { $params['CaseSensitive'] = $true }
         return (Start-HybridAiReply $ctx $a 'Search-TcpkDecompiledCode' $params -AsJson -MaxChars 600000)
     }
+    # List the managed .NET assemblies under the scanned target folder so the page can pick
+    # one to decompile or search, instead of only a finding's DLL or a hand-typed path. Paths
+    # come back relative to the install root, which is exactly what decompile/searchCode take.
+    $h['listAssemblies'] = {
+        param($a, $ctx)
+        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
+        if ($null -eq $t) { throw 'no run is loaded' }
+        $root = Get-HybridInstallRoot -Context $ctx -RunDir $t.Dir -Run $t.Run
+        if (-not $root) { throw 'this run has no recorded install folder to scan for assemblies' }
+        $found = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -eq '.dll' -or $_.Extension -eq '.exe' } |
+            Select-Object -First 1500)
+        $items = New-Object System.Collections.Generic.List[string]
+        foreach ($f in $found) {
+            if (-not (Test-HybridManagedPe $f.FullName)) { continue }
+            $rel = $f.FullName.Substring($root.Length).TrimStart([char]'\', [char]'/')
+            [void]$items.Add($rel)
+            if ($items.Count -ge 500) { break }
+        }
+        return @{ root = $root; items = @($items | Sort-Object) }
+    }
     return $h
+}
+
+# Fast managed-PE test: read the COM descriptor data directory (index 14). A native PE has
+# RVA 0 there; only managed assemblies belong in the decompiler list. Pure byte reads, so no
+# engine call is needed. Mirrors the classic GUI's Test-DecIsManagedPe.
+function Test-HybridManagedPe {
+    param([Parameter(Mandatory)][string]$Path)
+    $fs = $null; $br = $null
+    try {
+        $fs = [IO.File]::OpenRead($Path)
+        if ($fs.Length -lt 0x80) { return $false }
+        $br = [IO.BinaryReader]::new($fs)
+        $fs.Position = 0x3C
+        $peOff = $br.ReadInt32()
+        if ($peOff -le 0 -or $peOff -gt ($fs.Length - 24)) { return $false }
+        $fs.Position = $peOff
+        if ($br.ReadUInt32() -ne 0x00004550) { return $false }          # 'PE\0\0'
+        $fs.Position = $peOff + 24
+        $magic = $br.ReadUInt16()                                        # 0x10B PE32 / 0x20B PE32+
+        $ddStart = $peOff + 24 + 96
+        if ($magic -eq 0x20B) { $ddStart = $peOff + 24 + 112 }
+        $comOff = $ddStart + (14 * 8)                                    # data directory 14
+        if (($comOff + 4) -gt $fs.Length) { return $false }
+        $fs.Position = $comOff
+        return ($br.ReadUInt32() -ne 0)
+    } catch { return $false }
+    finally {
+        if ($br) { $br.Dispose() }
+        if ($fs) { $fs.Dispose() }
+    }
 }
 
 # Resolve the .NET assembly a decompile or code-search command targets: the DLL recorded in

@@ -605,6 +605,12 @@
           <input id="dc-path" type="text" spellcheck="false" placeholder="e.g. plugins\\Acme.Core.dll">
         </label>
         <div class="row wrap">
+          <button type="button" id="dc-scan" class="btn">Scan target for assemblies</button>
+          <label class="field">Assembly in target
+            <select id="dc-asm" aria-label="Assembly in target"><option value="">Scan to list the target assemblies</option></select>
+          </label>
+        </div>
+        <div class="row wrap">
           <label class="field">Search symbol
             <input id="dc-search" type="text" spellcheck="false" placeholder="e.g. checkLogin">
           </label>

@@ -274,6 +274,7 @@ function Get-HybridCommandSpec {
             regex         = @{ Type = 'bool'; Required = $false; Default = $false }
             caseSensitive = @{ Type = 'bool'; Required = $false; Default = $false }
         }
+        listAssemblies = @{ run = $run }
     }
     foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'decompile', 'searchCode') {
         foreach ($key in $ai.Keys) { $spec[$cmd][$key] = $ai[$key] }
