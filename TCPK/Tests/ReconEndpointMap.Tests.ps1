@@ -52,3 +52,34 @@ Describe 'EndpointMap in the target profile' {
         ($script:prof.Endpoints | Where-Object { $_.Host -eq '10.0.0.5' }).Detail | Should -Match 'cleartext'
     }
 }
+
+Describe 'COM recon count excludes machine-wide DCOM defaults' {
+    BeforeAll {
+        $script:comProf = & (Get-Module TCPK) { param($dir)
+            $f = @(
+                # app-specific COM: a CLSID the app references / can host
+                New-TcpkFinding -Module 'runtime'  -RuleId 'com.instantiable'  -Severity 'MEDIUM' -Confidence 'Confirmed' -Title 'COM class instantiable: {CLSID-1}' -Evidence 'HKCR\CLSID\{CLSID-1}\InprocServer32 -> app.dll' -File 'app.dll'
+                New-TcpkFinding -Module 'runtime'  -RuleId 'com.method-surface' -Severity 'LOW'    -Confidence 'Confirmed' -Title 'COM method surface: {CLSID-1}' -Evidence 'IDispatch methods enumerated' -File 'app.dll'
+                New-TcpkFinding -Module 'manifest' -RuleId 'msix.com-server'    -Severity 'INFO'   -Confidence 'Inferred'  -Title 'MSIX COM server: {CLSID-2}' -Evidence 'AppxManifest ComServer class' -File 'AppxManifest.xml'
+                # machine-wide DCOM defaults (Test-TcpkComMachineDefaults): OS policy, not app COM
+                New-TcpkFinding -Module 'os' -RuleId 'com.enable-dcom-network'        -Severity 'MEDIUM' -Confidence 'Confirmed' -Title 'EnableDCOM = Y' -Evidence 'HKLM\SOFTWARE\Microsoft\Ole\EnableDCOM' -File ''
+                New-TcpkFinding -Module 'os' -RuleId 'com.machine-default-perms-weak' -Severity 'HIGH'   -Confidence 'Confirmed' -Title 'Weak machine-default COM permission: MachineLaunchRestriction' -Evidence 'HKLM\SOFTWARE\Microsoft\Ole\MachineLaunchRestriction' -File ''
+                New-TcpkFinding -Module 'os' -RuleId 'com.machine-default-perms-weak' -Severity 'HIGH'   -Confidence 'Confirmed' -Title 'Weak machine-default COM permission: MachineAccessRestriction' -Evidence 'HKLM\SOFTWARE\Microsoft\Ole\MachineAccessRestriction' -File ''
+                New-TcpkFinding -Module 'os' -RuleId 'com.machine-default-absent'     -Severity 'LOW'    -Confidence 'Confirmed' -Title 'No machine-default COM launch/access restriction is set' -Evidence 'HKLM\SOFTWARE\Microsoft\Ole' -File ''
+            )
+            Get-TcpkTargetProfile -Path $dir -Findings $f
+        } $script:work
+    }
+    It 'counts only the app COM servers, not the machine-wide defaults' {
+        $script:comProf.Counts.Com | Should -Be 3
+    }
+    It 'omits every machine-default rule id from the ComServers list' {
+        $titles = @($script:comProf.ComServers | ForEach-Object { "$($_.Title)" })
+        ($titles | Where-Object { $_ -match 'machine-default|EnableDCOM' }).Count | Should -Be 0
+    }
+    It 'keeps the app-registered and manifest COM servers' {
+        $titles = @($script:comProf.ComServers | ForEach-Object { "$($_.Title)" })
+        ($titles | Where-Object { $_ -match '\{CLSID-1\}' }).Count | Should -BeGreaterThan 0
+        ($titles | Where-Object { $_ -match '\{CLSID-2\}' }).Count | Should -Be 1
+    }
+}
