@@ -291,6 +291,22 @@ function Test-TcpkCryptoMisuse {
             break
         }
 
+        # ---- crypto.exported-private-key-to-disk: a private key export co-located with a file write ----
+        $expRx = '(?i)\b(?:ExportPkcs8PrivateKey|ExportEncryptedPkcs8PrivateKey|ExportRSAPrivateKey|ExportECPrivateKey|ExportPkcs8PrivateKeyPem|ExportRSAPrivateKeyPem|ExportECPrivateKeyPem|ExportCspBlob)\b|\bExportParameters\s*\(\s*true\b|\.Export\s*\(\s*X509ContentType\s*\.\s*(?:Pfx|Pkcs12)'
+        $sinkRx = '(?i)\b(?:WriteAllBytes|WriteAllText|WriteAllLines|AppendAllText|AppendAllLines|FileStream|StreamWriter|BinaryWriter)\b|File\s*\.\s*(?:Create|Open\w*)'
+        foreach ($em in [regex]::Matches($text, $expRx)) {
+            $wStart = [Math]::Max(0, $em.Index - 500)
+            $w = $text.Substring($wStart, [Math]::Min(1000, $text.Length - $wStart))
+            if ($w -notmatch $sinkRx) { continue }
+            New-TcpkFinding -Module 'static' -RuleId 'crypto.exported-private-key-to-disk' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
+                -Title "Exported private key written to disk in $($pe.Name)" `
+                -File $pe.FullName -Evidence 'A private-key export API is co-located with a file-write sink within 500 chars' -Cwe @('CWE-312','CWE-522') `
+                -Description ('The assembly exports private key material (ExportPkcs8PrivateKey / ExportRSAPrivateKey / ExportCspBlob / ExportParameters(true) / Export(Pfx)) within 500 chars of a file-write sink (File.WriteAllBytes/WriteAllText, FileStream, StreamWriter). A private key written to disk in the clear is recoverable by any local process that can read the file. Inferred from co-located string matches; Get-TcpkCryptoVerdicts proves the inline case from IL where the export result is passed straight to the write.') `
+                -Fix 'Do not write exported private key material to disk. Keep the key non-exportable in the Windows Certificate Store or a key container; if a file is unavoidable, encrypt it with a machine-scoped key (DPAPI LocalMachine) and restrict the file ACL.'
+            break
+        }
+
         # ---- 3) IL-PROVEN weak crypto (Confirmed): read the actual construction / constant ----
         # A source-string regex rarely survives compilation (a hardcoded key becomes a
         # newarr + InitializeArray; ECB becomes ldc.i4.2 + set_Mode). Reading the IL proves
@@ -299,6 +315,7 @@ function Test-TcpkCryptoMisuse {
             $meta = switch -Regex ($v.Kind) {
                 'dpapi-currentuser-scope' { @{ cwe = @('CWE-522','CWE-311'); fix = 'Use DataProtectionScope.LocalMachine with ACLs on the ciphertext file, or use a per-install random key stored in a machine-level key container with explicit CryptoKeySecurity.' } }
                 'cert-exportable-key' { @{ cwe = @('CWE-522','CWE-320'); fix = 'Load certificates with X509KeyStorageFlags.MachineKeySet and without Exportable unless export is a business requirement. Store in the Windows Certificate Store with restricted ACLs.' } }
+                'exported-private-key-to-disk' { @{ cwe = @('CWE-312','CWE-522'); fix = 'Do not write exported private key material to disk. Keep the key non-exportable in the Windows Certificate Store or a key container; if a file is unavoidable, encrypt it with a machine-scoped key (DPAPI LocalMachine) and restrict the file ACL.' } }
                 'hardcoded-key-container' { @{ cwe = @('CWE-321','CWE-522'); fix = 'Do not protect credentials with a fixed-name user key container. Use DPAPI with app entropy or the OS credential store; ACL the container (CryptoKeySecurity) if one is required.' } }
                 'hardcoded-key$' { @{ cwe = @('CWE-321','CWE-798'); fix = 'Derive keys per-user (DPAPI / a server secret); never bake a symmetric key into the binary. Rotate the exposed key.' } }
                 'hardcoded-iv'  { @{ cwe = @('CWE-329','CWE-1204'); fix = 'Generate a fresh random IV per encryption and store it with the ciphertext; never a static / all-zero IV.' } }

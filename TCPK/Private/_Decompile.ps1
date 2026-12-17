@@ -1010,6 +1010,36 @@ function Get-TcpkCryptoVerdicts {
                                     $reason = "ProtectedData.$mn called with DataProtectionScope.CurrentUser (ldc.i4.0): any process running as the same user can call Unprotect and recover the data."
                                 }
                             }
+                            else {
+                                # Private-key export whose result is passed straight to a file-write sink.
+                                # Only the inline shape is provable here: the export return is on the stack
+                                # and the very next call consumes it. A store-to-local in between is not
+                                # traced, so that looser case stays the Inferred text rule.
+                                $isExp = $false
+                                if ($mn -in @('ExportPkcs8PrivateKey', 'ExportEncryptedPkcs8PrivateKey', 'ExportRSAPrivateKey', 'ExportECPrivateKey', 'ExportPkcs8PrivateKeyPem', 'ExportRSAPrivateKeyPem', 'ExportECPrivateKeyPem', 'ExportCspBlob')) {
+                                    $isExp = $true
+                                } elseif ($mn -eq 'ExportParameters') {
+                                    $a = $ins.Previous; while ($a -and $a.OpCode.Name -eq 'nop') { $a = $a.Previous }
+                                    if ((Get-TcpkIlI4Value $a) -eq 1) { $isExp = $true }
+                                } elseif ($mn -eq 'Export' -and $dt -match '(?i)X509Certificate') {
+                                    $a = $ins.Previous; while ($a -and $a.OpCode.Name -eq 'nop') { $a = $a.Previous }
+                                    if ((Get-TcpkIlI4Value $a) -eq 3) { $isExp = $true }   # X509ContentType.Pfx / Pkcs12 = 3
+                                }
+                                if ($isExp) {
+                                    $nx = $ins.Next; while ($nx -and $nx.OpCode.Name -eq 'nop') { $nx = $nx.Next }
+                                    if ($nx -and ($nx.OpCode.Name -eq 'call' -or $nx.OpCode.Name -eq 'callvirt')) {
+                                        $sink = $nx.Operand -as [Mono.Cecil.MethodReference]
+                                        if ($sink) {
+                                            $sn = "$($sink.Name)"; $sdt = "$($sink.DeclaringType.FullName)"
+                                            if (($sdt -match '(?i)System\.IO\.File$' -and $sn -match '(?i)^(WriteAll|AppendAll)') -or
+                                                ($sdt -match '(?i)System\.IO\.(FileStream|StreamWriter|BinaryWriter)' -and $sn -match '(?i)^Write')) {
+                                                $kind = 'exported-private-key-to-disk'; $sev = 'HIGH'
+                                                $reason = "Private key export ($mn) passed straight to $($sink.DeclaringType.Name).$($sn): the private key material is written to disk in the clear."
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     elseif ($opn -eq 'stfld') {
