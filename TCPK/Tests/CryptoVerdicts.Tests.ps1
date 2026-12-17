@@ -26,6 +26,7 @@ public class CryptoBad {
   public void HardKey(){ var a = Aes.Create(); a.Key = new byte[]{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}; }
   public void HardKeyStr(){ var a = Aes.Create(); a.Key = Encoding.UTF8.GetBytes("hardcodedkey1234"); }
   public void StaticIv(){ var a = Aes.Create(); a.IV = new byte[16]; }
+  public void KeyContainer(){ var p = new CspParameters(); p.KeyContainerName = "VendorSetup"; var r = new RSACryptoServiceProvider(p); }
   public void GoodKey(byte[] k){ var a = Aes.Create(); a.Key = k; a.Mode = CipherMode.CBC; }
 }
 '@
@@ -71,6 +72,12 @@ Describe 'Get-TcpkCryptoVerdicts (IL-proven weak crypto)' {
         $f = $script:v | Where-Object { $_.Method -eq 'StaticIv' }
         $f.Kind | Should -Be 'hardcoded-IV'; $f.Severity | Should -Be 'MEDIUM'
     }
+    It 'proves a hardcoded key container name (CspParameters.KeyContainerName = literal)' {
+        $f = @($script:v | Where-Object { $_.Method -eq 'KeyContainer' -and $_.Kind -eq 'hardcoded-key-container' })
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'HIGH'
+        $f[0].Reason | Should -Match 'VendorSetup'
+    }
     It 'does NOT flag a variable key + CBC mode (precision)' {
         ($script:v | Where-Object { $_.Method -eq 'GoodKey' }) | Should -BeNullOrEmpty
     }
@@ -78,5 +85,58 @@ Describe 'Get-TcpkCryptoVerdicts (IL-proven weak crypto)' {
         $f = @(Test-TcpkCryptoMisuse -Path $script:work | Where-Object { $_.Confidence -eq 'Confirmed (IL)' })
         $f.Count | Should -BeGreaterThan 4
         ($f | Where-Object { $_.RuleId -eq 'crypto.hardcoded-key' }) | Should -Not -BeNullOrEmpty
+        ($f | Where-Object { $_.RuleId -eq 'crypto.hardcoded-key-container' }) | Should -Not -BeNullOrEmpty
+    }
+}
+
+Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
+    BeforeAll {
+        $script:tdir = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-cryt-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $script:tdir -Force | Out-Null
+        function New-Pe([string]$Name, [string]$Body) {
+            $p = Join-Path $script:tdir $Name
+            [IO.File]::WriteAllText($p, $Body)
+            return $p
+        }
+        function Find-Rule($Path, $Rule) {
+            @(Test-TcpkCryptoMisuse -Path $Path | Where-Object { $_.RuleId -eq $Rule })
+        }
+        $script:kc = New-Pe 'AppKc.dll' 'var p = new CspParameters { KeyContainerName = "VendorSetup" }; var r = new RSACryptoServiceProvider(p);'
+        $script:kcMachine = New-Pe 'AppKcMachine.dll' 'var p = new CspParameters { KeyContainerName = "VendorSetup", Flags = CspProviderFlags.UseMachineKeyStore };'
+        $script:cred = New-Pe 'AppCred.dll' 'var rsa = new RSACryptoServiceProvider(); var password = GetPassword(); var blob = rsa.Encrypt(password, true);'
+        $script:clean = New-Pe 'AppClean.dll' 'var rsa = new RSACryptoServiceProvider(); var blob = rsa.Encrypt(payload, true);'
+    }
+    AfterAll {
+        if ($script:tdir -and (Test-Path -LiteralPath $script:tdir)) {
+            try { [IO.Directory]::Delete($script:tdir, $true) } catch {}
+        }
+    }
+
+    It 'flags a hardcoded key container name (HIGH, CWE-321) with the name in evidence' {
+        $f = Find-Rule $script:kc 'crypto.hardcoded-key-container'
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'HIGH'
+        $f[0].Cwe | Should -Contain 'CWE-321'
+        $f[0].Evidence | Should -Match 'VendorSetup'
+    }
+    It 'flags a user key container with no ACL and no machine store (MEDIUM, CWE-522)' {
+        $f = Find-Rule $script:kc 'crypto.user-key-store-no-acl'
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'MEDIUM'
+        $f[0].Cwe | Should -Contain 'CWE-522'
+    }
+    It 'does NOT flag user-key-store-no-acl when UseMachineKeyStore is set (precision)' {
+        (Find-Rule $script:kcMachine 'crypto.user-key-store-no-acl').Count | Should -Be 0
+        (Find-Rule $script:kcMachine 'crypto.hardcoded-key-container').Count | Should -Be 1
+    }
+    It 'flags RSA encrypt of credentials with a local key (HIGH, CWE-522 + CWE-693)' {
+        $f = Find-Rule $script:cred 'crypto.local-key-credential-store'
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'HIGH'
+        $f[0].Cwe | Should -Contain 'CWE-522'
+        $f[0].Cwe | Should -Contain 'CWE-693'
+    }
+    It 'does NOT flag local-key-credential-store without a credential name (precision)' {
+        (Find-Rule $script:clean 'crypto.local-key-credential-store').Count | Should -Be 0
     }
 }

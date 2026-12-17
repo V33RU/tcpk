@@ -223,13 +223,57 @@ function Test-TcpkCryptoMisuse {
             break
         }
 
+        # ---- crypto.hardcoded-key-container: a named CSP/CNG container with a static name ----
+        $kcRx = [regex]'(?is)KeyContainerName\s*=\s*"([^"\r\n]{1,128})"'
+        $kcFirst = $kcRx.Match($text)
+        if ($kcFirst.Success) {
+            $cname = $kcFirst.Groups[1].Value
+            New-TcpkFinding -Module 'static' -RuleId 'crypto.hardcoded-key-container' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
+                -Title "Hardcoded key container name in $($pe.Name)" `
+                -File $pe.FullName -Evidence "KeyContainerName = ""$cname""" -Cwe @('CWE-321','CWE-522') `
+                -Description ('The assembly names a CSP/CNG key container with a static string. A user-level key container is openable by any process running as the same user, so a credential protected with this key is recoverable by any local code in that session. Inferred from a string match; Get-TcpkCryptoVerdicts proves it from IL when the call graph reaches the construction.') `
+                -Fix 'Do not protect credentials with a fixed-name user key container. Use DPAPI with app entropy or the OS credential store, and set a restrictive container ACL (CryptoKeySecurity) if a container is unavoidable.'
+        }
+
+        # ---- crypto.user-key-store-no-acl: KeyContainerName with no ACL and no machine store ----
+        foreach ($km in $kcRx.Matches($text)) {
+            $wStart = [Math]::Max(0, $km.Index - 256)
+            $w = $text.Substring($wStart, [Math]::Min(512, $text.Length - $wStart))
+            if ($w -notmatch '(?i)CspParameters') { continue }
+            if ($w -match '(?i)CryptoKeySecurity' -or $w -match '(?i)UseMachineKeyStore') { continue }
+            New-TcpkFinding -Module 'static' -RuleId 'crypto.user-key-store-no-acl' `
+                -Severity 'MEDIUM' -Confidence 'Inferred' `
+                -Title "User-profile key container with no ACL or machine store in $($pe.Name)" `
+                -File $pe.FullName -Evidence 'CspParameters.KeyContainerName set; no CryptoKeySecurity or UseMachineKeyStore within 512 chars' -Cwe @('CWE-522') `
+                -Description ('A CspParameters container sets KeyContainerName but neither an ACL (CryptoKeySecurity) nor CspProviderFlags.UseMachineKeyStore within a 512-char window. The key lands in the user profile with default permissions, so any process in the user session can open it. Inferred from a string match.') `
+                -Fix 'Set CryptoKeySecurity to restrict the container ACL, or use the machine store where appropriate, and prefer DPAPI or the OS credential vault for credential protection.'
+            break
+        }
+
+        # ---- crypto.local-key-credential-store: RSA encrypt/decrypt of credentials with a local key ----
+        foreach ($rm in [regex]::Matches($text, '(?i)RSACryptoServiceProvider|RSA\.Create')) {
+            $wStart = [Math]::Max(0, $rm.Index - 500)
+            $w = $text.Substring($wStart, [Math]::Min(1000, $text.Length - $wStart))
+            if ($w -notmatch '(?i)\b(Encrypt|Decrypt)\b') { continue }
+            if ($w -notmatch '(?i)credential|password|passwd|secret') { continue }
+            New-TcpkFinding -Module 'static' -RuleId 'crypto.local-key-credential-store' `
+                -Severity 'HIGH' -Confidence 'Inferred' `
+                -Title "Credentials encrypted with a locally-recoverable RSA key in $($pe.Name)" `
+                -File $pe.FullName -Evidence 'RSA with Encrypt/Decrypt near credential/password/secret within 1000 chars' -Cwe @('CWE-522','CWE-693') `
+                -Description ('RSACryptoServiceProvider or RSA.Create is used for Encrypt/Decrypt next to credential, password or secret names. If the private key lives in a user key container or on disk inside the same trust boundary, the encryption is reversible by any local code that can open the key, so it adds no local protection. Inferred from co-located string matches within a 1000-char window.') `
+                -Fix 'Protect credentials with DPAPI (CurrentUser scope plus app entropy) or the OS credential vault, not an app-held RSA key. If asymmetric crypto is required, keep the private key off the client.'
+            break
+        }
+
         # ---- 3) IL-PROVEN weak crypto (Confirmed): read the actual construction / constant ----
         # A source-string regex rarely survives compilation (a hardcoded key becomes a
         # newarr + InitializeArray; ECB becomes ldc.i4.2 + set_Mode). Reading the IL proves
         # the construct deterministically, so these are Confirmed (IL), not Inferred.
         foreach ($v in (Get-TcpkCryptoVerdicts -DllPath $pe.FullName)) {
             $meta = switch -Regex ($v.Kind) {
-                'hardcoded-key' { @{ cwe = @('CWE-321','CWE-798'); fix = 'Derive keys per-user (DPAPI / a server secret); never bake a symmetric key into the binary. Rotate the exposed key.' } }
+                'hardcoded-key-container' { @{ cwe = @('CWE-321','CWE-522'); fix = 'Do not protect credentials with a fixed-name user key container. Use DPAPI with app entropy or the OS credential store; ACL the container (CryptoKeySecurity) if one is required.' } }
+                'hardcoded-key$' { @{ cwe = @('CWE-321','CWE-798'); fix = 'Derive keys per-user (DPAPI / a server secret); never bake a symmetric key into the binary. Rotate the exposed key.' } }
                 'hardcoded-iv'  { @{ cwe = @('CWE-329','CWE-1204'); fix = 'Generate a fresh random IV per encryption and store it with the ciphertext; never a static / all-zero IV.' } }
                 'ecb-mode'      { @{ cwe = @('CWE-327'); fix = 'Use an authenticated mode (AES-GCM), or CBC with a random IV plus an HMAC; never ECB.' } }
                 'weak-hash'     { @{ cwe = @('CWE-327','CWE-328'); fix = 'Use SHA-256+ for integrity and a real password hash (PBKDF2 / Argon2 / bcrypt) for passwords; never MD5 / SHA-1.' } }
