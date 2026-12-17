@@ -624,32 +624,6 @@ tr.frow.selected { background: var(--row-selected); }
 .code-line.line-active { background: var(--row-selected); }
 .hl { background: #ffd23f; color: #121416; border-radius: 2px; }
 .hl.hl-current { outline: 1px solid var(--text); }
-.cat-credential { background: #ff6b6b; color: #121416; border-radius: 2px; }
-.cat-crypto { background: #ffa94d; color: #121416; border-radius: 2px; }
-.cat-dangerousApi { background: #ffd43b; color: #121416; border-radius: 2px; }
-.cat-deserialization { background: #b197fc; color: #121416; border-radius: 2px; }
-.cat-network { background: #4dabf7; color: #121416; border-radius: 2px; }
-.cat-injection { background: #f783ac; color: #121416; border-radius: 2px; }
-.cat-xml { background: #63e6be; color: #121416; border-radius: 2px; }
-.dc-cats { gap: 6px; align-items: center; margin: 4px 0; }
-.cat-dot {
-  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
-  border: 1px solid var(--border); border-radius: 12px; background: var(--input-bg);
-  color: var(--muted); font: inherit; font-size: 0.78rem; cursor: pointer;
-}
-.cat-dot[aria-pressed="true"] { color: var(--text); border-color: var(--text); }
-.cat-dot .swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-.dc-ai-bar { gap: 6px; margin: 6px 0; }
-.dc-ai-panel { margin: 6px 0; border: 1px solid var(--border); border-radius: 3px; padding: 4px 8px; }
-.dc-ai-panel > summary { cursor: pointer; color: var(--accent-text); font-size: 0.86rem; }
-.dc-ai-panel #dc-ai-body { margin-top: 6px; max-height: 320px; overflow: auto; }
-.dc-ctx { margin: 6px 0; border: 1px solid var(--border); border-radius: 3px; background: var(--panel); padding: 4px; }
-.dc-ctx .dc-ctx-item {
-  display: block; width: 100%; text-align: left; padding: 6px 10px; margin: 1px 0;
-  border: 0; border-radius: 2px; background: transparent; color: inherit; font: inherit; cursor: pointer;
-}
-.dc-ctx .dc-ctx-item:hover:not(:disabled), .dc-ctx .dc-ctx-item:focus { background: var(--row-hover); }
-.dc-ctx .dc-ctx-item:disabled { color: var(--muted); cursor: default; }
 .dc-find { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
 .dc-find #dc-find { flex: 1 1 200px; }
 

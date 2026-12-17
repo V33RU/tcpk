@@ -275,14 +275,8 @@ function Get-HybridCommandSpec {
             caseSensitive = @{ Type = 'bool'; Required = $false; Default = $false }
         }
         listAssemblies = @{ run = $run }
-        aiCodeAnalysis = @{
-            run        = $run
-            code       = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 40000 -and $v -notmatch '[\x00-\x08\x0b\x0c\x0e-\x1f]') }; Problem = 'the code is empty, too long, or has control characters' }
-            mode       = @{ Type = 'string'; Required = $true; Validator = { param($v) @('explain', 'vulnscan', 'dataflow', 'deobfuscate', 'attack', 'crypto-audit', 'remediate') -contains $v }; Problem = 'unknown analysis mode' }
-            methodName = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 512 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'method name has characters that are not allowed' }
-        }
     }
-    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'decompile', 'searchCode', 'aiCodeAnalysis') {
+    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'decompile', 'searchCode') {
         foreach ($key in $ai.Keys) { $spec[$cmd][$key] = $ai[$key] }
     }
     return $spec
