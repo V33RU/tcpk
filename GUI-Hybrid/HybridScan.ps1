@@ -2296,8 +2296,8 @@ function Get-HybridHandlerTable {
     # in a finding (index) or a path typed by the page, contained to the scanned app folder.
     $h['decompile'] = {
         param($a, $ctx)
+        # A browsed assembly path needs no loaded scan; a finding (index) does. Resolve-HybridAssemblyArg enforces that.
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
-        if ($null -eq $t) { throw 'no run is loaded' }
         $search = if ($a.ContainsKey('search')) { ([string]$a['search']).Trim() } else { '' }
         $type   = if ($a.ContainsKey('type'))   { ([string]$a['type']).Trim() }   else { '' }
         $dll = Resolve-HybridAssemblyArg -Context $ctx -CmdArgs $a -RunTarget $t
@@ -2313,7 +2313,6 @@ function Get-HybridHandlerTable {
     $h['searchCode'] = {
         param($a, $ctx)
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
-        if ($null -eq $t) { throw 'no run is loaded' }
         $pattern = if ($a.ContainsKey('pattern')) { [string]$a['pattern'] } else { '' }
         if (-not $pattern.Trim()) { throw 'enter something to search for' }
         if (-not $a['regex']) { $pattern = [regex]::Escape($pattern) }
@@ -2383,21 +2382,28 @@ function Resolve-HybridAssemblyArg {
     param(
         [Parameter(Mandatory)][hashtable]$Context,
         [Parameter(Mandatory)][hashtable]$CmdArgs,
-        [Parameter(Mandatory)][hashtable]$RunTarget
+        [hashtable]$RunTarget
     )
-    $installRoot = Get-HybridInstallRoot -Context $Context -RunDir $RunTarget.Dir -Run $RunTarget.Run
+    $installRoot = if ($RunTarget) { Get-HybridInstallRoot -Context $Context -RunDir $RunTarget.Dir -Run $RunTarget.Run } else { $null }
     $hasIndex = $CmdArgs.ContainsKey('index') -and $null -ne $CmdArgs['index']
     if ($hasIndex) {
+        if (-not $RunTarget) { throw 'a finding needs a loaded scan; browse to an assembly instead' }
         $detail = Get-HybridFindingDetail -RunDir $RunTarget.Dir -Index ([int]$CmdArgs['index']) -Module $Context.Module -Cache $Context.Cache -EnrichOn (Test-HybridEnrichOn $Context) -KeepKey (Get-HybridEnrichKey $Context)
         $dll = Get-HybridDllFromFinding $detail.file
         if (-not $dll) { throw 'that finding is not tied to a .NET assembly on disk' }
         if ($installRoot) { $dll = Assert-HybridFileUnderRoot -Root $installRoot -File $dll }
     } else {
         $path = if ($CmdArgs.ContainsKey('path')) { ([string]$CmdArgs['path']).Trim() } else { '' }
-        if (-not $path) { throw 'pick a finding or enter an assembly path' }
-        if (-not $installRoot) { throw 'this run has no recorded install folder, so a typed path cannot be checked; pick a finding instead' }
-        if (-not [IO.Path]::IsPathRooted($path)) { $path = [IO.Path]::Combine($installRoot, $path) }
-        $dll = Assert-HybridFileUnderRoot -Root $installRoot -File $path
+        if (-not $path) { throw 'browse to a .NET assembly first' }
+        if ([IO.Path]::IsPathRooted($path)) {
+            # An absolute path is one the operator chose through the host file dialog, so it is
+            # used as picked. A scan need not be loaded, and the file may sit anywhere.
+            $dll = $path
+        } elseif ($installRoot) {
+            $dll = Assert-HybridFileUnderRoot -Root $installRoot -File ([IO.Path]::Combine($installRoot, $path))
+        } else {
+            throw 'browse to a .NET assembly, or load a scan first'
+        }
     }
     $ext = [IO.Path]::GetExtension($dll)
     if ($ext -ine '.dll' -and $ext -ine '.exe') { throw 'only .dll or .exe assemblies can be decompiled' }
