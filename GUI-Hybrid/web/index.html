@@ -74,6 +74,7 @@
       <button type="button" role="tab" id="nav-asar" aria-controls="view-asar" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9m-9 4h4"></path></svg>ASAR</button>
       <button type="button" role="tab" id="nav-pcap" aria-controls="view-pcap" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6h20v12H2zM5 12h3l2-3 4 6 2-3h3"></path></svg>PCAP</button>
       <button type="button" role="tab" id="nav-edit" aria-controls="view-edit" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3H7Q5 3 5 6v3q0 3-3 3 3 0 3 3v3q0 3 2 3h2M15 3h2q2 0 2 3v3q0 3 3 3-3 0-3 3v3q0 3-2 3h-2"></path></svg>JSON editor</button>
+      <button type="button" role="tab" id="nav-decompile" aria-controls="view-decompile" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6M13 4l-2 16"></path></svg>Decompiler</button>
     </div>
   </nav>
 
@@ -591,6 +592,31 @@
           <button type="button" id="select-json" class="btn">Select all</button>
         </div>
         <p class="hint">Draft only. Copy your changes to save them. The original file stays unchanged.</p>
+      </div>
+    </section>
+    <section id="view-decompile" class="view" role="tabpanel" aria-labelledby="h-decompile" hidden>
+      <h2 id="h-decompile" tabindex="-1">Decompiler</h2>
+      <div class="panel">
+        <p class="muted">Decompile a .NET assembly from this scan to C#. Pick a finding to use its assembly, or type a path inside the scanned application folder. Enter a symbol to locate, or a full type name to decompile whole.</p>
+        <label class="field">Finding
+          <select id="dc-finding" aria-label="Finding assembly"></select>
+        </label>
+        <label class="field">Assembly path (inside the scanned folder)
+          <input id="dc-path" type="text" spellcheck="false" placeholder="e.g. plugins\\Acme.Core.dll">
+        </label>
+        <div class="row wrap">
+          <label class="field">Search symbol
+            <input id="dc-search" type="text" spellcheck="false" placeholder="e.g. checkLogin">
+          </label>
+          <label class="field">Full type name (optional)
+            <input id="dc-type" type="text" spellcheck="false" placeholder="e.g. Acme.Core.DbAccess">
+          </label>
+        </div>
+        <div class="row wrap">
+          <button type="button" id="dc-run" class="btn">Decompile</button>
+        </div>
+        <p class="muted wrap-any" id="dc-status" role="status"></p>
+        <pre id="dc-output" class="pre mono" hidden></pre>
       </div>
     </section>
   </main>

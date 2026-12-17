@@ -202,7 +202,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             { Read-HybridRunData $TestDrive Example signing } | Should -Throw '*signing.json*'
             { Read-HybridRunData $TestDrive '../Example' recon } | Should -Throw
         }
-        It 'allows a relocated (junctioned) output tree but refuses a link that escapes it' -Skip:(-not (Test-HybridIsWindows)) {
+        It 'allows a relocated (junctioned) output tree but refuses a link that escapes it' -Skip:([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
             $root = Join-Path $TestDrive 'reloc'
             $realOut = Join-Path $TestDrive 'realout'
             [void][IO.Directory]::CreateDirectory((Join-Path $root 'work'))
@@ -273,7 +273,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('aiSummary', 'cancelScan', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'remediateFinding', 'startScan', 'testAi')
+            $names | Should -Be @('aiSummary', 'cancelScan', 'decompile', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'remediateFinding', 'startScan', 'testAi')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 
@@ -443,6 +443,10 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             @{ j = '{"id":"t1","cmd":"getFinding","args":{"index":0,"run":"good_1\n"}}' }
             @{ j = '{"id":"t1","cmd":"startScan","args":{"target":5}}' }
             @{ j = '{"id":"t1","cmd":"exportReport","args":{"format":"pdf"}}' }
+            @{ j = '{"id":"t1","cmd":"decompile","args":{"index":-1}}' }
+            @{ j = '{"id":"t1","cmd":"decompile","args":{"search":"a\n"}}' }
+            @{ j = '{"id":"t1","cmd":"decompile","args":{"path":"a<b"}}' }
+            @{ j = '{"id":"t1","cmd":"decompile","args":{"type":"Bad Name!"}}' }
         ) {
             $r = & $script:Send $j $script:Fake $null
             $r.type | Should -BeExactly 'error'
@@ -1893,6 +1897,70 @@ function Invoke-TcpkAudit {
             if (@('Completed', 'Failed', 'Stopped') -contains [string]$script:ParkedForCleanup.State) {
                 Remove-Job -Job $script:ParkedForCleanup -Force -ErrorAction SilentlyContinue
             }
+        }
+    }
+}
+
+Describe 'TCPK hybrid decompile target resolution' {
+
+    BeforeAll {
+        $script:GuiDir = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
+        . (Join-Path $script:GuiDir 'HybridBridge.ps1')
+        . (Join-Path $script:GuiDir 'HybridScan.ps1')
+    }
+
+    Context 'Get-HybridDllFromFinding' {
+        It 'keeps a .dll path and drops a trailing line suffix' {
+            Get-HybridDllFromFinding 'C:\app\Foo.dll:42' | Should -BeExactly 'C:\app\Foo.dll'
+            Get-HybridDllFromFinding 'C:\app\Foo.dll:42:7' | Should -BeExactly 'C:\app\Foo.dll'
+        }
+        It 'keeps a .exe path with no suffix' {
+            Get-HybridDllFromFinding 'plugins/Bar.exe' | Should -BeExactly 'plugins/Bar.exe'
+        }
+        It 'returns null for a non-assembly or empty file' {
+            Get-HybridDllFromFinding 'src/File.cs:10' | Should -BeNullOrEmpty
+            Get-HybridDllFromFinding 'notes.txt' | Should -BeNullOrEmpty
+            Get-HybridDllFromFinding '' | Should -BeNullOrEmpty
+            Get-HybridDllFromFinding $null | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'Assert-HybridFileUnderRoot' {
+        It 'returns the resolved path for a file inside the root' {
+            $root = Join-Path $TestDrive 'app'
+            [void][IO.Directory]::CreateDirectory($root)
+            $dll = [IO.Path]::Combine($root, 'Inside.dll')
+            [IO.File]::WriteAllText($dll, 'x')
+            $got = Assert-HybridFileUnderRoot -Root $root -File $dll
+            $got.TrimEnd('\','/') | Should -BeExactly ((Resolve-HybridFinalPath $dll).TrimEnd('\','/'))
+        }
+        It 'refuses a path that escapes the root' {
+            $root = Join-Path $TestDrive 'app2'
+            [void][IO.Directory]::CreateDirectory($root)
+            # A real file that sits beside the root (outside it), reached without a link.
+            $outside = Join-Path $TestDrive 'Evil.dll'
+            [IO.File]::WriteAllText($outside, 'MZ')
+            { Assert-HybridFileUnderRoot -Root $root -File $outside } | Should -Throw '*outside*'
+        }
+        # Symlink creation needs elevation on Windows; the Windows junction path is covered by
+        # the relocated-output-tree test above. Here the logic is exercised with symlinks.
+        It 'follows a symlinked root and still contains a file inside it' -Skip:([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            $real = Join-Path $TestDrive 'realapp'
+            [void][IO.Directory]::CreateDirectory($real)
+            [IO.File]::WriteAllText([IO.Path]::Combine($real, 'In.dll'), 'MZ')
+            $link = Join-Path $TestDrive 'applink'
+            New-Item -ItemType SymbolicLink -Path $link -Target $real | Out-Null
+            $got = Assert-HybridFileUnderRoot -Root $link -File ([IO.Path]::Combine($link, 'In.dll'))
+            $got | Should -BeExactly ([IO.Path]::Combine((Resolve-HybridFinalPath $real), 'In.dll'))
+        }
+        It 'refuses a symlink inside the root that escapes it' -Skip:([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            $real = Join-Path $TestDrive 'realapp2'
+            [void][IO.Directory]::CreateDirectory($real)
+            $outside = Join-Path $TestDrive 'elsewhere'
+            [void][IO.Directory]::CreateDirectory($outside)
+            [IO.File]::WriteAllText([IO.Path]::Combine($outside, 'Evil.dll'), 'MZ')
+            New-Item -ItemType SymbolicLink -Path ([IO.Path]::Combine($real, 'evil.dll')) -Target ([IO.Path]::Combine($outside, 'Evil.dll')) | Out-Null
+            { Assert-HybridFileUnderRoot -Root $real -File ([IO.Path]::Combine($real, 'evil.dll')) } | Should -Throw '*outside*'
         }
     }
 }
