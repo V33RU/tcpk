@@ -31,6 +31,9 @@ public class CryptoBad {
   public byte[] DpapiMachine(byte[] d){ return ProtectedData.Protect(d, null, DataProtectionScope.LocalMachine); }
   public void CertExportable(byte[] raw){ var c = new X509Certificate2(raw, "pw", X509KeyStorageFlags.Exportable); }
   public void CertMachine(byte[] raw){ var c = new X509Certificate2(raw, "pw", X509KeyStorageFlags.MachineKeySet); }
+  public void ExportPfxToDisk(X509Certificate2 cert, string path){ System.IO.File.WriteAllBytes(path, cert.Export(X509ContentType.Pfx)); }
+  public void ExportCertToDisk(X509Certificate2 cert, string path){ System.IO.File.WriteAllBytes(path, cert.Export(X509ContentType.Cert)); }
+  public byte[] ExportPfxNoWrite(X509Certificate2 cert){ return cert.Export(X509ContentType.Pfx); }
   public void GoodKey(byte[] k){ var a = Aes.Create(); a.Key = k; a.Mode = CipherMode.CBC; }
 }
 '@
@@ -101,6 +104,18 @@ Describe 'Get-TcpkCryptoVerdicts (IL-proven weak crypto)' {
     It 'does NOT flag a MachineKeySet-only certificate (precision)' {
         ($script:v | Where-Object { $_.Method -eq 'CertMachine' -and $_.Kind -eq 'cert-exportable-key' }) | Should -BeNullOrEmpty
     }
+    It 'proves a private key exported straight to disk (Export(Pfx) -> File.WriteAllBytes)' {
+        $f = @($script:v | Where-Object { $_.Method -eq 'ExportPfxToDisk' -and $_.Kind -eq 'exported-private-key-to-disk' })
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'HIGH'
+        $f[0].Reason | Should -Match 'WriteAllBytes'
+    }
+    It 'does NOT flag a public cert (Cert content type) written to disk (precision)' {
+        ($script:v | Where-Object { $_.Method -eq 'ExportCertToDisk' -and $_.Kind -eq 'exported-private-key-to-disk' }) | Should -BeNullOrEmpty
+    }
+    It 'does NOT flag a PFX export that is not written to disk (precision)' {
+        ($script:v | Where-Object { $_.Method -eq 'ExportPfxNoWrite' -and $_.Kind -eq 'exported-private-key-to-disk' }) | Should -BeNullOrEmpty
+    }
     It 'does NOT flag a variable key + CBC mode (precision)' {
         ($script:v | Where-Object { $_.Method -eq 'GoodKey' }) | Should -BeNullOrEmpty
     }
@@ -116,6 +131,9 @@ Describe 'Get-TcpkCryptoVerdicts (IL-proven weak crypto)' {
         $ce = @($f | Where-Object { $_.RuleId -eq 'crypto.cert-exportable-key' })
         $ce | Should -Not -BeNullOrEmpty
         $ce[0].Cwe | Should -Contain 'CWE-320'
+        $ek = @($f | Where-Object { $_.RuleId -eq 'crypto.exported-private-key-to-disk' })
+        $ek | Should -Not -BeNullOrEmpty
+        $ek[0].Cwe | Should -Contain 'CWE-312'
     }
 }
 
@@ -138,6 +156,8 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
         $script:dpapi = New-Pe 'AppDpapi.dll' 'var blob = ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser);'
         $script:certExp = New-Pe 'AppCertExp.dll' 'var c = new X509Certificate2(raw, pw, X509KeyStorageFlags.Exportable);'
         $script:certMachine = New-Pe 'AppCertM.dll' 'var c = new X509Certificate2(raw, pw, X509KeyStorageFlags.MachineKeySet);'
+        $script:expDisk = New-Pe 'AppExpDisk.dll' 'var k = cert.ExportPkcs8PrivateKey(); File.WriteAllBytes(path, k);'
+        $script:expNoDisk = New-Pe 'AppExpNoDisk.dll' 'var k = cert.ExportPkcs8PrivateKey(); return Convert.ToBase64String(k);'
     }
     AfterAll {
         if ($script:tdir -and (Test-Path -LiteralPath $script:tdir)) {
@@ -190,6 +210,17 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
     }
     It 'does NOT flag a MachineKeySet-only certificate from a text scan (precision)' {
         (Find-Rule $script:certMachine 'crypto.cert-exportable-key').Count | Should -Be 0
+    }
+    It 'flags an exported private key written to disk from a text scan (HIGH, CWE-312 + CWE-522)' {
+        $f = Find-Rule $script:expDisk 'crypto.exported-private-key-to-disk'
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'HIGH'
+        $f[0].Confidence | Should -Be 'Inferred'
+        $f[0].Cwe | Should -Contain 'CWE-312'
+        $f[0].Cwe | Should -Contain 'CWE-522'
+    }
+    It 'does NOT flag a private key export with no file-write sink (precision)' {
+        (Find-Rule $script:expNoDisk 'crypto.exported-private-key-to-disk').Count | Should -Be 0
     }
     It 'does NOT flag dpapi-currentuser-scope on a PE with no ProtectedData (precision)' {
         (Find-Rule $script:clean 'crypto.dpapi-currentuser-scope').Count | Should -Be 0
