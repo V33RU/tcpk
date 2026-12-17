@@ -1130,7 +1130,6 @@
       }
       if (name === 'prove') { renderProveView(); }
       if (name === 'report') { renderReportView(); }
-      if (name === 'decompile') { renderDecompile(); }
       var tab = byId('nav-' + name);
       if (tab.scrollIntoView) { tab.scrollIntoView({ block: 'nearest' }); }
       renderSavedView(name);
@@ -1431,77 +1430,27 @@
       var f = str(file).trim().replace(/:\d+(:\d+)?$/, '');
       return /\.(dll|exe)$/i.test(f) ? f : '';
     }
-    function renderDecompile() {
-      var sel = byId('dc-finding');
-      var findings = (S.tri && Array.isArray(S.tri.findings)) ? S.tri.findings : [];
-      var opts = [h('option', { value: '' }, findings.length ? 'Use the path below' : 'No findings loaded - use the path below')];
-      for (var i = 0; i < findings.length; i++) {
-        var f = findings[i];
-        if (!isObj(f)) { continue; }
-        var dll = dcDll(f.file);
-        if (!dll) { continue; }
-        var leaf = dll.split(/[\\/]/).pop();
-        var title = str(f.title);
-        if (title.length > 60) { title = title.slice(0, 60) + '...'; }
-        opts.push(h('option', { value: String(f.index) }, leaf + '  -  ' + title));
-      }
-      R.replace(sel, opts);
-      byId('dc-path').disabled = false;
-    }
-    // Scan the loaded run's target folder for managed assemblies, so the DLL can be picked
-    // from a list instead of only a finding or a hand-typed path.
-    // Open the host file dialog to choose an assembly, then fill the path box. The decompile
-    // handler still checks the file is inside the scanned application folder.
+    // Open the host file dialog to choose any .dll or .exe, then show it in the path box.
+    // No scan needs to be loaded; the chosen file can live anywhere on disk.
     function dcBrowse() {
       bridge.request('pickTarget', { kind: 'file' }).then(function (d) {
         if (d && typeof d.path === 'string' && d.path) {
-          byId('dc-finding').value = '';
           byId('dc-path').value = d.path;
-          byId('dc-path').disabled = false;
-          byId('dc-asm').value = '';
+          R.setText(byId('dc-status'), '');
         }
-        byId('dc-path').focus();
       }, function (err) { R.setText(byId('dc-status'), errText(err)); });
     }
-    function dcScan() {
-      var run = (S.tri && S.tri.run) ? S.tri.run : '';
-      var args = {};
-      if (run) { args.run = run; }
-      R.setText(byId('dc-status'), 'Scanning the target for assemblies...');
-      setDisabled(byId('dc-scan'), true);
-      bridge.request('listAssemblies', args).then(function (r) {
-        setDisabled(byId('dc-scan'), false);
-        var items = (r && Array.isArray(r.items)) ? r.items : [];
-        var opts = [h('option', { value: '' }, items.length ? ('Pick one of ' + items.length + ' assemblies') : 'No assemblies found')];
-        for (var i = 0; i < items.length; i++) { opts.push(h('option', { value: str(items[i]) }, str(items[i]))); }
-        R.replace.apply(R, [byId('dc-asm')].concat(opts));
-        R.setText(byId('dc-status'), items.length
-          ? (items.length + ' assembly(ies) under ' + str(r.root) + '. Pick one, then Decompile or Search code.')
-          : 'No .NET assemblies under the target folder.');
-      }, function (err) {
-        setDisabled(byId('dc-scan'), false);
-        R.setText(byId('dc-status'), 'Scan failed. ' + errText(err));
-      });
-    }
-    // The assembly selection shared by Decompile and Search code. Returns the common
-    // args (run plus index or path), or null after writing a message to msgEl.
+    // The assembly selection shared by Decompile and Search code: the browsed path.
     function dcTargetArgs(msgEl) {
-      var idx = byId('dc-finding').value;
       var path = byId('dc-path').value.trim();
-      if (!idx && !path) { R.setText(msgEl, 'Pick a finding or enter an assembly path.'); return null; }
-      var args = {};
-      var run = (S.tri && S.tri.run) ? S.tri.run : '';
-      if (run) { args.run = run; }
-      if (idx) { args.index = Number(idx); } else { args.path = path; }
-      return args;
+      if (!path) { R.setText(msgEl, 'Browse to a .NET assembly first.'); return null; }
+      return { path: path };
     }
     function runDecompile() {
-      var type = byId('dc-type').value.trim();
       var args = dcTargetArgs(byId('dc-status'));
       if (!args) { return; }
-      if (type) { args.type = type; }
       byId('dc-output').hidden = true;
-      R.setText(byId('dc-status'), type ? ('Decompiling ' + type + '...') : 'Decompiling the whole assembly...');
+      R.setText(byId('dc-status'), 'Decompiling the whole assembly...');
       setDisabled(byId('dc-run'), true);
       sendTicketed('decompile', args, function (text) {
         setDisabled(byId('dc-run'), false);
@@ -2728,13 +2677,7 @@
     bridge.on('aiTest', onAiTest);
     bridge.on('aiReply', onAiReply);
     byId('dc-run').addEventListener('click', runDecompile);
-    byId('dc-finding').addEventListener('change', function () { byId('dc-path').disabled = !!byId('dc-finding').value; });
     byId('dc-browse').addEventListener('click', dcBrowse);
-    byId('dc-scan').addEventListener('click', dcScan);
-    byId('dc-asm').addEventListener('change', function () {
-      var v = byId('dc-asm').value;
-      if (v) { byId('dc-finding').value = ''; byId('dc-path').value = v; byId('dc-path').disabled = false; }
-    });
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });
     byId('dc-regex').addEventListener('click', function () { dcToggle(byId('dc-regex')); });

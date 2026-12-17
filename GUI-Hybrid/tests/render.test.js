@@ -2174,73 +2174,38 @@ process.on('exit', function () {
 
 async function testDecompile() {
   const P = loadPage(true), $ = P.byId;
-  const run = 'Demo_2026-12-15_08-00-00';
   P.reply(P.last('getFindings'), {run:null,findings:[]});
   await tick();
-  P.win.TCPKApp._app.loadRun(run, false, function(){});
-  P.reply(P.last('getFindings'), {run, complete:true, findings:[
-    {index:0,severity:'HIGH',file:'plugins\\Acme.Core.dll:42',ruleId:'crypto.x',title:'Hardcoded key',confidence:'Inferred'},
-    {index:1,severity:'LOW',file:'notes.txt',ruleId:'misc',title:'Not an assembly',confidence:'Inferred'},
-    {index:2,severity:'MED',file:'app.exe',ruleId:'demo',title:'Native entry',confidence:'Inferred'}
-  ]});
-  await tick();
   $('nav-decompile').click();
-  check('decompile: picker lists only assemblies', $('dc-finding').children.length === 3);
-  check('decompile: picker label drops the line suffix', $('dc-finding').children[1].textContent.indexOf('Acme.Core.dll') === 0);
 
-  $('dc-scan').click();
-  const sa = P.last('listAssemblies');
-  check('decompile: scan requests the target assemblies', sa && sa.args.run === run);
-  P.reply(sa, {root:'C:\\app', items:['Acme.Core.dll', 'plugins\\Other.dll']});
-  await tick();
-  check('decompile: scan fills the assembly dropdown', $('dc-asm').children.length === 3);
-  $('dc-asm').value = 'plugins\\Other.dll';
-  $('dc-asm').dispatchEvent(makeEvent('change'));
-  check('decompile: picking an assembly fills the path and clears the finding',
-    $('dc-path').value === 'plugins\\Other.dll' && $('dc-finding').value === '');
-
-  $('dc-finding').value = '0';
-  $('dc-finding').dispatchEvent(makeEvent('change'));
+  // Browse-only: pick any .dll/.exe through the host dialog; no scan need be loaded.
   $('dc-browse').click();
   const bt = P.last('pickTarget');
   check('decompile: browse opens the host file dialog', bt && bt.args.kind === 'file');
   P.reply(bt, {path:'C:\\app\\plugins\\Picked.dll'});
   await tick();
-  check('decompile: browse fills the path and clears the finding',
-    $('dc-path').value === 'C:\\app\\plugins\\Picked.dll' && $('dc-finding').value === '' && $('dc-path').disabled === false);
+  check('decompile: browse fills the path box', $('dc-path').value === 'C:\\app\\plugins\\Picked.dll');
 
   $('dc-run').click();
   const mw = P.last('decompile');
-  check('decompile: no type decompiles the whole assembly (path, no type/search)',
-    mw && mw.args.path === 'C:\\app\\plugins\\Picked.dll' && !('type' in mw.args) && !('search' in mw.args)
+  check('decompile: decompiles the whole assembly by path, no run/index/type/search',
+    mw && mw.args.path === 'C:\\app\\plugins\\Picked.dll'
+    && !('index' in mw.args) && !('type' in mw.args) && !('search' in mw.args) && !('run' in mw.args)
     && $('dc-status').textContent.toLowerCase().includes('whole assembly'));
   P.reply(mw, {ticket:'tkt-dc-0'});
   await tick();
-  P.event('aiReply', {ticket:'tkt-dc-0', ok:true, text:'public class Whole {}'});
-  await tick();
-  check('decompile: whole-assembly result renders', !$('dc-output').hidden && $('dc-output').textContent.includes('Whole'));
-
-  $('dc-finding').value = '0';
-  $('dc-finding').dispatchEvent(makeEvent('change'));
-  check('decompile: choosing a finding disables the path box', $('dc-path').disabled === true);
-  $('dc-run').click();
-  const m = P.last('decompile');
-  check('decompile: finding mode sends index, no path',
-    m && m.args.run === run && m.args.index === 0 && !('path' in m.args));
-  P.reply(m, {ticket:'tkt-dc-1'});
-  await tick();
-  P.event('aiReply', {ticket:'tkt-dc-1', ok:true, text:'public bool checkLogin() { return true; }'});
+  P.event('aiReply', {ticket:'tkt-dc-0', ok:true, text:'public bool checkLogin() { return true; }'});
   await tick();
   check('decompile: output renders the returned C#',
     !$('dc-output').hidden && $('dc-output').textContent.includes('checkLogin'));
 
-  // code search over the selected assembly
+  // code search over the browsed assembly
   const hls = el => allElements(el).filter(e => e.localName === 'span' && (' ' + e.className + ' ').indexOf(' hl ') >= 0);
   $('dc-query').value = 'return';
   $('dc-search-btn').click();
   const sc = P.last('searchCode');
-  check('search: sends pattern with the assembly and default toggles',
-    sc && sc.args.index === 0 && sc.args.pattern === 'return' && sc.args.regex === false && sc.args.caseSensitive === false);
+  check('search: sends pattern with the browsed path and default toggles',
+    sc && sc.args.path === 'C:\\app\\plugins\\Picked.dll' && sc.args.pattern === 'return' && sc.args.regex === false && sc.args.caseSensitive === false && !('index' in sc.args));
   P.reply(sc, {ticket:'tkt-sc-1'});
   await tick();
   P.event('aiReply', {ticket:'tkt-sc-1', ok:true, text: JSON.stringify([
@@ -2254,7 +2219,7 @@ async function testDecompile() {
 
   $('dc-results').children[0].click();
   const dr = P.last('decompile');
-  check('search: clicking a result decompiles its type', dr && dr.args.index === 0 && dr.args.type === 'Acme.Core.DbAccess');
+  check('search: clicking a result decompiles its type by path', dr && dr.args.path === 'C:\\app\\plugins\\Picked.dll' && dr.args.type === 'Acme.Core.DbAccess');
   P.reply(dr, {ticket:'tkt-sc-2'});
   await tick();
   P.event('aiReply', {ticket:'tkt-sc-2', ok:true, text:'return one\nreturn two\nlast return'});
@@ -2289,21 +2254,22 @@ async function testDecompile() {
   await tick();
   check('search: empty results report zero', $('dc-count').textContent === '0 matches in 0 methods' && $('dc-results').hidden === true);
 
-  $('dc-finding').value = '';
-  $('dc-finding').dispatchEvent(makeEvent('change'));
-  check('decompile: clearing the finding re-enables the path box', $('dc-path').disabled === false);
-  $('dc-path').value = 'plugins\\Other.dll';
-  $('dc-type').value = 'Other.Thing';
+  // a host error surfaces in the status, not as code
   $('dc-run').click();
   const m2 = P.last('decompile');
-  check('decompile: path mode sends path + type, no index',
-    m2 && m2.args.path === 'plugins\\Other.dll' && m2.args.type === 'Other.Thing' && !('index' in m2.args));
   P.reply(m2, {ticket:'tkt-dc-err'});
   await tick();
-  P.event('aiReply', {ticket:'tkt-dc-err', ok:false, text:'Other.dll is a native file with no .NET metadata, so it cannot be decompiled.'});
+  P.event('aiReply', {ticket:'tkt-dc-err', ok:false, text:'Picked.dll is a native file with no .NET metadata, so it cannot be decompiled.'});
   await tick();
   check('decompile: a host error shows in the status, not as code',
     $('dc-output').hidden === true && $('dc-status').textContent.includes('native file'));
+
+  // with nothing browsed, Decompile asks for a file instead of calling the host
+  $('dc-path').value = '';
+  const before = P.count ? P.count('decompile') : null;
+  $('dc-run').click();
+  check('decompile: with no assembly it prompts to browse first',
+    $('dc-status').textContent.toLowerCase().includes('browse'));
 }
 
 (async function main() {

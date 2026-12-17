@@ -597,32 +597,15 @@
     <section id="view-decompile" class="view" role="tabpanel" aria-labelledby="h-decompile" hidden>
       <h2 id="h-decompile" tabindex="-1">Decompiler</h2>
       <div class="panel">
-        <p class="muted">Decompile a .NET assembly from this scan to C#. Choose an assembly, then decompile it (the whole assembly, or one type), or search its code.</p>
-        <h3 class="dc-step">1. Choose a .NET assembly</h3>
-        <label class="field">From a finding
-          <select id="dc-finding" aria-label="Finding assembly"></select>
-        </label>
+        <p class="muted">Decompile a .NET assembly to C#. Browse to a .dll or .exe, then Decompile it or search its code.</p>
         <div class="row wrap dc-pathrow">
-          <label class="field">Or an assembly path inside the scanned folder
-            <input id="dc-path" type="text" spellcheck="false" placeholder="e.g. plugins\\Acme.Core.dll">
+          <label class="field">Assembly
+            <input id="dc-path" type="text" spellcheck="false" readonly placeholder="Browse to a .dll or .exe...">
           </label>
           <button type="button" id="dc-browse" class="btn">Browse...</button>
-        </div>
-        <div class="row wrap">
-          <button type="button" id="dc-scan" class="btn">Scan target for assemblies</button>
-          <label class="field">Assembly in target
-            <select id="dc-asm" aria-label="Assembly in target"><option value="">Scan to list the target assemblies</option></select>
-          </label>
-        </div>
-        <h3 class="dc-step">2. Decompile</h3>
-        <div class="row wrap dc-pathrow">
-          <label class="field">Type to focus (optional, blank decompiles the whole assembly)
-            <input id="dc-type" type="text" spellcheck="false" placeholder="e.g. Acme.Core.DbAccess">
-          </label>
           <button type="button" id="dc-run" class="btn">Decompile</button>
         </div>
         <p class="muted wrap-any" id="dc-status" role="status"></p>
-        <h3 class="dc-step">3. Search the code</h3>
         <div class="dc-searchbar row wrap" role="search">
           <input id="dc-query" type="text" spellcheck="false" class="mono" placeholder="Search all methods in this assembly" aria-label="Search code">
           <button type="button" id="dc-regex" class="btn toggle" aria-pressed="false" title="Regular expression">.*</button>
