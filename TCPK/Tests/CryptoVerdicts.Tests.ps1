@@ -158,6 +158,8 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
         $script:certMachine = New-Pe 'AppCertM.dll' 'var c = new X509Certificate2(raw, pw, X509KeyStorageFlags.MachineKeySet);'
         $script:expDisk = New-Pe 'AppExpDisk.dll' 'var k = cert.ExportPkcs8PrivateKey(); File.WriteAllBytes(path, k);'
         $script:expNoDisk = New-Pe 'AppExpNoDisk.dll' 'var k = cert.ExportPkcs8PrivateKey(); return Convert.ToBase64String(k);'
+        $script:oauthSecret = New-Pe 'AppOauth.dll' 'var url = "https://login.example.com/oauth2/token"; var s = "9f8Ba3Kd0LmZ2qR7vX1cN4"; Post(url, s);'
+        $script:oauthGuid = New-Pe 'AppOauthGuid.dll' 'var url = "https://id/connect/authorize"; var cid = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";'
     }
     AfterAll {
         if ($script:tdir -and (Test-Path -LiteralPath $script:tdir)) {
@@ -221,6 +223,17 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
     }
     It 'does NOT flag a private key export with no file-write sink (precision)' {
         (Find-Rule $script:expNoDisk 'crypto.exported-private-key-to-disk').Count | Should -Be 0
+    }
+    It 'flags a high-entropy literal near an OAuth endpoint (HIGH, CWE-798 + CWE-522)' {
+        $f = Find-Rule $script:oauthSecret 'secrets.hardcoded-oauth-client-secret'
+        $f.Count | Should -Be 1
+        $f[0].Severity | Should -Be 'HIGH'
+        $f[0].Confidence | Should -Be 'Inferred'
+        $f[0].Cwe | Should -Contain 'CWE-798'
+        $f[0].Cwe | Should -Contain 'CWE-522'
+    }
+    It 'does NOT flag a GUID (client/tenant id) near an OAuth endpoint (precision)' {
+        (Find-Rule $script:oauthGuid 'secrets.hardcoded-oauth-client-secret').Count | Should -Be 0
     }
     It 'does NOT flag dpapi-currentuser-scope on a PE with no ProtectedData (precision)' {
         (Find-Rule $script:clean 'crypto.dpapi-currentuser-scope').Count | Should -Be 0

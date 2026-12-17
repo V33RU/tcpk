@@ -170,3 +170,27 @@ Describe 'Hardcoded config secrets (applicationSettings, bare token, custom XML)
         } finally { [IO.Directory]::Delete($dir, $true) }
     }
 }
+
+Describe 'Hardcoded OAuth client secret (secrets.json)' {
+
+    It 'flags a client_secret assigned a string literal' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-oauth-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            [IO.File]::WriteAllText((Join-Path $dir 'app.dll'), 'var o = new { client_secret = "GOCSPX-ab12_cd34ef56ghZ9" };')
+            $ids = @(Test-TcpkSecrets -Path $dir | ForEach-Object { "$($_.RuleId)" })
+            $ids | Should -Contain 'secrets.hardcoded-oauth-client-secret'
+        } finally { [IO.Directory]::Delete($dir, $true) }
+    }
+
+    It 'does NOT flag a config lookup or a placeholder value (no false positives)' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tcpk-oauth-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        try {
+            [IO.File]::WriteAllText((Join-Path $dir 'lookup.dll'), 'var s = GetConfig("client_secret"); var e = Environment.GetEnvironmentVariable("CLIENT_SECRET");')
+            [IO.File]::WriteAllText((Join-Path $dir 'ph.dll'), 'client_secret="your-secret-here-value"')
+            $ids = @(Test-TcpkSecrets -Path $dir | ForEach-Object { "$($_.RuleId)" } | Where-Object { $_ -eq 'secrets.hardcoded-oauth-client-secret' })
+            $ids.Count | Should -Be 0
+        } finally { [IO.Directory]::Delete($dir, $true) }
+    }
+}
