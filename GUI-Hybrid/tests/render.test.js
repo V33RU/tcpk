@@ -2186,6 +2186,16 @@ async function testDecompile() {
   await tick();
   check('decompile: browse fills the path box', $('dc-path').value === 'C:\\app\\plugins\\Picked.dll');
 
+  // browsing loads the managed type list for a picker
+  const lt = P.last('listTypes');
+  check('decompile: browse requests the type list for the file', lt && lt.args.path === 'C:\\app\\plugins\\Picked.dll');
+  P.reply(lt, {name:'Picked.dll', count:2, types:['Acme.Core.DbAccess','Acme.Core.Util']});
+  await tick();
+  check('decompile: the type picker lists whole-assembly plus each type',
+    $('dc-type-list').children.length === 3 && $('dc-type-list').children[0].value === '' && $('dc-type-list').children[1].value === 'Acme.Core.DbAccess');
+  check('decompile: the status reports the type count', $('dc-status').textContent.includes('2 types'));
+
+  // no type selected decompiles the whole assembly
   $('dc-run').click();
   const mw = P.last('decompile');
   check('decompile: decompiles the whole assembly by path, no run/index/type/search',
@@ -2198,6 +2208,27 @@ async function testDecompile() {
   await tick();
   check('decompile: output renders the returned C#',
     !$('dc-output').hidden && $('dc-output').textContent.includes('checkLogin'));
+
+  // picking a type decompiles that type
+  $('dc-type-list').value = 'Acme.Core.DbAccess';
+  $('dc-run').click();
+  const mt = P.last('decompile');
+  check('decompile: picking a type decompiles that type by path',
+    mt && mt.args.path === 'C:\\app\\plugins\\Picked.dll' && mt.args.type === 'Acme.Core.DbAccess'
+    && $('dc-status').textContent.includes('Acme.Core.DbAccess'));
+  P.reply(mt, {ticket:'tkt-dc-t'});
+  await tick();
+  P.event('aiReply', {ticket:'tkt-dc-t', ok:true, text:'public class DbAccess {}'});
+  await tick();
+
+  // the filter narrows the type dropdown, then reset to whole assembly for the search below
+  $('dc-type-filter').value = 'Util';
+  $('dc-type-filter').dispatchEvent(makeEvent('input'));
+  check('decompile: the filter narrows the type list',
+    $('dc-type-list').children.length === 2 && $('dc-type-list').children[1].value === 'Acme.Core.Util');
+  $('dc-type-filter').value = '';
+  $('dc-type-filter').dispatchEvent(makeEvent('input'));
+  $('dc-type-list').value = '';
 
   // code search over the browsed assembly
   const hls = el => allElements(el).filter(e => e.localName === 'span' && (' ' + e.className + ' ').indexOf(' hl ') >= 0);
@@ -2270,6 +2301,18 @@ async function testDecompile() {
   $('dc-run').click();
   check('decompile: with no assembly it prompts to browse first',
     $('dc-status').textContent.toLowerCase().includes('browse'));
+
+  // browsing a native file: the type load reports plainly, no dead end
+  $('dc-browse').click();
+  const bn = P.last('pickTarget');
+  P.reply(bn, {path:'C:\\jdk\\api-ms-win-core-console-l1-1-0.dll'});
+  await tick();
+  const ln = P.last('listTypes');
+  check('decompile: a native file still asks the host for its types', ln && ln.args.path === 'C:\\jdk\\api-ms-win-core-console-l1-1-0.dll');
+  P.replyErr(ln, 'api-ms-win-core-console-l1-1-0.dll is a native file with no .NET metadata, so it cannot be decompiled.');
+  await tick();
+  check('decompile: a native file is reported plainly in the status',
+    $('dc-status').textContent.includes('native file'));
 }
 
 (async function main() {

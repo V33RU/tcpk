@@ -600,6 +600,7 @@ tr.frow.selected { background: var(--row-selected); }
 .dc-searchbar { align-items: flex-end; gap: 8px; margin-top: 10px; }
 .dc-pathrow { align-items: flex-end; gap: 10px; }
 .dc-pathrow .field { flex: 1 1 320px; min-width: 180px; }
+.dc-type-filter { flex: 0 1 200px; min-width: 140px; align-self: flex-end; }
 .dc-searchbar #dc-query { flex: 1 1 260px; min-width: 180px; }
 .dc-hist-wrap { margin: 0; min-width: 120px; }
 .btn.toggle { min-width: 2.75rem; font-family: Consolas, "Cascadia Mono", monospace; }

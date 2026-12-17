@@ -200,6 +200,34 @@ function Get-TcpkCSharpDecompile {
     return $cs
 }
 
+function Get-TcpkDecompileTypeList {
+<#
+.SYNOPSIS
+    The type full names in a managed assembly, for a decompiler type picker.
+.DESCRIPTION
+    Reads the assembly with Mono.Cecil and returns every type's FullName (nested types
+    included, the '<Module>' pseudo-type excluded), sorted. A name is in the exact form
+    Invoke-TcpkDecompile -Type accepts (Get-TcpkCSharpDecompile normalises '/' to '+').
+    Throws for a native or unreadable file so the caller can show a clear message.
+#>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Dll)
+    if (-not (Test-TcpkCecilAvailable)) { throw 'the decompiler engine (Mono.Cecil) is not available' }
+    if (-not (Test-Path -LiteralPath $Dll)) { throw "assembly not found: $Dll" }
+    $rp = New-Object Mono.Cecil.ReaderParameters; $rp.InMemory = $true
+    $asm = $null
+    try { $asm = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($Dll, $rp) }
+    catch { throw "not a readable .NET assembly: $($_.Exception.Message)" }
+    try {
+        $names = New-Object System.Collections.Generic.List[string]
+        foreach ($ty in $asm.MainModule.GetTypes()) {
+            if ($ty.Name -eq '<Module>') { continue }
+            [void]$names.Add([string]$ty.FullName)
+        }
+        return @($names | Sort-Object -Unique)
+    } finally { if ($asm) { try { $asm.Dispose() } catch { } } }
+}
+
 function Test-TcpkIsAotBinary {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
