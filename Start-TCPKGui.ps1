@@ -6597,6 +6597,9 @@ function Add-Finding($f) {
     [void]$item.SubItems.Add(([string]$f.Confidence))
     [void]$item.SubItems.Add(([string]$f.RuleId))
     [void]$item.SubItems.Add(([string]$f.Title))
+    # Carry the whole finding so the AI buttons below can read File/Evidence/Cwe, not
+    # just the four columns shown. Tag is display-irrelevant; nothing paints from it here.
+    $item.Tag = $f
     [void]$lvFindings.Items.Add($item)
     # NOTE: no per-item DoEvents here -- bulk callers wrap with BeginUpdate/EndUpdate
     # for smooth rendering. Calling DoEvents per finding made the table janky.
@@ -6871,6 +6874,179 @@ function Set-AiConfigFromGui {
     } $provider $model $key $isCloud
     return $true
 }
+
+# --- AI finding actions (background runspace so the form never blocks on a model call) ---
+# Mirrors the hybrid GUI: same engine cmdlets, same results. Per-finding actions read the
+# selected row in $lvFindings (its Tag is the whole finding); corpus actions read
+# $script:LastFindings. The call runs in its own runspace; a timer polls for completion.
+$script:AiBusy = $false
+$script:AiCloudOk = $false
+$script:AiJob = $null
+$script:AiButtons = @()
+
+function Show-TcpkAiResult([string]$Title, [string]$Text) {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "TCPK AI  --  $Title"
+    $dlg.Size = New-Object System.Drawing.Size(840, 580)
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.BackColor = [System.Drawing.Color]::FromArgb(15, 15, 19)
+    $dlg.ForeColor = [System.Drawing.Color]::White
+    try { $dlg.Icon = $form.Icon } catch {}
+
+    $rtb = New-Object System.Windows.Forms.RichTextBox
+    $rtb.Dock = 'Fill'; $rtb.ReadOnly = $true; $rtb.WordWrap = $true
+    $rtb.BackColor = [System.Drawing.Color]::FromArgb(15, 15, 19)
+    $rtb.ForeColor = [System.Drawing.Color]::FromArgb(200, 208, 218)
+    $rtb.Font = New-Object System.Drawing.Font('Cascadia Mono', 10)
+    $rtb.BorderStyle = 'None'
+    $rtb.Text = $Text
+
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Dock = 'Bottom'; $bar.Height = 40; $bar.BackColor = [System.Drawing.Color]::FromArgb(22, 22, 30)
+    $btnCopy = New-Object System.Windows.Forms.Button
+    $btnCopy.Text = 'Copy'; $btnCopy.Size = New-Object System.Drawing.Size(90, 26)
+    $btnCopy.Location = New-Object System.Drawing.Point(10, 7)
+    $btnCopy.FlatStyle = 'Flat'; $btnCopy.ForeColor = [System.Drawing.Color]::White
+    $btnCopy.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText($rtb.Text) } catch {} })
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text = 'Close'; $btnClose.Size = New-Object System.Drawing.Size(90, 26)
+    $btnClose.Location = New-Object System.Drawing.Point(108, 7)
+    $btnClose.FlatStyle = 'Flat'; $btnClose.ForeColor = [System.Drawing.Color]::White
+    $btnClose.Add_Click({ $dlg.Close() })
+    $bar.Controls.Add($btnCopy); $bar.Controls.Add($btnClose)
+
+    $dlg.Controls.Add($rtb)
+    $dlg.Controls.Add($bar)
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+}
+
+function Get-TcpkAiSelFinding {
+    if ($lvFindings.SelectedItems.Count -eq 0 -or $null -eq $lvFindings.SelectedItems[0].Tag) {
+        [System.Windows.Forms.MessageBox]::Show('Select a finding in the table first.', 'TCPK AI', 'OK', 'Information') | Out-Null
+        return $null
+    }
+    return $lvFindings.SelectedItems[0].Tag
+}
+
+# Script run inside the worker runspace: import the module, carry the GUI's config and the
+# cloud gate into that module's scope, invoke the engine cmdlet with splatted params.
+$script:AiWorker = {
+    param($psd1, $cfg, $cloud, $fn, $prm)
+    try {
+        Import-Module $psd1 -Force
+        $m = @(Get-Module TCPK)[0]
+        & $m { param($c, $cl) $script:TcpkLlmConfig = [pscustomobject]$c; $script:TcpkLlmCloudEnabled = [bool]$cl } $cfg $cloud
+        $t = & $fn @prm
+        @{ ok = $true; text = "$t" }
+    } catch {
+        @{ ok = $false; text = "$($_.Exception.Message)" }
+    }
+}
+
+function Start-TcpkAiJob([string]$FnName, [hashtable]$Params, [string]$Title) {
+    if ($script:AiBusy) {
+        [System.Windows.Forms.MessageBox]::Show('An AI request is already running.', 'TCPK AI', 'OK', 'Information') | Out-Null
+        return
+    }
+    if (-not (Set-AiConfigFromGui)) {
+        [System.Windows.Forms.MessageBox]::Show('Pick an AI provider and model in the top bar first (then Test AI to confirm the key).', 'TCPK AI', 'OK', 'Warning') | Out-Null
+        return
+    }
+    $sel = $cmbAi.SelectedItem
+    $preset = $script:AiPresets[$sel]
+    $isCloud = $true
+    if ($preset -and ($preset.PSObject.Properties['cloud'] -or ($preset -is [hashtable] -and $preset.ContainsKey('cloud')))) { $isCloud = [bool]$preset.cloud }
+    if ($isCloud -and -not $script:AiCloudOk) {
+        $pn = if ($preset -and $preset.name) { $preset.name } else { 'the selected cloud provider' }
+        $msg = "This AI action sends the finding's details (file paths, evidence, decompiled snippets) to $pn.`r`n`r`nFor a confidential engagement this may breach your authorization or NDA.`r`n`r`nSend it? (No = cancel. Tip: choose 'ollama (local)' for fully offline AI.)"
+        $ans = [System.Windows.Forms.MessageBox]::Show($msg, 'TCPK -- cloud AI confirmation', 'YesNo', 'Warning', 'Button2')
+        if ($ans -ne 'Yes') { return }
+        $script:AiCloudOk = $true
+    }
+
+    $cfg = & (Get-Module TCPK) { Get-TcpkLlmConfig }
+    $cloud = & (Get-Module TCPK) { [bool]$script:TcpkLlmCloudEnabled }
+    $key = "$($cfg.apiKey)"
+
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript($script:AiWorker).AddArgument($tcpkPsd1).AddArgument($cfg).AddArgument($cloud).AddArgument($FnName).AddArgument($Params)
+    $handle = $ps.BeginInvoke()
+    $script:AiJob = @{ PS = $ps; Handle = $handle; Title = $Title; Key = $key }
+    $script:AiBusy = $true
+    foreach ($b in $script:AiButtons) { $b.Enabled = $false }
+    Update-Status "AI: $Title running..."
+    $script:AiTimer.Start()
+}
+
+$script:AiTimer = New-Object System.Windows.Forms.Timer
+$script:AiTimer.Interval = 300
+$script:AiTimer.Add_Tick({
+    if (-not $script:AiJob -or -not $script:AiJob.Handle.IsCompleted) { return }
+    $script:AiTimer.Stop()
+    $job = $script:AiJob; $script:AiJob = $null
+    $res = $null
+    try { $res = @($job.PS.EndInvoke($job.Handle)) | Select-Object -Last 1 } catch { $res = @{ ok = $false; text = "$($_.Exception.Message)" } }
+    try { $job.PS.Dispose() } catch {}
+    $script:AiBusy = $false
+    foreach ($b in $script:AiButtons) { $b.Enabled = $true }
+
+    $txt = if ($res -and $res.text) { "$($res.text)" } else { '(no response)' }
+    if ($job.Key) { $txt = $txt -replace [regex]::Escape($job.Key), '[key]' }
+    if ($res -and -not $res.ok) {
+        Update-Status "AI: $($job.Title) failed."
+        Show-TcpkAiResult $job.Title "AI request failed:`r`n`r`n$txt"
+    } else {
+        Update-Status "AI: $($job.Title) done."
+        Show-TcpkAiResult $job.Title $txt
+    }
+})
+
+# Button strip under the live findings table (left of the Exploit tab wiring).
+$aiBtnPanel = New-Object System.Windows.Forms.FlowLayoutPanel
+$aiBtnPanel.Dock = 'Bottom'; $aiBtnPanel.Height = 34; $aiBtnPanel.WrapContents = $false
+$aiBtnPanel.FlowDirection = 'LeftToRight'; $aiBtnPanel.Padding = New-Object System.Windows.Forms.Padding(4, 3, 0, 0)
+$aiBtnPanel.BackColor = [System.Drawing.Color]::FromArgb(40, 40, 40)
+
+function New-AiButton([string]$Text, [scriptblock]$OnClick) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $Text; $b.AutoSize = $false; $b.Size = New-Object System.Drawing.Size(96, 25)
+    $b.FlatStyle = 'Flat'; $b.ForeColor = [System.Drawing.Color]::FromArgb(174, 214, 241)
+    $b.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(70, 70, 80)
+    $b.Margin = New-Object System.Windows.Forms.Padding(2, 0, 2, 0)
+    $b.Add_Click($OnClick)
+    $aiBtnPanel.Controls.Add($b)
+    return $b
+}
+
+$btnAiExplain = New-AiButton 'Explain' {
+    $f = Get-TcpkAiSelFinding; if ($f) { Start-TcpkAiJob 'Invoke-TcpkLlmExplain' @{ Finding = $f } 'Explain' }
+}
+$btnAiNarr = New-AiButton 'Narrative' {
+    $f = Get-TcpkAiSelFinding; if ($f) { Start-TcpkAiJob 'Invoke-TcpkLlmNarrative' @{ Finding = $f } 'Narrative' }
+}
+$btnAiRemed = New-AiButton 'Remediate' {
+    $f = Get-TcpkAiSelFinding; if ($f) { Start-TcpkAiJob 'Invoke-TcpkLlmRemediate' @{ Finding = $f } 'Remediate' }
+}
+$btnAiDeob = New-AiButton 'Deobfuscate' {
+    $f = Get-TcpkAiSelFinding; if ($f) { Start-TcpkAiJob 'Invoke-TcpkLlmDeobfuscate' @{ Finding = $f } 'Deobfuscate' }
+}
+$btnAiAsk = New-AiButton 'Ask AI' {
+    $all = @(); if ($script:LastFindings) { foreach ($x in $script:LastFindings) { $all += $x } }
+    if (-not $all.Count) { [System.Windows.Forms.MessageBox]::Show('Run an audit first so there are findings to ask about.', 'TCPK AI', 'OK', 'Information') | Out-Null; return }
+    $q = [Microsoft.VisualBasic.Interaction]::InputBox('Ask a question about the current findings:', 'TCPK -- Ask AI', '')
+    if (-not "$q".Trim()) { return }
+    Start-TcpkAiJob 'Invoke-TcpkLlmQuery' @{ Question = "$q"; Findings = $all } 'Ask AI'
+}
+$btnAiSummary = New-AiButton 'Summary' {
+    $all = @(); if ($script:LastFindings) { foreach ($x in $script:LastFindings) { $all += $x } }
+    if (-not $all.Count) { [System.Windows.Forms.MessageBox]::Show('Run an audit first so there are findings to summarise.', 'TCPK AI', 'OK', 'Information') | Out-Null; return }
+    Start-TcpkAiJob 'Invoke-TcpkLlmSummary' @{ Findings = $all } 'Summary'
+}
+$script:AiButtons = @($btnAiExplain, $btnAiNarr, $btnAiRemed, $btnAiDeob, $btnAiAsk, $btnAiSummary)
+
+$split.Panel2.Controls.Add($aiBtnPanel)
+$lvFindings.BringToFront()
 
 # --- Exploit tab: plan population, gate toggle, run dispatcher ---
 $script:ExploitPlan = @()
