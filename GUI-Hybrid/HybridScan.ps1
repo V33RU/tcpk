@@ -2300,10 +2300,12 @@ function Get-HybridHandlerTable {
         if ($null -eq $t) { throw 'no run is loaded' }
         $search = if ($a.ContainsKey('search')) { ([string]$a['search']).Trim() } else { '' }
         $type   = if ($a.ContainsKey('type'))   { ([string]$a['type']).Trim() }   else { '' }
-        if (-not $search -and -not $type) { throw 'enter a symbol to search for, or a full type name' }
         $dll = Resolve-HybridAssemblyArg -Context $ctx -CmdArgs $a -RunTarget $t
-        $params = @{ Dll = $dll; Search = $(if ($search) { $search } else { $type }); Context = 6 }
-        if ($type) { $params['Type'] = $type }
+        # No symbol and no type decompiles the whole assembly; a type decompiles that type;
+        # a symbol returns context around the match. Invoke-TcpkDecompile handles each.
+        $params = @{ Dll = $dll; Context = 6 }
+        if ($search) { $params['Search'] = $search }
+        if ($type)   { $params['Type']   = $type }
         return (Start-HybridAiReply $ctx $a 'Invoke-TcpkDecompile' $params -MaxChars 200000)
     }
     # Search every method in the same assembly (IL always, C# where the engine is loaded).
@@ -2400,6 +2402,9 @@ function Resolve-HybridAssemblyArg {
     $ext = [IO.Path]::GetExtension($dll)
     if ($ext -ine '.dll' -and $ext -ine '.exe') { throw 'only .dll or .exe assemblies can be decompiled' }
     if (-not [IO.File]::Exists($dll)) { throw 'that assembly was not found on disk' }
+    if (-not (Test-HybridManagedPe -Path $dll)) {
+        throw "$([IO.Path]::GetFileName($dll)) is a native file with no .NET metadata, so it cannot be decompiled. Pick a managed .NET assembly (one listed by Scan target for assemblies)."
+    }
     return $dll
 }
 

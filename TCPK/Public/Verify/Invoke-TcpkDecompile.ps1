@@ -45,13 +45,21 @@ function Invoke-TcpkDecompile {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Dll,
-        [Parameter(Mandatory)][string]$Search,
+        [string]$Search,
         [string]$Type,
         [int]$Context = 6,
         [string]$IlspycmdPath
     )
 
     if (-not (Test-Path -LiteralPath $Dll)) { throw "DLL not found: $Dll" }
+
+    # No symbol and no type: decompile the whole assembly. This is the default the GUI
+    # uses so that choosing an assembly and pressing Decompile always shows its code.
+    if (-not $Search -and -not $Type) {
+        $whole = Get-TcpkCSharpDecompile -Dll $Dll
+        if ($whole) { return $whole }
+        throw "could not decompile $([IO.Path]::GetFileName($Dll)) to C#; it may not be a managed .NET assembly"
+    }
 
     # 0) In-process ILSpy engine (bundled) -- real C#, no ilspycmd / PATH needed.
     if ($Type) {
