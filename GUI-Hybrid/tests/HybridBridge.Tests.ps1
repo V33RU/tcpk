@@ -273,7 +273,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('aiSummary', 'cancelScan', 'decompile', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'remediateFinding', 'startScan', 'testAi')
+            $names | Should -Be @('aiSummary', 'cancelScan', 'decompile', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'remediateFinding', 'searchCode', 'startScan', 'testAi')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 
@@ -447,6 +447,10 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             @{ j = '{"id":"t1","cmd":"decompile","args":{"search":"a\n"}}' }
             @{ j = '{"id":"t1","cmd":"decompile","args":{"path":"a<b"}}' }
             @{ j = '{"id":"t1","cmd":"decompile","args":{"type":"Bad Name!"}}' }
+            @{ j = '{"id":"t1","cmd":"searchCode","args":{}}' }
+            @{ j = '{"id":"t1","cmd":"searchCode","args":{"pattern":"a\n"}}' }
+            @{ j = '{"id":"t1","cmd":"searchCode","args":{"pattern":"x","path":"a<b"}}' }
+            @{ j = '{"id":"t1","cmd":"searchCode","args":{"pattern":"x","regex":"yes"}}' }
         ) {
             $r = & $script:Send $j $script:Fake $null
             $r.type | Should -BeExactly 'error'
@@ -472,6 +476,13 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
         It 'accepts args that are absent or null' {
             (ConvertFrom-HybridMessage -Json '{"id":"n1","cmd":"cancelScan"}').Cmd | Should -BeExactly 'cancelScan'
             (ConvertFrom-HybridMessage -Json '{"id":"n1","cmd":"cancelScan","args":null}').Cmd | Should -BeExactly 'cancelScan'
+        }
+
+        It 'fills search toggle defaults for searchCode' {
+            $m = ConvertFrom-HybridMessage -Json '{"id":"s1","cmd":"searchCode","args":{"pattern":"needle"}}'
+            $m.Args['pattern'] | Should -BeExactly 'needle'
+            $m.Args['regex'] | Should -BeFalse
+            $m.Args['caseSensitive'] | Should -BeFalse
         }
     }
 

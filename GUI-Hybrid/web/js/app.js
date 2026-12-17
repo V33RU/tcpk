@@ -1423,6 +1423,10 @@
       }).then(null, function (err) { done('Error: ' + errText(err)); });
     }
     // ---------------------------------------------------------------- decompiler
+    // Decompiler tab state. codeLines holds the C# currently in the view; hlPattern
+    // is the persistent search highlight; the find.* fields drive the inline find bar.
+    var dc = { results: [], history: [], codeLines: [], activeLine: 0, hlPattern: null,
+      searchRe: null, hlSpans: [], findOn: false, findIdx: 0 };
     function dcDll(file) {
       var f = str(file).trim().replace(/:\d+(:\d+)?$/, '');
       return /\.(dll|exe)$/i.test(f) ? f : '';
@@ -1444,30 +1448,202 @@
       R.replace(sel, opts);
       byId('dc-path').disabled = false;
     }
-    function runDecompile() {
-      var run = (S.tri && S.tri.run) ? S.tri.run : '';
+    // The assembly selection shared by Decompile and Search code. Returns the common
+    // args (run plus index or path), or null after writing a message to msgEl.
+    function dcTargetArgs(msgEl) {
       var idx = byId('dc-finding').value;
       var path = byId('dc-path').value.trim();
+      if (!idx && !path) { R.setText(msgEl, 'Pick a finding or enter an assembly path.'); return null; }
+      var args = {};
+      var run = (S.tri && S.tri.run) ? S.tri.run : '';
+      if (run) { args.run = run; }
+      if (idx) { args.index = Number(idx); } else { args.path = path; }
+      return args;
+    }
+    function runDecompile() {
       var search = byId('dc-search').value.trim();
       var type = byId('dc-type').value.trim();
       if (!search && !type) { R.setText(byId('dc-status'), 'Enter a symbol to search for, or a full type name.'); return; }
-      if (!idx && !path) { R.setText(byId('dc-status'), 'Pick a finding or enter an assembly path.'); return; }
-      var args = {};
-      if (run) { args.run = run; }
-      if (idx) { args.index = Number(idx); } else { args.path = path; }
+      var args = dcTargetArgs(byId('dc-status'));
+      if (!args) { return; }
       if (search) { args.search = search; }
       if (type) { args.type = type; }
-      var out = byId('dc-output');
-      out.hidden = true;
-      R.setText(out, '');
+      byId('dc-output').hidden = true;
       R.setText(byId('dc-status'), 'Decompiling...');
       setDisabled(byId('dc-run'), true);
       sendTicketed('decompile', args, function (text) {
         setDisabled(byId('dc-run'), false);
         R.setText(byId('dc-status'), '');
-        out.hidden = false;
-        R.setText(out, text);
+        dc.hlPattern = null;
+        dcCloseFind();
+        dcSetCode(str(text), 0);
       });
+    }
+    // --- code view -----------------------------------------------------------
+    function dcEscapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+    function dcBuildRe(pattern, useRegex, caseSensitive) {
+      var src = useRegex ? pattern : dcEscapeRe(pattern);
+      try { return new RegExp(src, caseSensitive ? 'g' : 'gi'); } catch (e) { return null; }
+    }
+    // Split text into the children of one code line: plain segments plus a span.hl for
+    // each match of rx. collect, when given, gathers the created highlight spans in order.
+    function dcMatchChildren(text, rx, collect) {
+      if (!rx) { return [text]; }
+      rx.lastIndex = 0;
+      var out = [], last = 0, m, guard = 0;
+      while ((m = rx.exec(text)) !== null && guard < 2000) {
+        guard++;
+        if (m.index > last) { out.push(text.slice(last, m.index)); }
+        var span = h('span', { className: 'hl' }, m[0]);
+        if (collect) { collect.push(span); }
+        out.push(span);
+        last = m.index + m[0].length;
+        if (m[0].length === 0) { rx.lastIndex++; }
+      }
+      if (last < text.length) { out.push(text.slice(last)); }
+      return out;
+    }
+    function dcSetCode(text, activeLine) {
+      var t = str(text);
+      dc.codeLines = t.length ? t.split(/\r?\n/) : [];
+      dc.activeLine = activeLine || 0;
+      byId('dc-output').hidden = dc.codeLines.length === 0;
+      byId('dc-clear').hidden = !dc.hlPattern;
+      dcPaintCode();
+    }
+    // The pattern painted right now: the inline find text when the find bar is open,
+    // otherwise the persistent search highlight.
+    function dcActivePattern() {
+      if (dc.findOn) {
+        var q = byId('dc-find').value;
+        return q ? dcBuildRe(q, false, false) : null;
+      }
+      return dc.hlPattern;
+    }
+    function dcPaintCode() {
+      var out = byId('dc-output');
+      var rx = dcActivePattern();
+      dc.hlSpans = [];
+      var lines = [];
+      for (var i = 0; i < dc.codeLines.length; i++) {
+        var lc = h('span', { className: 'lc' }, dcMatchChildren(dc.codeLines[i], rx, dc.findOn ? dc.hlSpans : null));
+        lines.push(h('div', { className: 'code-line' }, h('span', { className: 'ln' }, String(i + 1)), lc));
+      }
+      R.replace.apply(R, [out].concat(lines));
+      if (dc.findOn) { dcAfterFindPaint(); }
+      else if (dc.activeLine > 0) { dcScrollToLine(dc.activeLine); }
+    }
+    function dcScrollToLine(n) {
+      var rows = byId('dc-output').childNodes;
+      if (n >= 1 && n <= rows.length) {
+        var row = rows[n - 1];
+        row.className = 'code-line line-active';
+        if (row.scrollIntoView) { row.scrollIntoView({ block: 'center' }); }
+      }
+    }
+    // --- global code search --------------------------------------------------
+    function dcToggle(btn) {
+      btn.setAttribute('aria-pressed', btn.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+    }
+    function dcPushHistory(q) {
+      var i = dc.history.indexOf(q);
+      if (i >= 0) { dc.history.splice(i, 1); }
+      dc.history.unshift(q);
+      if (dc.history.length > 10) { dc.history.length = 10; }
+      var opts = [h('option', { value: '' }, '-')];
+      for (var k = 0; k < dc.history.length; k++) { opts.push(h('option', { value: dc.history[k] }, dc.history[k])); }
+      R.replace.apply(R, [byId('dc-history')].concat(opts));
+    }
+    function dcSearch() {
+      var args = dcTargetArgs(byId('dc-count'));
+      if (!args) { return; }
+      var q = byId('dc-query').value.trim();
+      if (!q) { R.setText(byId('dc-count'), 'Enter something to search for.'); return; }
+      var useRegex = byId('dc-regex').getAttribute('aria-pressed') === 'true';
+      var caseSensitive = byId('dc-case').getAttribute('aria-pressed') === 'true';
+      args.pattern = q; args.regex = useRegex; args.caseSensitive = caseSensitive;
+      dc.searchRe = dcBuildRe(q, useRegex, caseSensitive);
+      R.setText(byId('dc-count'), 'Searching...');
+      byId('dc-results').hidden = true;
+      R.replace(byId('dc-results'));
+      setDisabled(byId('dc-search-btn'), true);
+      sendTicketed('searchCode', args, function (text) {
+        setDisabled(byId('dc-search-btn'), false);
+        dcShowResults(text, q);
+      });
+    }
+    function dcShowResults(text, q) {
+      var data = null;
+      try { data = JSON.parse(str(text)); } catch (e) { data = null; }
+      if (!Array.isArray(data)) {
+        R.setText(byId('dc-count'), str(text).indexOf('Error') === 0 ? str(text) : ('Search failed. ' + str(text)));
+        return;
+      }
+      dc.results = data;
+      dcPushHistory(q);
+      var methods = {}, rows = [], i;
+      for (i = 0; i < data.length; i++) {
+        if (!isObj(data[i])) { continue; }
+        methods[str(data[i].Type) + '::' + str(data[i].Method)] = 1;
+        rows.push(dcResultRow(data[i]));
+      }
+      var mcount = 0, key;
+      for (key in methods) { if (hasOwn.call(methods, key)) { mcount++; } }
+      R.setText(byId('dc-count'), data.length + ' match' + (data.length === 1 ? '' : 'es') +
+        ' in ' + mcount + ' method' + (mcount === 1 ? '' : 's'));
+      var box = byId('dc-results');
+      box.hidden = rows.length === 0;
+      R.replace.apply(R, [box].concat(rows));
+    }
+    function dcResultRow(r) {
+      var sig = str(r.Type) + '::' + str(r.Method) + '  [' + str(r.Source) + ' line ' + str(r.LineNumber) + ']';
+      var btn = h('button', { type: 'button', className: 'dc-result' },
+        h('span', { className: 'dc-sig' }, sig),
+        h('span', { className: 'dc-line' }, dcMatchChildren(str(r.MatchedLine), dc.searchRe)));
+      btn.addEventListener('click', function () { dcOpenResult(r); });
+      return btn;
+    }
+    function dcOpenResult(r) {
+      var args = dcTargetArgs(byId('dc-status'));
+      if (!args) { return; }
+      args.type = str(r.Type);
+      R.setText(byId('dc-status'), 'Loading ' + str(r.Type) + '...');
+      sendTicketed('decompile', args, function (text) {
+        R.setText(byId('dc-status'), '');
+        dc.hlPattern = dc.searchRe;
+        dcCloseFind();
+        dcSetCode(str(text), str(r.Source) === 'CSharp' ? (Number(r.LineNumber) || 0) : 0);
+      });
+    }
+    // --- inline find (Ctrl+F) ------------------------------------------------
+    function dcOpenFind() {
+      dc.findOn = true; dc.findIdx = 0;
+      byId('dc-find-bar').hidden = false;
+      byId('dc-find').focus();
+      dcPaintCode();
+    }
+    function dcCloseFind() {
+      dc.findOn = false;
+      byId('dc-find-bar').hidden = true;
+      R.setText(byId('dc-find-count'), '');
+      if (dc.codeLines.length) { dcPaintCode(); }
+    }
+    function dcAfterFindPaint() {
+      var n = dc.hlSpans.length;
+      if (!n) { R.setText(byId('dc-find-count'), '0 / 0'); return; }
+      if (dc.findIdx < 0) { dc.findIdx = n - 1; }
+      if (dc.findIdx >= n) { dc.findIdx = 0; }
+      var cur = dc.hlSpans[dc.findIdx];
+      cur.className = 'hl hl-current';
+      if (cur.scrollIntoView) { cur.scrollIntoView({ block: 'center' }); }
+      R.setText(byId('dc-find-count'), (dc.findIdx + 1) + ' / ' + n);
+    }
+    function dcFindStep(d) { dc.findIdx += d; dcPaintCode(); }
+    function dcClearHighlights() {
+      dc.hlPattern = null;
+      byId('dc-clear').hidden = true;
+      dcCloseFind();
+      if (dc.codeLines.length) { dcPaintCode(); }
     }
     function loadAi() {
       return bridge.request('getAiProviders').then(function (reply) {
@@ -2519,6 +2695,39 @@
     bridge.on('aiReply', onAiReply);
     byId('dc-run').addEventListener('click', runDecompile);
     byId('dc-finding').addEventListener('change', function () { byId('dc-path').disabled = !!byId('dc-finding').value; });
+    byId('dc-search-btn').addEventListener('click', dcSearch);
+    byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });
+    byId('dc-regex').addEventListener('click', function () { dcToggle(byId('dc-regex')); });
+    byId('dc-case').addEventListener('click', function () { dcToggle(byId('dc-case')); });
+    byId('dc-history').addEventListener('change', function () {
+      var v = byId('dc-history').value;
+      if (v) { byId('dc-query').value = v; dcSearch(); }
+    });
+    byId('dc-clear').addEventListener('click', dcClearHighlights);
+    byId('dc-find').addEventListener('input', function () { dc.findIdx = 0; dcPaintCode(); });
+    byId('dc-find').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); dcFindStep(e.shiftKey ? -1 : 1); }
+      else if (e.key === 'Escape') { e.preventDefault(); dcCloseFind(); byId('dc-output').focus(); }
+    });
+    byId('dc-find-next').addEventListener('click', function () { dcFindStep(1); });
+    byId('dc-find-prev').addEventListener('click', function () { dcFindStep(-1); });
+    byId('dc-find-close').addEventListener('click', dcCloseFind);
+    byId('view-decompile').addEventListener('keydown', function (e) {
+      var k = String(e.key).toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && k === 'f') {
+        if (e.shiftKey) {
+          e.preventDefault(); e.stopPropagation();
+          byId('dc-query').focus();
+          if (byId('dc-query').select) { byId('dc-query').select(); }
+        } else if (dc.codeLines.length) {
+          e.preventDefault(); e.stopPropagation();
+          dcOpenFind();
+        }
+      } else if (k === 'escape' && !dc.findOn && dc.hlPattern) {
+        e.preventDefault(); e.stopPropagation();
+        dcClearHighlights();
+      }
+    });
     byId('btn-start').addEventListener('click', startScan);
     byId('target-path').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); startScan(); }

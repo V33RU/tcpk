@@ -266,8 +266,16 @@ function Get-HybridCommandSpec {
             search = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 512 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'search has characters that are not allowed' }
             type   = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 512 -and $v -match '^[A-Za-z0-9_.`+<>, \[\]`:]*$') }; Problem = 'type name has characters that are not allowed' }
         }
+        searchCode = @{
+            run           = $run
+            index         = @{ Type = 'int'; Required = $false; Min = 0 }
+            path          = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
+            pattern       = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 512 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'the search must be 1 to 512 characters' }
+            regex         = @{ Type = 'bool'; Required = $false; Default = $false }
+            caseSensitive = @{ Type = 'bool'; Required = $false; Default = $false }
+        }
     }
-    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'decompile') {
+    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'decompile', 'searchCode') {
         foreach ($key in $ai.Keys) { $spec[$cmd][$key] = $ai[$key] }
     }
     return $spec
