@@ -334,6 +334,16 @@
     return null;
   }
 
+  // True when a finding's own text points to obfuscated or packed content. A UI affordance
+  // for the Deobfuscate button, not a claim on the finding; Explain stays available regardless.
+  var OBFUS_RE = /obfuscat|packer|packed|confuser|dotfuscat|smartassembly|anti.?decompil|control.?flow.?flat|name.?mangl/i;
+  function hasObfuscation(d) {
+    if (!isObj(d)) { return false; }
+    var parts = [str(d.ruleId), str(d.title), str(d.description), str(d.evidence)]
+      .concat(asArray(d.category).map(str));
+    return OBFUS_RE.test(parts.join(' '));
+  }
+
   function renderDetail(d, opts) {
     opts = opts || {};
     if (!isObj(d)) { return h('p', { className: 'muted' }, 'No detail.'); }
@@ -347,7 +357,9 @@
       proveBtn.addEventListener('click', function () { opts.onProve(); });
     }
     // opts.ai: state per command, { busy, text }. opts.onAi(cmd, button) starts one.
-    var aiParts = [['explainFinding', 'Explain', 'AI explanation'], ['narrateFinding', 'Attack narrative', 'AI attack narrative']].map(function (a) {
+    var aiCmds = [['explainFinding', 'Explain', 'AI explanation'], ['narrateFinding', 'Attack narrative', 'AI attack narrative']];
+    if (hasObfuscation(d)) { aiCmds.push(['deobfuscateFinding', 'Deobfuscate', 'AI deobfuscation hints']); }
+    var aiParts = aiCmds.map(function (a) {
       var st = (opts.ai && opts.ai[a[0]]) || {};
       var btn = null;
       if (typeof opts.onAi === 'function') {
@@ -379,9 +391,8 @@
       block('Impact', d.impact),
       block('Fix', d.fix),
       block('Attribution basis', d.attributionBasis),
-      aiParts[0].block,
-      aiParts[1].block,
-      h('div', { className: 'row' }, proveBtn, aiParts[0].btn, aiParts[1].btn));
+      aiParts.map(function (p) { return p.block; }),
+      h('div', { className: 'row' }, proveBtn, aiParts.map(function (p) { return p.btn; })));
   }
 
   function renderProve(d, opts) {

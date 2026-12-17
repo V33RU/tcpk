@@ -509,6 +509,17 @@ function testRenderers() {
   check('detail: running AI button disabled', aiButtons(detDone)[0].disabled && aiButtons(detDone)[0].textContent === 'Working...' && !aiButtons(detDone)[1].disabled);
   check('detail: AI text stays text', detDone.textContent.indexOf('AI attack narrative' + HOSTILE) >= 0 && allElements(detDone).every(function (e) { return e.localName !== 'img' && e.localName !== 'script'; }));
 
+  // Deobfuscate button appears only when the finding's own text points to obfuscated content.
+  var btnText = function (node) { return aiButtons(node).concat(allElements(node).filter(function (e) { return e.localName === 'button' && e.textContent === 'Deobfuscate'; })).map(function (b) { return b.textContent; }); };
+  check('detail: no Deobfuscate button without obfuscation signal', btnText(A.renderDetail(hostileDetail(0), { onAi: function () {} })).indexOf('Deobfuscate') < 0);
+  var obf = hostileDetail(0); obf.ruleId = 'il.string.obfuscation';
+  var obfAsked = [];
+  var detObf = A.renderDetail(obf, { onAi: function (cmd) { obfAsked.push(cmd); } });
+  var deobBtn = allElements(detObf).filter(function (e) { return e.localName === 'button' && e.textContent === 'Deobfuscate'; })[0];
+  check('detail: obfuscated finding shows a Deobfuscate button', !!deobBtn);
+  if (deobBtn) { deobBtn.click(); }
+  check('detail: Deobfuscate button names deobfuscateFinding', obfAsked.join() === 'deobfuscateFinding');
+
   // prove
   var prove = A.renderProve(hostileDetail(0), { onCopy: function () {} });
   var proveEls = allElements(prove);

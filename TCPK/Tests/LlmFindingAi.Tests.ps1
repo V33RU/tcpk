@@ -20,7 +20,7 @@ Describe 'Finding AI commands' {
     BeforeEach { Set-Ai }
 
     It 'are exported' {
-        foreach ($n in 'Invoke-TcpkLlmExplain', 'Invoke-TcpkLlmNarrative', 'Invoke-TcpkLlmQuery', 'Invoke-TcpkLlmSummary') { Get-Command $n -Module TCPK | Should -Not -BeNullOrEmpty }
+        foreach ($n in 'Invoke-TcpkLlmDeobfuscate', 'Invoke-TcpkLlmExplain', 'Invoke-TcpkLlmNarrative', 'Invoke-TcpkLlmQuery', 'Invoke-TcpkLlmSummary') { Get-Command $n -Module TCPK | Should -Not -BeNullOrEmpty }
     }
 
     It 'masks <Text>' -ForEach @(
@@ -182,6 +182,61 @@ Describe 'Invoke-TcpkLlmSummary coverage' {
             $rows = 'a', 'b' | ForEach-Object { @{ Severity = 'LOW'; RuleId = 'r'; Title = 't'; File = "C:\Program Files\App\$_.dll"; Confidence = 'x' } }
             Invoke-TcpkLlmSummary -Findings $rows | Should -Match ([regex]::Escape('see C:\Program Files\App\a.dll'))
             $script:final | Should -Not -Match 'Program Files'
+        }
+    }
+}
+
+Describe 'Invoke-TcpkLlmDeobfuscate coverage' {
+
+    It 'throws when AI is not enabled' {
+        InModuleScope TCPK {
+            $script:TcpkLlmConfig = [pscustomobject]@{ enabled = $false }
+            { Invoke-TcpkLlmDeobfuscate -Code 'abc' } | Should -Throw '*not enabled*'
+        }
+    }
+
+    It 'sends the snippet with the deobfuscation sections and masks secrets in it' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:sys = ''; $script:usr = ''
+            Mock Invoke-TcpkLlm { $script:sys = $System; $script:usr = $User; 'hints' }
+            Invoke-TcpkLlmDeobfuscate -Code 'var s = "password=hunter2abc";' | Should -Be 'hints'
+            Should -Invoke Invoke-TcpkLlm -Times 1 -Exactly
+            $script:sys | Should -Match 'TECHNIQUE'
+            $script:sys | Should -Match 'MANUAL STEPS'
+            $script:usr | Should -Match 'OBFUSCATED CODE:'
+            $script:usr | Should -Not -Match 'hunter2abc'
+        }
+    }
+
+    It 'reads a finding and sends its masked evidence' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:usr = ''
+            Mock Invoke-TcpkLlm { $script:usr = $User; 'hints' }
+            $f = @{ Title = 'Packed assembly'; Evidence = 'token=hunter2abc' }
+            Invoke-TcpkLlmDeobfuscate -Finding $f | Should -Be 'hints'
+            $script:usr | Should -Match 'Packed assembly'
+            $script:usr | Should -Not -Match 'hunter2abc'
+        }
+    }
+
+    It 'throws on an empty snippet' {
+        Set-Ai
+        InModuleScope TCPK {
+            Mock Invoke-TcpkLlm { 'hints' }
+            { Invoke-TcpkLlmDeobfuscate -Code '   ' } | Should -Throw '*no code*'
+            Should -Invoke Invoke-TcpkLlm -Times 0 -Exactly
+        }
+    }
+
+    It 'trims a snippet longer than the budget' {
+        Set-Ai
+        InModuleScope TCPK {
+            $script:usr = ''
+            Mock Invoke-TcpkLlm { $script:usr = $User; 'hints' }
+            [void](Invoke-TcpkLlmDeobfuscate -Code ('A' * ((Get-TcpkLlmPromptBudget) + 500)))
+            $script:usr | Should -Match '\[cut\]'
         }
     }
 }

@@ -2135,6 +2135,10 @@ function Get-HybridHandlerTable {
         param($a, $ctx)
         return (Start-HybridAiReply $ctx $a 'Invoke-TcpkLlmNarrative' @{ Finding = (Get-HybridAiFinding $ctx $a) })
     }
+    $h['deobfuscateFinding'] = {
+        param($a, $ctx)
+        return (Start-HybridAiReply $ctx $a 'Invoke-TcpkLlmDeobfuscate' @{ Finding = (Get-HybridAiFinding $ctx $a) })
+    }
     $h['queryFindings'] = {
         param($a, $ctx)
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
