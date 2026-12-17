@@ -989,6 +989,16 @@ function Get-TcpkCryptoVerdicts {
                             }
                         }
                     }
+                    elseif ($opn -eq 'stfld') {
+                        $fref = $ins.Operand -as [Mono.Cecil.FieldReference]
+                        if ($fref -and "$($fref.Name)" -eq 'KeyContainerName' -and "$($fref.DeclaringType.FullName)" -match '(?i)CspParameters') {
+                            $a = $ins.Previous; while ($a -and $a.OpCode.Name -eq 'nop') { $a = $a.Previous }
+                            if ($a -and $a.OpCode.Name -eq 'ldstr') {
+                                $kind = 'hardcoded-key-container'; $sev = 'HIGH'
+                                $reason = "CspParameters.KeyContainerName set from the literal '$($a.Operand)': a named user key container that any local process in the same session can open."
+                            }
+                        }
+                    }
 
                     if (-not $kind) { continue }
                     # IL proof snippet: up to 5 instructions ending at this construct.
