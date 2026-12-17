@@ -129,6 +129,7 @@
         'Save-TcpkFileSnapshot',
         'Save-TcpkMemoryRegion',
         'Save-TcpkRegistrySnapshot',
+        'Search-TcpkDecompiledCode',
         'Search-TcpkPcapString',
         'Set-TcpkRoleCredential',
         'Show-TcpkFinding',
