@@ -601,9 +601,12 @@
         <label class="field">Finding
           <select id="dc-finding" aria-label="Finding assembly"></select>
         </label>
-        <label class="field">Assembly path (inside the scanned folder)
-          <input id="dc-path" type="text" spellcheck="false" placeholder="e.g. plugins\\Acme.Core.dll">
-        </label>
+        <div class="row wrap dc-pathrow">
+          <label class="field">Assembly path (inside the scanned folder)
+            <input id="dc-path" type="text" spellcheck="false" placeholder="e.g. plugins\\Acme.Core.dll">
+          </label>
+          <button type="button" id="dc-browse" class="btn">Browse...</button>
+        </div>
         <div class="row wrap">
           <button type="button" id="dc-scan" class="btn">Scan target for assemblies</button>
           <label class="field">Assembly in target
