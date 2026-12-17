@@ -35,7 +35,7 @@
   var SEV_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
   var REPORT_VIEWS = ['recon', 'sbom', 'hardening', 'signing', 'runtime', 'graph', 'dependencies', 'outdated'];
   var SHORTCUTS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'];
-  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['hex', 'asar', 'pcap', 'edit']);
+  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['hex', 'asar', 'pcap', 'edit', 'decompile']);
   var PROFILES = ['Quick', 'Standard', 'Full'];
   var PROC_RE = /^[A-Za-z0-9._ -]{1,128}$/;
   var CTRL_RE = /[\u0000-\u001f\u007f]/;
@@ -1130,6 +1130,7 @@
       }
       if (name === 'prove') { renderProveView(); }
       if (name === 'report') { renderReportView(); }
+      if (name === 'decompile') { renderDecompile(); }
       var tab = byId('nav-' + name);
       if (tab.scrollIntoView) { tab.scrollIntoView({ block: 'nearest' }); }
       renderSavedView(name);
@@ -1412,6 +1413,61 @@
       if (!done) { return; }
       delete aiWaiting[d.ticket];
       done((d.ok === true ? '' : 'Error: ') + str(d.text));
+    }
+    // A host command that answers with a ticket, like askAi but with no AI settings forced.
+    // Used by the Decompiler tab; the reply arrives on the same aiReply event, by ticket.
+    function sendTicketed(cmd, args, done) {
+      bridge.request(cmd, args).then(function (r) {
+        if (!r || !str(r.ticket)) { throw new Error('The host did not start the request.'); }
+        aiWaiting[r.ticket] = done;
+      }).then(null, function (err) { done('Error: ' + errText(err)); });
+    }
+    // ---------------------------------------------------------------- decompiler
+    function dcDll(file) {
+      var f = str(file).trim().replace(/:\d+(:\d+)?$/, '');
+      return /\.(dll|exe)$/i.test(f) ? f : '';
+    }
+    function renderDecompile() {
+      var sel = byId('dc-finding');
+      var findings = (S.tri && Array.isArray(S.tri.findings)) ? S.tri.findings : [];
+      var opts = [h('option', { value: '' }, findings.length ? 'Use the path below' : 'No findings loaded - use the path below')];
+      for (var i = 0; i < findings.length; i++) {
+        var f = findings[i];
+        if (!isObj(f)) { continue; }
+        var dll = dcDll(f.file);
+        if (!dll) { continue; }
+        var leaf = dll.split(/[\\/]/).pop();
+        var title = str(f.title);
+        if (title.length > 60) { title = title.slice(0, 60) + '...'; }
+        opts.push(h('option', { value: String(f.index) }, leaf + '  -  ' + title));
+      }
+      R.replace(sel, opts);
+      byId('dc-path').disabled = false;
+    }
+    function runDecompile() {
+      var run = (S.tri && S.tri.run) ? S.tri.run : '';
+      var idx = byId('dc-finding').value;
+      var path = byId('dc-path').value.trim();
+      var search = byId('dc-search').value.trim();
+      var type = byId('dc-type').value.trim();
+      if (!search && !type) { R.setText(byId('dc-status'), 'Enter a symbol to search for, or a full type name.'); return; }
+      if (!idx && !path) { R.setText(byId('dc-status'), 'Pick a finding or enter an assembly path.'); return; }
+      var args = {};
+      if (run) { args.run = run; }
+      if (idx) { args.index = Number(idx); } else { args.path = path; }
+      if (search) { args.search = search; }
+      if (type) { args.type = type; }
+      var out = byId('dc-output');
+      out.hidden = true;
+      R.setText(out, '');
+      R.setText(byId('dc-status'), 'Decompiling...');
+      setDisabled(byId('dc-run'), true);
+      sendTicketed('decompile', args, function (text) {
+        setDisabled(byId('dc-run'), false);
+        R.setText(byId('dc-status'), '');
+        out.hidden = false;
+        R.setText(out, text);
+      });
     }
     function loadAi() {
       return bridge.request('getAiProviders').then(function (reply) {
@@ -2461,6 +2517,8 @@
     byId('ai-test').addEventListener('click', aiTest);
     bridge.on('aiTest', onAiTest);
     bridge.on('aiReply', onAiReply);
+    byId('dc-run').addEventListener('click', runDecompile);
+    byId('dc-finding').addEventListener('change', function () { byId('dc-path').disabled = !!byId('dc-finding').value; });
     byId('btn-start').addEventListener('click', startScan);
     byId('target-path').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); startScan(); }

@@ -769,7 +769,7 @@ async function testSharedWorkspace() {
   for (const v of views) {
     $('nav-' + v).click();
     ctrl('k');
-    check('switcher: ' + v, $('switch-dialog').open && $('switch-results').children.length === 19);
+    check('switcher: ' + v, $('switch-dialog').open && $('switch-results').children.length === views.length);
     ctrl('PageDown');
     check('modal locks view: ' + v, !$('view-' + v).hidden);
     $('switch-close').click();
@@ -781,7 +781,8 @@ async function testSharedWorkspace() {
   ctrl('PageDown');
   check('shared: wrap forward', !$('view-dashboard').hidden);
   ctrl('PageUp');
-  check('shared: wrap backward', !$('view-edit').hidden);
+  check('shared: wrap backward', !$('view-' + views[views.length - 1]).hidden);
+  $('nav-edit').click();
   $('main').scrollTop = 190;
   $('switch-view').click();
   $('switch-query').value = 'pcap';
@@ -1460,8 +1461,8 @@ async function testPage() {
   P.key($('nav-target'), 'ArrowUp');
   check('nav: ArrowUp focuses dashboard', P.doc.activeElement === $('nav-dashboard'));
   P.key($('nav-dashboard'), 'ArrowUp');
-  check('nav: ArrowUp wraps to Live Edit', P.doc.activeElement === $('nav-edit'));
-  P.key($('nav-edit'), 'Home');
+  check('nav: ArrowUp wraps to the last tab', P.doc.activeElement === $('nav-decompile'));
+  P.key($('nav-decompile'), 'Home');
   $('nav-logs').click();
   P.key($('nav-logs'), 'ArrowUp');
   P.key($('nav-dashboard'), 'Enter');
@@ -2171,6 +2172,52 @@ process.on('exit', function () {
   }
 });
 
+async function testDecompile() {
+  const P = loadPage(true), $ = P.byId;
+  const run = 'Demo_2026-12-15_08-00-00';
+  P.reply(P.last('getFindings'), {run:null,findings:[]});
+  await tick();
+  P.win.TCPKApp._app.loadRun(run, false, function(){});
+  P.reply(P.last('getFindings'), {run, complete:true, findings:[
+    {index:0,severity:'HIGH',file:'plugins\\Acme.Core.dll:42',ruleId:'crypto.x',title:'Hardcoded key',confidence:'Inferred'},
+    {index:1,severity:'LOW',file:'notes.txt',ruleId:'misc',title:'Not an assembly',confidence:'Inferred'},
+    {index:2,severity:'MED',file:'app.exe',ruleId:'demo',title:'Native entry',confidence:'Inferred'}
+  ]});
+  await tick();
+  $('nav-decompile').click();
+  check('decompile: picker lists only assemblies', $('dc-finding').children.length === 3);
+  check('decompile: picker label drops the line suffix', $('dc-finding').children[1].textContent.indexOf('Acme.Core.dll') === 0);
+
+  $('dc-run').click();
+  check('decompile: requires a search or type', !P.last('decompile') && $('dc-status').textContent.includes('symbol'));
+
+  $('dc-finding').value = '0';
+  $('dc-finding').dispatchEvent(makeEvent('change'));
+  check('decompile: choosing a finding disables the path box', $('dc-path').disabled === true);
+  $('dc-search').value = 'checkLogin';
+  $('dc-run').click();
+  const m = P.last('decompile');
+  check('decompile: finding mode sends index + search, no path',
+    m && m.args.run === run && m.args.index === 0 && m.args.search === 'checkLogin' && !('path' in m.args));
+  P.reply(m, {ticket:'tkt-dc-1'});
+  await tick();
+  P.event('aiReply', {ticket:'tkt-dc-1', ok:true, text:'public bool checkLogin() { return true; }'});
+  await tick();
+  check('decompile: output renders the returned C#',
+    !$('dc-output').hidden && $('dc-output').textContent.includes('checkLogin'));
+
+  $('dc-finding').value = '';
+  $('dc-finding').dispatchEvent(makeEvent('change'));
+  check('decompile: clearing the finding re-enables the path box', $('dc-path').disabled === false);
+  $('dc-path').value = 'plugins\\Other.dll';
+  $('dc-search').value = '';
+  $('dc-type').value = 'Other.Thing';
+  $('dc-run').click();
+  const m2 = P.last('decompile');
+  check('decompile: path mode sends path + type, no index',
+    m2 && m2.args.path === 'plugins\\Other.dll' && m2.args.type === 'Other.Thing' && !('index' in m2.args));
+}
+
 (async function main() {
   var steps = [
     ['renderers', testRenderers],
@@ -2178,6 +2225,7 @@ process.on('exit', function () {
     ['page', testPage],
     ['dashboard', testDashboard],
     ['shared workspace', testSharedWorkspace],
+    ['decompile', testDecompile],
     ['workspace', testWorkspace],
     ['comparison', testComparison],
     ['review fixes', testReviewFixes],

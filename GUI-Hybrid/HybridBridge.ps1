@@ -129,45 +129,42 @@ function Resolve-HybridRunDir {
     return $full.TrimEnd('\', '/')
 }
 
-# Canonical path of an existing file or directory, following every junction / symlink in
-# it (GetFinalPathNameByHandle). Lets the reader confirm a linked path still resolves inside
-# the output tree instead of rejecting all links outright. On a non-Windows host there is no
-# kernel32, so it falls back to GetFullPath; reports there are a sanity exercise only.
+# Canonical path of an existing file or directory, following every junction / symlink in it.
+# Lets a reader confirm a linked path still resolves inside the output tree instead of
+# rejecting all links outright.
 function Resolve-HybridFinalPath {
+    # Resolve a path to its real location, following directory junctions and symbolic links,
+    # using only the file system provider (no code is compiled at runtime, per the host
+    # hardening rule). The first linked component from the root is resolved and the walk
+    # repeats, so nested links on the target side resolve too. Windows junctions/symlinks and
+    # the test host's symlinks both expose their target through Get-Item -Force .Target.
+    # Throws if the path cannot be resolved to something that exists, so callers fail closed.
     param([Parameter(Mandatory)][string]$Path)
-    if (-not (Test-HybridIsWindows)) { return [IO.Path]::GetFullPath($Path) }
-    if (-not ('TcpkHybridFinalPath' -as [type])) {
-        Add-Type -ErrorAction Stop -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
-public static class TcpkHybridFinalPath {
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, [Out] char[] buf, uint len, uint flags);
-    public static string Final(string path) {
-        using (var h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
-            if (h.IsInvalid) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
-            char[] buf = new char[1024];
-            uint n = GetFinalPathNameByHandleW(h, buf, (uint)buf.Length, 0);
-            if (n == 0) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
-            if (n > buf.Length) {
-                buf = new char[n];
-                n = GetFinalPathNameByHandleW(h, buf, (uint)buf.Length, 0);
-                if (n == 0) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    $cur = [IO.Path]::GetFullPath($Path)
+    $sep = [IO.Path]::DirectorySeparatorChar
+    for ($iter = 0; $iter -lt 64; $iter++) {
+        $root = [IO.Path]::GetPathRoot($cur)
+        $parts = $cur.Substring($root.Length).Split([char[]]('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)
+        $accum = $root
+        $resolved = $false
+        for ($k = 0; $k -lt $parts.Length; $k++) {
+            $accum = [IO.Path]::Combine($accum, $parts[$k])
+            if (-not (Test-Path -LiteralPath $accum)) { break }
+            $item = Get-Item -LiteralPath $accum -Force -ErrorAction SilentlyContinue
+            $target = if ($item -and $item.Target) { @($item.Target)[0] } else { $null }
+            if (-not $target) { continue }
+            if (-not [IO.Path]::IsPathRooted($target)) {
+                $target = [IO.Path]::Combine([IO.Path]::GetDirectoryName($accum), $target)
             }
-            return new string(buf, 0, (int)n);
+            $tail = if ($k + 1 -lt $parts.Length) { ($parts[($k + 1)..($parts.Length - 1)] -join $sep) } else { '' }
+            $cur = [IO.Path]::GetFullPath(($target.TrimEnd('\', '/') + $sep + $tail).TrimEnd($sep))
+            $resolved = $true
+            break
         }
+        if (-not $resolved) { break }
     }
-}
-'@
-    }
-    $full = [TcpkHybridFinalPath]::Final($Path)
-    if ($full.StartsWith('\\?\UNC\')) { return '\\' + $full.Substring(8) }
-    if ($full.StartsWith('\\?\'))     { return $full.Substring(4) }
-    return $full
+    if (-not (Test-Path -LiteralPath $cur)) { throw "cannot resolve path: $Path" }
+    return $cur
 }
 
 # Origin check for e.Source and for navigation / resource URIs. Ordinal, case-insensitive,
@@ -262,8 +259,15 @@ function Get-HybridCommandSpec {
             format = @{ Type = 'enum'; Required = $true; Values = @('html', 'intel', 'markdown', 'excel', 'sarif', 'json') }
             run    = $run
         }
+        decompile = @{
+            run    = $run
+            index  = @{ Type = 'int'; Required = $false; Min = 0 }
+            path   = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
+            search = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 512 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'search has characters that are not allowed' }
+            type   = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 512 -and $v -match '^[A-Za-z0-9_.`+<>, \[\]`:]*$') }; Problem = 'type name has characters that are not allowed' }
+        }
     }
-    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary') {
+    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'decompile') {
         foreach ($key in $ai.Keys) { $spec[$cmd][$key] = $ai[$key] }
     }
     return $spec
