@@ -987,6 +987,14 @@ function Get-TcpkCryptoVerdicts {
                                     $reason = "Symmetric $what assigned from $src on $($mref.DeclaringType.Name): the $what is baked into the binary (every install shares it)."
                                 }
                             }
+                            elseif (($mn -eq 'Protect' -or $mn -eq 'Unprotect') -and $dt -match '(?i)ProtectedData') {
+                                # DPAPI scope is the last argument, so the value loaded right before the call is it. CurrentUser = 0.
+                                $a = $ins.Previous; while ($a -and $a.OpCode.Name -eq 'nop') { $a = $a.Previous }
+                                if ((Get-TcpkIlI4Value $a) -eq 0) {
+                                    $kind = 'dpapi-currentuser-scope'; $sev = 'MEDIUM'
+                                    $reason = "ProtectedData.$mn called with DataProtectionScope.CurrentUser (ldc.i4.0): any process running as the same user can call Unprotect and recover the data."
+                                }
+                            }
                         }
                     }
                     elseif ($opn -eq 'stfld') {
