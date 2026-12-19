@@ -3084,11 +3084,14 @@ function Expand-GuiAsar([string]$target) {
 function Fill-AsarList {
     $q = $txtAsarFilter.Text.Trim().ToLower()
     $lstAsar.BeginUpdate(); $lstAsar.Items.Clear()
-    $n = 0
+    $n = 0; $total = 0; $cap = 2500
     foreach ($f in $script:AsarFiles) {
         if ($q -and $f.path.ToLower().IndexOf($q) -lt 0) { continue }
-        [void]$lstAsar.Items.Add($f); $n++
-        if ($n -ge 2500) { break }
+        $total++
+        if ($n -lt $cap) { [void]$lstAsar.Items.Add($f); $n++ }
+    }
+    if ($total -gt $cap) {
+        [void]$lstAsar.Items.Add([pscustomobject]@{ path = "... $($total - $cap) more not shown -- refine the filter"; full = $null })
     }
     $lstAsar.EndUpdate()
 }
@@ -3277,12 +3280,17 @@ $btnAsarNpm.Add_Click({
 $txtAsarFilter.Add_TextChanged({ Fill-AsarList })
 $lstAsar.Add_SelectedIndexChanged({
     $f = $lstAsar.SelectedItem; if (-not $f) { return }
+    if (-not $f.full) { return }
     try {
         $bytes = [System.IO.File]::ReadAllBytes($f.full)
         $trunc = $false; $cap = [int]512KB
         if ($bytes.Length -gt $cap) { $b2 = New-Object 'byte[]' $cap; [System.Array]::Copy($bytes, 0, $b2, 0, $cap); $bytes = $b2; $trunc = $true }
-        $txtAsarView.Text = [System.Text.Encoding]::UTF8.GetString($bytes) + $(if ($trunc) { "`r`n`r`n... [truncated at 512 KB]" } else { '' })
         $script:AsarLastFull = $f.full
+        if ([System.Array]::IndexOf($bytes, [byte]0) -ge 0) {
+            $txtAsarView.Text = "[binary file -- not shown as text. Click Hex view to inspect its bytes.]"
+            return
+        }
+        $txtAsarView.Text = [System.Text.Encoding]::UTF8.GetString($bytes) + $(if ($trunc) { "`r`n`r`n... [truncated at 512 KB]" } else { '' })
     } catch { $txtAsarView.Text = "cannot read: $($_.Exception.Message)" }
 })
 
