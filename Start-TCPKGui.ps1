@@ -1765,6 +1765,15 @@ $btnPcapGo.Add_Click({
     $script:_tshark = try { & (Get-Module TCPK) { Get-TcpkTshark } } catch { $null }
     if (-not $script:_tshark) { $script:_tshark = try { (Get-Command tshark -ErrorAction Stop).Source } catch { $null } }
 
+    # tshark missing: say so instead of running the review that would silently produce nothing.
+    if (-not $script:_tshark) {
+        $txtOutP.Clear()
+        $subPcapTabs.SelectedIndex = 0
+        Write-IcptLine $txtOutP "`r`n[!] Wireshark (tshark) not found. The pcap tab needs it to dissect captures.`r`n" $icptWarn
+        Write-IcptLine $txtOutP "    Install Wireshark, or drop tshark.exe in tools\wireshark\ next to TCPK, then retry.`r`n" ([System.Drawing.Color]::FromArgb(180,185,190))
+        return
+    }
+
     # Clear output, switch to Findings sub-tab, then run main security analysis
     $txtOutP.Clear()
     $subPcapTabs.SelectedIndex = 0
