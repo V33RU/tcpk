@@ -12,7 +12,7 @@ convenience (AI triage, exploit execution).
 Some GUI tabs need an external tool before they do anything: the **Pcap tab
 needs Wireshark's `tshark`**, Intercept needs `mitmdump`, and the runtime hook
 checks need `frida`. None of them affect the static audit. For install commands,
-the portable `tools\` layout, and PATH setup, see **[docs/INSTALL.md](docs/INSTALL.md)**.
+the portable `tools\` layout, and PATH setup, see **[docs/INSTALL.md](INSTALL.md)**.
 
 ---
 
@@ -143,7 +143,7 @@ verifiers in `TCPK\Public\Verify\`. If the files are missing, AI-verify still
 runs and just skips the IL step.
 
 Licensing: Mono.Cecil is MIT. Its copyright notice, the full license text, and
-the SHA256 of each shipped assembly are recorded in [NOTICE](NOTICE).
+the SHA256 of each shipped assembly are recorded in [NOTICE](../NOTICE).
 
 TCPK does **not** run ILSpy or dnSpy. Only the four Mono.Cecil assemblies are present,
 under `TCPK\lib\Cecil\` so an `Install-Module`-style deployment carries them along
@@ -225,7 +225,7 @@ machine** (Cascadia Code ships with Windows Terminal). To add others:
 | AI auto-triage of findings | Ollama (free, local) (+ Mono.Cecil.dll for .NET IL) |
 | Cloud AI | Provider API key |
 | Run a generated exploit PoC | Frida and/or a C compiler |
-| Analyse a .pcap (Pcap tab) | **Wireshark** (`tshark`) - see [docs/INSTALL.md](docs/INSTALL.md) |
+| Analyse a .pcap (Pcap tab) | **Wireshark** (`tshark`) - see [docs/INSTALL.md](INSTALL.md) |
 | Capture live traffic | Wireshark with **Npcap** (`dumpcap`) |
 | Intercept / tamper HTTP | **mitmproxy** (`mitmdump`) |
 | Live memory dump | ProcDump |
