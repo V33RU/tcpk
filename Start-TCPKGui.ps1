@@ -847,7 +847,7 @@ $expSplit.SplitterDistance = 250
 $tabExploit.Controls.Add($expSplit)
 
 $lvExp = New-Object System.Windows.Forms.ListView
-$lvExp.Dock = 'Fill'; $lvExp.View = 'Details'; $lvExp.FullRowSelect = $true; $lvExp.GridLines = $true; $lvExp.MultiSelect = $false
+$lvExp.Dock = 'Fill'; $lvExp.View = 'Details'; $lvExp.FullRowSelect = $true; $lvExp.GridLines = $false; $lvExp.MultiSelect = $false
 $lvExp.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 $lvExp.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $lvExp.ForeColor = [System.Drawing.Color]::White
 [void]$lvExp.Columns.Add('Kind', 60)
@@ -919,7 +919,7 @@ $sbomHeader = New-Object System.Windows.Forms.Panel
 $sbomHeader.Dock = 'Top'; $sbomHeader.Height = 50; $sbomHeader.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 $sbomHint = New-Object System.Windows.Forms.Label
 $sbomHint.AutoSize = $true; $sbomHint.Location = New-Object System.Drawing.Point(6, 6); $sbomHint.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
-$sbomHint.Text = "Run an audit -- every shipped component (name, version, purl, SHA-256) + any matched CVEs (from sbom.cdx.json)."
+$sbomHint.Text = "Shipped components (name, version, purl, SHA-256) with any matched CVEs."
 $sbomLblF = New-Object System.Windows.Forms.Label
 $sbomLblF.AutoSize = $true; $sbomLblF.Location = New-Object System.Drawing.Point(6, 28); $sbomLblF.Text = "Filter:"; $sbomLblF.ForeColor = [System.Drawing.Color]::White
 $txtSbomFilter = New-Object System.Windows.Forms.TextBox
@@ -932,7 +932,7 @@ $txtSbomFilter.Add_TextChanged({ Filter-Sbom })
 $sbomHeader.Controls.AddRange(@($sbomHint, $sbomLblF, $txtSbomFilter))
 $tabSbom.Controls.Add($sbomHeader)
 $lvSbom = New-Object System.Windows.Forms.ListView
-$lvSbom.Dock = 'Fill'; $lvSbom.View = 'Details'; $lvSbom.FullRowSelect = $true; $lvSbom.GridLines = $true
+$lvSbom.Dock = 'Fill'; $lvSbom.View = 'Details'; $lvSbom.FullRowSelect = $true; $lvSbom.GridLines = $false
 $lvSbom.HeaderStyle = 'Nonclickable'
 $lvSbom.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 $lvSbom.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $lvSbom.ForeColor = [System.Drawing.Color]::White
@@ -986,7 +986,7 @@ $hardHeader = New-Object System.Windows.Forms.Panel
 $hardHeader.Dock = 'Top'; $hardHeader.Height = 50; $hardHeader.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 $hardHint = New-Object System.Windows.Forms.Label
 $hardHint.AutoSize = $true; $hardHint.Location = New-Object System.Drawing.Point(6, 6); $hardHint.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
-$hardHint.Text = "Run an audit -- per-DLL mitigations (ASLR / DEP / CFG / HighEntropyVA / SafeSEH / GS stack cookie / ForceIntegrity). Red = WEAK, orange = PARTIAL, green = HARDENED."
+$hardHint.Text = "Per-DLL exploit mitigations.   Red = WEAK, orange = PARTIAL, green = HARDENED."
 $hardLblF = New-Object System.Windows.Forms.Label
 # The label is AutoSize and starts at x=6; "Filter:" renders ~50px wide at the 9pt
 # default, so a textbox at x=52 sat UNDER it and hid the first character typed.
@@ -1001,7 +1001,7 @@ $hardCount.AutoSize = $true; $hardCount.Location = New-Object System.Drawing.Poi
 $hardHeader.Controls.AddRange(@($hardHint, $hardLblF, $txtHardFilter, $hardCount))
 $tabHard.Controls.Add($hardHeader)
 $lvHard = New-Object System.Windows.Forms.ListView
-$lvHard.Dock = 'Fill'; $lvHard.View = 'Details'; $lvHard.FullRowSelect = $true; $lvHard.GridLines = $true
+$lvHard.Dock = 'Fill'; $lvHard.View = 'Details'; $lvHard.FullRowSelect = $true; $lvHard.GridLines = $false
 $lvHard.HeaderStyle = 'Nonclickable'
 $lvHard.ShowItemToolTips = $true
 $lvHard.Font = New-Object System.Drawing.Font('Segoe UI', 9)
@@ -1062,7 +1062,7 @@ $signHeader = New-Object System.Windows.Forms.Panel
 $signHeader.Dock = 'Top'; $signHeader.Height = 50; $signHeader.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 $signHint = New-Object System.Windows.Forms.Label
 $signHint.AutoSize = $true; $signHint.Location = New-Object System.Drawing.Point(6, 6); $signHint.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
-$signHint.Text = "Run an audit -- per-DLL code-signing status (information only). Red = UNSIGNED / TAMPERED / UNTRUSTED, green = SIGNED / CATALOG."
+$signHint.Text = "Per-DLL code-signing status.   Red = UNSIGNED / TAMPERED / UNTRUSTED, green = SIGNED / CATALOG."
 $signLblF = New-Object System.Windows.Forms.Label
 $signLblF.AutoSize = $true; $signLblF.Location = New-Object System.Drawing.Point(6, 28); $signLblF.Text = "Filter:"; $signLblF.ForeColor = [System.Drawing.Color]::White
 $txtSignFilter = New-Object System.Windows.Forms.TextBox
@@ -1072,7 +1072,7 @@ $txtSignFilter.Add_TextChanged({ Filter-Signing })
 $signHeader.Controls.AddRange(@($signHint, $signLblF, $txtSignFilter))
 $tabSign.Controls.Add($signHeader)
 $lvSign = New-Object System.Windows.Forms.ListView
-$lvSign.Dock = 'Fill'; $lvSign.View = 'Details'; $lvSign.FullRowSelect = $true; $lvSign.GridLines = $true
+$lvSign.Dock = 'Fill'; $lvSign.View = 'Details'; $lvSign.FullRowSelect = $true; $lvSign.GridLines = $false
 $lvSign.HeaderStyle = 'Nonclickable'
 $lvSign.ShowItemToolTips = $true
 $lvSign.Font = New-Object System.Drawing.Font('Segoe UI', 9)
@@ -2453,7 +2453,7 @@ $lvConv.Add_MouseDoubleClick({ if ($lvConv.SelectedItems.Count -eq 0) { return }
 # --- Tab 4: Search Results ---
 $subPcapSearch = New-Object System.Windows.Forms.TabPage; $subPcapSearch.Text = ' Search Results '; $subPcapSearch.BackColor = [System.Drawing.Color]::FromArgb(24,24,24)
 $lvSearch = New-Object System.Windows.Forms.ListView
-$lvSearch.Dock = 'Fill'; $lvSearch.View = 'Details'; $lvSearch.FullRowSelect = $true; $lvSearch.GridLines = $true
+$lvSearch.Dock = 'Fill'; $lvSearch.View = 'Details'; $lvSearch.FullRowSelect = $true; $lvSearch.GridLines = $false
 $lvSearch.BackColor = [System.Drawing.Color]::FromArgb(24,24,24); $lvSearch.ForeColor = [System.Drawing.Color]::White
 $lvSearch.Font = New-Object System.Drawing.Font('Cascadia Mono', 9)
 foreach ($colDef in @(@('#',60),@('Time',80),@('Src',130),@('Dst',130),@('Protocol',90),@('Info',600))) {
@@ -2558,7 +2558,7 @@ $subPcapVuln = New-Object System.Windows.Forms.TabPage; $subPcapVuln.Text = ' Vu
 $pnlVulnHdr = New-Object System.Windows.Forms.Panel; $pnlVulnHdr.Dock = 'Top'; $pnlVulnHdr.Height = 22; $pnlVulnHdr.BackColor = [System.Drawing.Color]::FromArgb(20,15,15); $subPcapVuln.Controls.Add($pnlVulnHdr)
 $lblVulnCount = New-Object System.Windows.Forms.Label; $lblVulnCount.Text = "Vulnerabilities: 0 actionable  |  run Analyse capture to populate"; $lblVulnCount.ForeColor = [System.Drawing.Color]::FromArgb(200,200,200); $lblVulnCount.Dock = 'Fill'; $pnlVulnHdr.Controls.Add($lblVulnCount)
 $lvVuln = New-Object System.Windows.Forms.ListView
-$lvVuln.Dock = 'Fill'; $lvVuln.View = 'Details'; $lvVuln.FullRowSelect = $true; $lvVuln.GridLines = $true
+$lvVuln.Dock = 'Fill'; $lvVuln.View = 'Details'; $lvVuln.FullRowSelect = $true; $lvVuln.GridLines = $false
 $lvVuln.BackColor = [System.Drawing.Color]::FromArgb(20,15,15); $lvVuln.ForeColor = [System.Drawing.Color]::White
 $lvVuln.Font = New-Object System.Drawing.Font('Cascadia Mono', 9)
 foreach ($__vCol in @(@('Severity',90),@('Rule ID',160),@('Title',350),@('Evidence',300),@('Fix',300))) {
@@ -4190,7 +4190,7 @@ $txtPiSum.Text = 'Click Analyze.'; $pdTabSum.Controls.Add($txtPiSum)
 $pdTabSec = New-Object System.Windows.Forms.TabPage; $pdTabSec.Text = 'Secs'; $pdTabSec.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 [void]$pdMain.TabPages.Add($pdTabSec)
 $lvPiSec = New-Object System.Windows.Forms.ListView
-$lvPiSec.Dock = 'Fill'; $lvPiSec.View = 'Details'; $lvPiSec.FullRowSelect = $true; $lvPiSec.GridLines = $true
+$lvPiSec.Dock = 'Fill'; $lvPiSec.View = 'Details'; $lvPiSec.FullRowSelect = $true; $lvPiSec.GridLines = $false
 $lvPiSec.HeaderStyle = 'Nonclickable'; $lvPiSec.Font = New-Object System.Drawing.Font('Consolas', 9)
 $lvPiSec.BackColor = $piDark; $lvPiSec.ForeColor = $piWhite
 [void]$lvPiSec.Columns.Add('Name', 65); [void]$lvPiSec.Columns.Add('VirtAddr', 82)
@@ -4202,7 +4202,7 @@ $pdTabSec.Controls.Add($lvPiSec); $lvPiSec.BringToFront()
 $pdTabExp = New-Object System.Windows.Forms.TabPage; $pdTabExp.Text = 'Exp'; $pdTabExp.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 [void]$pdMain.TabPages.Add($pdTabExp)
 $lvPiExp = New-Object System.Windows.Forms.ListView
-$lvPiExp.Dock = 'Fill'; $lvPiExp.View = 'Details'; $lvPiExp.FullRowSelect = $true; $lvPiExp.GridLines = $true
+$lvPiExp.Dock = 'Fill'; $lvPiExp.View = 'Details'; $lvPiExp.FullRowSelect = $true; $lvPiExp.GridLines = $false
 $lvPiExp.HeaderStyle = 'Nonclickable'; $lvPiExp.Font = New-Object System.Drawing.Font('Consolas', 9)
 $lvPiExp.BackColor = $piDark; $lvPiExp.ForeColor = $piWhite
 [void]$lvPiExp.Columns.Add('Name', 165); [void]$lvPiExp.Columns.Add('Ord', 48)
@@ -4223,7 +4223,7 @@ $lblPiRichHint.Font = New-Object System.Drawing.Font('Segoe UI', 7.5); $pdRichHd
 $lblPiRichHint.Add_TextChanged({ Fit-UiHintPanel $pdRichHdr $lblPiRichHint })
 $pdTabRich.Controls.Add($pdRichHdr)
 $lvPiRich = New-Object System.Windows.Forms.ListView
-$lvPiRich.Dock = 'Fill'; $lvPiRich.View = 'Details'; $lvPiRich.FullRowSelect = $true; $lvPiRich.GridLines = $true
+$lvPiRich.Dock = 'Fill'; $lvPiRich.View = 'Details'; $lvPiRich.FullRowSelect = $true; $lvPiRich.GridLines = $false
 $lvPiRich.HeaderStyle = 'Nonclickable'; $lvPiRich.Font = New-Object System.Drawing.Font('Consolas', 9)
 $lvPiRich.BackColor = $piDark; $lvPiRich.ForeColor = $piWhite
 [void]$lvPiRich.Columns.Add('ToolId', 52); [void]$lvPiRich.Columns.Add('Tool', 135)
@@ -5708,7 +5708,7 @@ function Show-DecSearchForm {
     $lv = New-Object System.Windows.Forms.ListView
     $lv.Location = New-Object System.Drawing.Point(12, 64); $lv.Size = New-Object System.Drawing.Size(782, 372)
     $lv.Anchor = 'Top,Bottom,Left,Right'
-    $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.GridLines = $true; $lv.MultiSelect = $false
+    $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.GridLines = $false; $lv.MultiSelect = $false
     $lv.Font = New-Object System.Drawing.Font('Consolas', 9)
     [void]$lv.Columns.Add('Type', 230)
     [void]$lv.Columns.Add('Method', 150)
@@ -6229,7 +6229,7 @@ $lblGoalsHdr.Text = "REACHABLE GOALS"; $lblGoalsHdr.ForeColor = [System.Drawing.
 $lblGoalsHdr.Padding = New-Object System.Windows.Forms.Padding(6, 4, 0, 0)
 $splitGraph.Panel1.Controls.Add($lblGoalsHdr)
 $lvGoals = New-Object System.Windows.Forms.ListView
-$lvGoals.Dock = 'Fill'; $lvGoals.View = 'Details'; $lvGoals.FullRowSelect = $true; $lvGoals.GridLines = $true
+$lvGoals.Dock = 'Fill'; $lvGoals.View = 'Details'; $lvGoals.FullRowSelect = $true; $lvGoals.GridLines = $false
 $lvGoals.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 $lvGoals.BackColor = [System.Drawing.Color]::FromArgb(24, 24, 24); $lvGoals.ForeColor = [System.Drawing.Color]::White
 [void]$lvGoals.Columns.Add('Severity', 80)
@@ -6440,7 +6440,7 @@ $depBottom.Controls.Add($lblDepSummary)
 
 # Main grid
 $lvDep = New-Object System.Windows.Forms.ListView
-$lvDep.Dock = 'Fill'; $lvDep.View = 'Details'; $lvDep.FullRowSelect = $true; $lvDep.GridLines = $true
+$lvDep.Dock = 'Fill'; $lvDep.View = 'Details'; $lvDep.FullRowSelect = $true; $lvDep.GridLines = $false
 $lvDep.HeaderStyle = 'Nonclickable'; $lvDep.Font = New-Object System.Drawing.Font('Consolas', 9)
 $lvDep.BackColor = [System.Drawing.Color]::FromArgb(24, 24, 24); $lvDep.ForeColor = [System.Drawing.Color]::White
 [void]$lvDep.Columns.Add('DLL', 195); [void]$lvDep.Columns.Add('Parent', 155)
@@ -7051,7 +7051,7 @@ $lvFindings = New-Object System.Windows.Forms.ListView
 $lvFindings.Dock = 'Fill'
 $lvFindings.View = 'Details'
 $lvFindings.FullRowSelect = $true
-$lvFindings.GridLines = $true
+$lvFindings.GridLines = $false
 $lvFindings.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 [void]$lvFindings.Columns.Add('Severity', 80)
 [void]$lvFindings.Columns.Add('Confidence', 90)
