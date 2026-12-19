@@ -2625,16 +2625,20 @@ $tabIcptR.Text = ' Replay '
 $tabIcptR.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 [void]$tabs.TabPages.Add($tabIcptR)
 
+# Authorization banner (docked top, full width) -- the warning and gate live here so they
+# are never clipped when the window narrows, unlike the fixed-x column inside the groupbox.
+$bannerR = New-Object System.Windows.Forms.Panel
+$bannerR.Dock = 'Top'; $bannerR.Height = 50; $bannerR.BackColor = [System.Drawing.Color]::FromArgb(60,20,20)
 $lblWarnR = New-Object System.Windows.Forms.Label
 $lblWarnR.Text = "ACTIVE -- sends live HTTP requests. LAB / AUTHORIZED targets only."
 $lblWarnR.ForeColor = $icptWarn
-$lblWarnR.Location = New-Object System.Drawing.Point(740,22); $lblWarnR.Size = New-Object System.Drawing.Size(400,32)
-$gbActive.Controls.Add($lblWarnR)
+$lblWarnR.Location = New-Object System.Drawing.Point(12,6); $lblWarnR.Size = New-Object System.Drawing.Size(1140,18)
+$bannerR.Controls.Add($lblWarnR)
 $chkGateR = New-Object System.Windows.Forms.CheckBox
 $chkGateR.Text = "I am authorized -- enable active tools"
 $chkGateR.ForeColor = [System.Drawing.Color]::White
-$chkGateR.Location = New-Object System.Drawing.Point(740,92); $chkGateR.Size = New-Object System.Drawing.Size(395,20)
-$gbActive.Controls.Add($chkGateR)
+$chkGateR.Location = New-Object System.Drawing.Point(12,26); $chkGateR.Size = New-Object System.Drawing.Size(470,22)
+$bannerR.Controls.Add($chkGateR)
 
 $ctlR = New-Object System.Windows.Forms.Panel
 $ctlR.Dock = 'Top'; $ctlR.Height = 230; $ctlR.BackColor = [System.Drawing.Color]::FromArgb(30,30,30)
@@ -2648,6 +2652,8 @@ $txtOutR.ReadOnly = $true; $txtOutR.WordWrap = $false
 $txtOutR.Text = "Replay / IDOR / JWT console.`r`n`r`nPaste a raw HTTP request, set the target host, and use the controls above to replay without authorization, probe for IDOR, or crack / attack JWT tokens.`r`n`r`nEach finding streams here, severity-coloured. The ''confirm'' checkbox must be checked before any live request is sent."
 $tabIcptR.Controls.Add($txtOutR)
 $txtOutR.BringToFront()
+$tabIcptR.Controls.Add($bannerR)
+$bannerR.SendToBack()
 
 # ================= TAB B: Live Exploit / Creds =================
 $tabIcptB = New-Object System.Windows.Forms.TabPage
