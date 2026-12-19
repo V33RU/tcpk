@@ -1134,6 +1134,15 @@ $txtLogs.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 18); $txtLogs.Fore
 $txtLogs.ReadOnly = $true; $txtLogs.WordWrap = $false
 $txtLogs.Text = "Run an audit -- a verbose, timed runtime trace (per-check timing, success/info/error for every step) and a runtime-analysis summary appear here."
 $tabLogs.Controls.Add($txtLogs)
+# Log lines can echo URLs; DetectUrls styles them but must not open (the trace can carry
+# untrusted target data). A click copies the URL, matching the recon and exploit panes.
+$txtLogs.Add_LinkClicked({
+    param($s, $e)
+    try {
+        $u = "$($e.LinkText)".Trim()
+        if ($u) { [System.Windows.Forms.Clipboard]::SetText($u); Update-Status "Copied URL: $u" }
+    } catch { }
+})
 
 # --- Interception + Live Exploit tabs (2.4.x active layer) ---------------------
 # Two gated tabs surfacing the active/exploit cmdlets that were previously CLI-only:
