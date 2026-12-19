@@ -2123,8 +2123,7 @@ $lblProtoFilter = New-Object System.Windows.Forms.Label; $lblProtoFilter.Text = 
 $cmbProtoFilter = New-Object System.Windows.Forms.ComboBox; $cmbProtoFilter.Location = New-Object System.Drawing.Point(782,63); $cmbProtoFilter.Size = New-Object System.Drawing.Size(136,24); $cmbProtoFilter.DropDownStyle = 'DropDownList'; $cmbProtoFilter.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $cmbProtoFilter.ForeColor = [System.Drawing.Color]::White; $cmbProtoFilter.FlatStyle = 'Flat'; foreach ($pv in @('All','http','dns','tls','smtp','ftp','ssh','btle','btl2cap','zbee_nwk','wpan')) { [void]$cmbProtoFilter.Items.Add($pv) }; $cmbProtoFilter.SelectedIndex = 0; $ctlP.Controls.Add($cmbProtoFilter)
 $btnPcapSearch = New-Object System.Windows.Forms.Button; $btnPcapSearch.Text = "Search"; $btnPcapSearch.Location = New-Object System.Drawing.Point(924,63); $btnPcapSearch.Size = New-Object System.Drawing.Size(74,24); $btnPcapSearch.FlatStyle = 'Flat'; $btnPcapSearch.BackColor = [System.Drawing.Color]::FromArgb(50,60,100); $btnPcapSearch.ForeColor = [System.Drawing.Color]::White; $ctlP.Controls.Add($btnPcapSearch)
 
-# SizeChanged: reposition all right-edge controls in the search row (avoids Anchor timing issues)
-$ctlP.Add_SizeChanged({
+function Update-PcapLayout {
     $w = $ctlP.ClientSize.Width
     if ($w -lt 400) { return }
     $btnPcapSearch.Left  = $w - 82
@@ -2133,17 +2132,45 @@ $ctlP.Add_SizeChanged({
     $chkSearchRegex.Left = $lblProtoFilter.Left - 68
     $txtPcapSearch.Width = $chkSearchRegex.Left - $txtPcapSearch.Left - 6
 
-    # Keylog/RSA row: stretch both boxes to share the width from the labels to the right edge,
-    # so the row uses the whole window and the AutoSize labels never get covered.
-    $lblKeylog.Left = 724
-    $boxPair = $w - 822 - $lblKeylog.Width - $lblRsa.Width
-    $boxW = [int][Math]::Max(100, [Math]::Floor($boxPair / 2))
+    # Measure without a width constraint so multi-word captions stay on one line.
+    foreach ($label in @($lblKeylog, $lblRsa)) {
+        $label.AutoSize = $false
+        $label.Size = $label.GetPreferredSize([System.Drawing.Size]::Empty)
+    }
+    $rowHeight = [Math]::Max(32, [Math]::Max($txtKeylog.Height, $lblKeylog.Height) + 8)
+    $left = $btnPcapGo.Right + 8
+    # Two label gaps, two button gaps, space between groups and a right margin.
+    $fixed = $lblKeylog.Width + $lblRsa.Width + $btnKeylog.Width + $btnRsa.Width + 12 + 4 + 14 + 8
+    $keyTop = $btnPcapGo.Top
+    if ($w - $left - $fixed -lt 200) {
+        $left = 12
+        $keyTop += $rowHeight
+    }
+    $boxW = [int][Math]::Floor(($w - $left - $fixed) / 2)
+    $lblKeylog.Left = $left
     $txtKeylog.Left = $lblKeylog.Right + 6; $txtKeylog.Width = $boxW
     $btnKeylog.Left = $txtKeylog.Right + 2
     $lblRsa.Left    = $btnKeylog.Right + 14
     $txtRsa.Left    = $lblRsa.Right + 6; $txtRsa.Width = $boxW
     $btnRsa.Left    = $txtRsa.Right + 2
-})
+    $keyHeight = $rowHeight - 8
+    foreach ($button in @($btnKeylog, $btnRsa)) {
+        $button.Text = [char]0x2026
+        $button.Height = $keyHeight
+    }
+    foreach ($item in @($lblKeylog, $txtKeylog, $btnKeylog, $lblRsa, $txtRsa, $btnRsa)) {
+        $item.Top = $keyTop + [int](($keyHeight - $item.Height) / 2)
+    }
+    $searchTop = $keyTop + $rowHeight
+    $lblSearchStr.Top = $searchTop + 3
+    $txtPcapSearch.Top = $searchTop
+    $chkSearchRegex.Top = $searchTop + 2
+    $lblProtoFilter.Top = $searchTop + 3
+    $cmbProtoFilter.Top = $searchTop
+    $btnPcapSearch.Top = $searchTop
+    $ctlP.Height = $searchTop + $rowHeight - 3
+}
+$ctlP.Add_SizeChanged({ Update-PcapLayout })
 
 $btnPcapSearch.Add_Click({
     $file = $txtPcap.Text.Trim()
@@ -8374,6 +8401,8 @@ function Apply-UiFont {
             foreach ($child in $ctl.Controls) { $queue.Enqueue($child) }
         }
     } catch { }
+
+    Update-PcapLayout
 
     # Reflow the three "Filter:" rows. Those labels are AutoSize, so changing the font
     # changes their rendered width, while the textboxes beside them sit at a fixed x. At
