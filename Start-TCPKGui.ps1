@@ -208,11 +208,11 @@ $topPanel.Controls.Add($txtProc)
 
 $btnRun = New-Object System.Windows.Forms.Button
 $btnRun.Text = "Run Audit"
-$btnRun.Location = New-Object System.Drawing.Point(820, 38)
-$btnRun.Size = New-Object System.Drawing.Size(118, 28)
+$btnRun.Location = New-Object System.Drawing.Point(820, 39)
+$btnRun.Size = New-Object System.Drawing.Size(96, 26)
 $btnRun.BackColor = [System.Drawing.Color]::FromArgb(40, 116, 166)
 $btnRun.ForeColor = [System.Drawing.Color]::White
-$btnRun.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$btnRun.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
 $btnRun.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
 $topPanel.Controls.Add($btnRun)
 
@@ -229,8 +229,8 @@ if (-not (Test-Path -LiteralPath $script:TcpkWorkRun)) {
 $script:PauseFlag = Join-Path $script:TcpkWorkRun "pause-$PID.flag"
 $btnPause = New-Object System.Windows.Forms.Button
 $btnPause.Text = "Pause"
-$btnPause.Location = New-Object System.Drawing.Point(942, 40)
-$btnPause.Size = New-Object System.Drawing.Size(64, 24)
+$btnPause.Location = New-Object System.Drawing.Point(922, 39)
+$btnPause.Size = New-Object System.Drawing.Size(64, 26)
 $btnPause.Enabled = $false; $btnPause.FlatStyle = 'Flat'; $btnPause.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60); $btnPause.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
 $btnPause.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
 $topPanel.Controls.Add($btnPause)
@@ -250,8 +250,8 @@ $btnPause.Add_Click({
 # handler checks after the stream drains, and discards the partial findings.
 $btnCancel = New-Object System.Windows.Forms.Button
 $btnCancel.Text = "Stop"
-$btnCancel.Location = New-Object System.Drawing.Point(1010, 40)
-$btnCancel.Size = New-Object System.Drawing.Size(64, 24)
+$btnCancel.Location = New-Object System.Drawing.Point(992, 39)
+$btnCancel.Size = New-Object System.Drawing.Size(64, 26)
 $btnCancel.Enabled = $false; $btnCancel.FlatStyle = 'Flat'
 $btnCancel.BackColor = [System.Drawing.Color]::FromArgb(120, 40, 40); $btnCancel.ForeColor = [System.Drawing.Color]::FromArgb(240, 210, 210)
 $btnCancel.Tag = 'keep'
@@ -7976,7 +7976,7 @@ function Apply-ModernStyle {
     # --- flat buttons ---
     $btnRun.Tag = 'keep'
     Style-FlatBtn $btnRun $script:Accent $script:AccentText $script:Accent
-    $btnRun.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $btnRun.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     foreach ($b in @($btnBrowse, $btnAutoDetect, $btnTestAi, $btnTheme, $btnPause, $btnOpenHtml, $btnOpenExcel, $btnOpenMarkdown, $btnOpenFolder)) {
         Style-FlatBtn $b $pal.PanelBg $pal.LabelFg $script:Accent
     }
