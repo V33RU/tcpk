@@ -947,6 +947,36 @@ $lvSbom.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $lvSbom.ForeCo
 $tabSbom.Controls.Add($lvSbom)
 $lvSbom.BringToFront()
 
+# Right-click copy menu. purl and SHA-256 exist to be pasted into other tools (hash lookups,
+# dependency queries) and ListView cells are not selectable, so give an explicit copy path.
+# Column order: 0 Component, 1 Version, 2 Type, 3 Publisher, 4 purl, 5 SHA-256, 6 Max CVE, 7 CVEs.
+$sbomMenu = New-Object System.Windows.Forms.ContextMenuStrip
+function Copy-SbomCell([int]$Index) {
+    if ($lvSbom.SelectedItems.Count -eq 0) { return }
+    $r = $lvSbom.SelectedItems[0]
+    $val = if ($Index -lt $r.SubItems.Count) { "$($r.SubItems[$Index].Text)" } else { '' }
+    try { if ($val) { [System.Windows.Forms.Clipboard]::SetText($val); Update-Status "Copied: $val" } } catch { }
+}
+$miSbomRow  = $sbomMenu.Items.Add('Copy row')
+$miSbomRow.Add_Click({
+    if ($lvSbom.SelectedItems.Count -eq 0) { return }
+    $r = $lvSbom.SelectedItems[0]
+    $cells = @(for ($i = 0; $i -lt $r.SubItems.Count; $i++) { "$($r.SubItems[$i].Text)" })
+    try { [System.Windows.Forms.Clipboard]::SetText(($cells -join "`t")); Update-Status 'Copied row' } catch { }
+})
+$miSbomPurl = $sbomMenu.Items.Add('Copy purl');    $miSbomPurl.Add_Click({ Copy-SbomCell 4 })
+$miSbomSha  = $sbomMenu.Items.Add('Copy SHA-256'); $miSbomSha.Add_Click({ Copy-SbomCell 5 })
+$miSbomCves = $sbomMenu.Items.Add('Copy CVEs');    $miSbomCves.Add_Click({ Copy-SbomCell 7 })
+# Select the row under the cursor so a right-click copies what was aimed at, not a stale selection.
+$sbomMenu.Add_Opening({
+    param($s, $e)
+    $pt = $lvSbom.PointToClient([System.Windows.Forms.Cursor]::Position)
+    $hit = $lvSbom.GetItemAt($pt.X, $pt.Y)
+    if ($hit) { $hit.Selected = $true }
+    if ($lvSbom.SelectedItems.Count -eq 0) { $e.Cancel = $true }
+})
+$lvSbom.ContextMenuStrip = $sbomMenu
+
 # --- DLL exploit-mitigation matrix tab ---
 $tabHard = New-Object System.Windows.Forms.TabPage
 $tabHard.Text = ' Hardening '
