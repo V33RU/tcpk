@@ -6808,13 +6808,41 @@ $script:ResTimer.Add_Tick({
 $script:ResTimer.Start()
 
 # Findings (right)
+# Findings header: the title on the left, a severity filter + text search on the right.
+# The search matches RuleId or Title (case-insensitive). Both narrow the visible rows
+# without losing data: every finding stays in $script:FindingRows and the table is a
+# filtered projection of it (see Add-Finding / Apply-FindingFilter).
+$findHdr = New-Object System.Windows.Forms.Panel
+$findHdr.Dock = 'Top'; $findHdr.Height = 30
+$findHdr.BackColor = [System.Drawing.Color]::FromArgb(40, 40, 40)
 $findLabel = New-Object System.Windows.Forms.Label
 $findLabel.Text = "Findings (live)"
-$findLabel.Dock = 'Top'
-$findLabel.Height = 22
-$findLabel.BackColor = [System.Drawing.Color]::FromArgb(40, 40, 40); $findLabel.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
-$findLabel.Padding = New-Object System.Windows.Forms.Padding(6, 4, 0, 0)
-$split.Panel2.Controls.Add($findLabel)
+$findLabel.Dock = 'Fill'
+$findLabel.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
+$findLabel.Padding = New-Object System.Windows.Forms.Padding(6, 6, 0, 0)
+$findFlow = New-Object System.Windows.Forms.FlowLayoutPanel
+$findFlow.Dock = 'Right'; $findFlow.AutoSize = $true; $findFlow.WrapContents = $false
+$findFlow.FlowDirection = 'LeftToRight'; $findFlow.Padding = New-Object System.Windows.Forms.Padding(0, 3, 6, 0)
+$findFlow.BackColor = [System.Drawing.Color]::FromArgb(40, 40, 40)
+$cmbSevFilter = New-Object System.Windows.Forms.ComboBox
+$cmbSevFilter.DropDownStyle = 'DropDownList'; $cmbSevFilter.Width = 118
+[void]$cmbSevFilter.Items.AddRange(@('All severities','CRITICAL','HIGH','MEDIUM','LOW','INFO'))
+$cmbSevFilter.SelectedIndex = 0
+$txtFindFilter = New-Object System.Windows.Forms.TextBox
+$txtFindFilter.Width = 180
+$txtFindFilter.Margin = New-Object System.Windows.Forms.Padding(6, 1, 0, 0)
+$lblFindCount = New-Object System.Windows.Forms.Label
+$lblFindCount.AutoSize = $true; $lblFindCount.Margin = New-Object System.Windows.Forms.Padding(8, 5, 0, 0)
+$lblFindCount.ForeColor = [System.Drawing.Color]::FromArgb(150, 155, 160)
+[void]$findFlow.Controls.Add($cmbSevFilter)
+[void]$findFlow.Controls.Add($txtFindFilter)
+[void]$findFlow.Controls.Add($lblFindCount)
+$findHdr.Controls.Add($findLabel)
+$findHdr.Controls.Add($findFlow)
+$findLabel.BringToFront()
+$split.Panel2.Controls.Add($findHdr)
+$cmbSevFilter.Add_SelectedIndexChanged({ Apply-FindingFilter })
+$txtFindFilter.Add_TextChanged({ Apply-FindingFilter })
 
 $lvFindings = New-Object System.Windows.Forms.ListView
 $lvFindings.Dock = 'Fill'
@@ -6919,18 +6947,54 @@ function Write-LogLine {
     [System.Windows.Forms.Application]::DoEvents()
 }
 
-function Add-Finding($f) {
+# Every finding the run produces, in arrival order. The table is a filtered view of this
+# list, so the severity dropdown and search box can hide rows without discarding data.
+$script:FindingRows = New-Object System.Collections.Generic.List[object]
+
+# Builds the list row for one finding. The whole finding goes in .Tag so the AI buttons
+# and the detail popup can read File/Evidence/Cwe, not just the four visible columns.
+function New-FindingItem($f) {
     $item = New-Object System.Windows.Forms.ListViewItem($f.Severity)
-    if ($script:SevColour.ContainsKey($f.Severity)) {
-        $item.ForeColor = $script:SevColour[$f.Severity]
-    }
+    if ($script:SevColour.ContainsKey($f.Severity)) { $item.ForeColor = $script:SevColour[$f.Severity] }
     [void]$item.SubItems.Add(([string]$f.Confidence))
     [void]$item.SubItems.Add(([string]$f.RuleId))
     [void]$item.SubItems.Add(([string]$f.Title))
-    # Carry the whole finding so the AI buttons below can read File/Evidence/Cwe, not
-    # just the four columns shown. Tag is display-irrelevant; nothing paints from it here.
     $item.Tag = $f
-    [void]$lvFindings.Items.Add($item)
+    return $item
+}
+
+# True when a finding passes the current severity + search filter. Empty search and the
+# "All severities" option pass everything, which is the default during a live run.
+function Test-TcpkFindingFilter($f) {
+    $sev = "$($cmbSevFilter.SelectedItem)"
+    if ($sev -and $sev -ne 'All severities' -and "$($f.Severity)".ToUpper() -ne $sev) { return $false }
+    $q = "$($txtFindFilter.Text)".Trim()
+    if ($q) {
+        $hay = "$($f.RuleId) $($f.Title)"
+        if ($hay -notmatch [regex]::Escape($q)) { return $false }
+    }
+    return $true
+}
+
+function Update-FindCount {
+    if ($lblFindCount) { $lblFindCount.Text = "$($lvFindings.Items.Count) / $($script:FindingRows.Count)" }
+}
+
+# Rebuild the visible table from the backing list under the current filter.
+function Apply-FindingFilter {
+    if (-not $lvFindings) { return }
+    $lvFindings.BeginUpdate()
+    try {
+        $lvFindings.Items.Clear()
+        foreach ($f in $script:FindingRows) { if (Test-TcpkFindingFilter $f) { [void]$lvFindings.Items.Add((New-FindingItem $f)) } }
+    } finally { $lvFindings.EndUpdate() }
+    Update-FindCount
+}
+
+function Add-Finding($f) {
+    [void]$script:FindingRows.Add($f)
+    if (Test-TcpkFindingFilter $f) { [void]$lvFindings.Items.Add((New-FindingItem $f)) }
+    Update-FindCount
     # NOTE: no per-item DoEvents here -- bulk callers wrap with BeginUpdate/EndUpdate
     # for smooth rendering. Calling DoEvents per finding made the table janky.
 }
@@ -8541,6 +8605,7 @@ $btnRun.Add_Click({
     $btnCancel.Enabled = $true
     $txtLog.Clear()
     $lvFindings.Items.Clear()
+    $script:FindingRows.Clear()
     $script:LastFindings = $null   # empty the dashboard for the new run
     try { Update-Dashboard } catch { }
 
@@ -8801,6 +8866,7 @@ $btnRun.Add_Click({
             # Bulk-load with BeginUpdate/EndUpdate so the table paints once (smooth),
             # instead of redrawing per finding.
             $lvFindings.Items.Clear()
+            $script:FindingRows.Clear()
             $lvFindings.BeginUpdate()
             try { foreach ($f in $sorted) { Add-Finding $f } } finally { $lvFindings.EndUpdate() }
             try { Update-Dashboard } catch { }
