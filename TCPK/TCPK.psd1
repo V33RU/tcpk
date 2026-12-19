@@ -135,7 +135,6 @@
         'Set-TcpkRoleCredential',
         'Show-TcpkFinding',
         'Split-TcpkAppInitValue',
-        'Start-TcpkAgentic',
         'Start-TcpkPipeMitm',
         'Test-TcpkAiInferenceServer',
         'Test-TcpkAmsiSurface',

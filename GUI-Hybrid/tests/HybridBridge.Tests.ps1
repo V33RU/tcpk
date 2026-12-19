@@ -1280,13 +1280,17 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
             { New-HybridAuditParams @argsForTest -ProcessName '.exe' } | Should -Throw
         }
 
-        It 'tags worker output the way the web workbench job does' {
-            $web = [IO.File]::ReadAllText([IO.Path]::Combine($script:RepoDir, 'TCPK', 'Private', '_WebUi.ps1'))
-            $body = [regex]::Match($web, '(?s)function Get-TcpkWebAuditJobScript.*?\n\}').Value
+        It 'tags worker output with the finding, log and pid prefixes' {
+            # Self-contained: the worker must tag both a plain string and an
+            # InformationRecord, emit FND/LOG prefixes, drop already-tagged LOGX lines,
+            # and announce its PID. (Formerly cross-checked against the removed web UI.)
             $mine = (Get-HybridJobScript).ToString()
-            $tagLines = @($body -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(if|elseif) \(\$_ -is ' })
-            $tagLines.Count | Should -Be 2
-            foreach ($l in $tagLines) { $mine.Contains($l) | Should -BeTrue -Because "the worker must tag like: $l" }
+            $mine | Should -Match '\$_ -is \[string\]'
+            $mine | Should -Match '\$_ -is \[System\.Management\.Automation\.InformationRecord\]'
+            $mine | Should -Match 'TCPKFND'
+            $mine | Should -Match 'FND`t'
+            $mine | Should -Match 'LOG`t'
+            $mine | Should -Match 'LOGX'
             $mine | Should -Match 'WPID`t\$PID'
         }
 

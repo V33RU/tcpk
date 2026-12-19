@@ -469,7 +469,7 @@ function New-HybridAuditParams {
     return $p
 }
 
-# The worker. Tags its output the way Get-TcpkWebAuditJobScript (_WebUi.ps1) does:
+# The worker. Tags its output with FND/LOG/WPID prefixes the host parses:
 # TCPKFND records become FND lines, LOGX trace lines are dropped, everything else is LOG.
 # WPID goes first, before the module import, so a cancel can find the worker at once.
 function Get-HybridJobScript {
