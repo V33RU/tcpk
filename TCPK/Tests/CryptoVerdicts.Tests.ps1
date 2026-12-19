@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 # IL-proven weak crypto: read the actual construction / constant fed to a crypto API
 # (a source-string regex rarely survives compilation). Proves weak algorithm choice,
 # ECB mode, and hardcoded key/IV as Confirmed (IL). Skips if Mono.Cecil is absent.
@@ -26,7 +26,7 @@ public class CryptoBad {
   public void HardKey(){ var a = Aes.Create(); a.Key = new byte[]{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}; }
   public void HardKeyStr(){ var a = Aes.Create(); a.Key = Encoding.UTF8.GetBytes("hardcodedkey1234"); }
   public void StaticIv(){ var a = Aes.Create(); a.IV = new byte[16]; }
-  public void KeyContainer(){ var p = new CspParameters(); p.KeyContainerName = "VendorSetup"; var r = new RSACryptoServiceProvider(p); }
+  public void KeyContainer(){ var p = new CspParameters(); p.KeyContainerName = "AppSetupKey"; var r = new RSACryptoServiceProvider(p); }
   public byte[] DpapiUser(byte[] d){ return ProtectedData.Protect(d, null, DataProtectionScope.CurrentUser); }
   public byte[] DpapiMachine(byte[] d){ return ProtectedData.Protect(d, null, DataProtectionScope.LocalMachine); }
   public void CertExportable(byte[] raw){ var c = new X509Certificate2(raw, "pw", X509KeyStorageFlags.Exportable); }
@@ -84,7 +84,7 @@ Describe 'Get-TcpkCryptoVerdicts (IL-proven weak crypto)' {
         $f = @($script:v | Where-Object { $_.Method -eq 'KeyContainer' -and $_.Kind -eq 'hardcoded-key-container' })
         $f.Count | Should -Be 1
         $f[0].Severity | Should -Be 'HIGH'
-        $f[0].Reason | Should -Match 'VendorSetup'
+        $f[0].Reason | Should -Match 'AppSetupKey'
     }
     It 'proves DPAPI CurrentUser scope (ldc.i4.0 before ProtectedData.Protect)' {
         $f = @($script:v | Where-Object { $_.Method -eq 'DpapiUser' -and $_.Kind -eq 'dpapi-currentuser-scope' })
@@ -149,8 +149,8 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
         function Find-Rule($Path, $Rule) {
             @(Test-TcpkCryptoMisuse -Path $Path | Where-Object { $_.RuleId -eq $Rule })
         }
-        $script:kc = New-Pe 'AppKc.dll' 'var p = new CspParameters { KeyContainerName = "VendorSetup" }; var r = new RSACryptoServiceProvider(p);'
-        $script:kcMachine = New-Pe 'AppKcMachine.dll' 'var p = new CspParameters { KeyContainerName = "VendorSetup", Flags = CspProviderFlags.UseMachineKeyStore };'
+        $script:kc = New-Pe 'AppKc.dll' 'var p = new CspParameters { KeyContainerName = "AppSetupKey" }; var r = new RSACryptoServiceProvider(p);'
+        $script:kcMachine = New-Pe 'AppKcMachine.dll' 'var p = new CspParameters { KeyContainerName = "AppSetupKey", Flags = CspProviderFlags.UseMachineKeyStore };'
         $script:cred = New-Pe 'AppCred.dll' 'var rsa = new RSACryptoServiceProvider(); var password = GetPassword(); var blob = rsa.Encrypt(password, true);'
         $script:clean = New-Pe 'AppClean.dll' 'var rsa = new RSACryptoServiceProvider(); var blob = rsa.Encrypt(payload, true);'
         $script:dpapi = New-Pe 'AppDpapi.dll' 'var blob = ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser);'
@@ -172,7 +172,7 @@ Describe 'Test-TcpkCryptoMisuse key-container and local-key text rules' {
         $f.Count | Should -Be 1
         $f[0].Severity | Should -Be 'HIGH'
         $f[0].Cwe | Should -Contain 'CWE-321'
-        $f[0].Evidence | Should -Match 'VendorSetup'
+        $f[0].Evidence | Should -Match 'AppSetupKey'
     }
     It 'flags a user key container with no ACL and no machine store (MEDIUM, CWE-522)' {
         $f = Find-Rule $script:kc 'crypto.user-key-store-no-acl'
