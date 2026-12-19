@@ -1001,6 +1001,7 @@ $tabHard.Controls.Add($hardHeader)
 $lvHard = New-Object System.Windows.Forms.ListView
 $lvHard.Dock = 'Fill'; $lvHard.View = 'Details'; $lvHard.FullRowSelect = $true; $lvHard.GridLines = $true
 $lvHard.HeaderStyle = 'Nonclickable'
+$lvHard.ShowItemToolTips = $true
 $lvHard.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 $lvHard.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $lvHard.ForeColor = [System.Drawing.Color]::White
 [void]$lvHard.Columns.Add('DLL', 230)
@@ -1015,6 +1016,39 @@ $lvHard.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $lvHard.ForeCo
 [void]$lvHard.Columns.Add('Status', 80)
 [void]$lvHard.Columns.Add('Missing', 240)
 $tabHard.Controls.Add($lvHard)
+
+# Right-click copy menu. The DLL column is a basename and the full path is not a column, so
+# Copy path is the one that lets you act on a WEAK DLL. Column order: 0 DLL ... 10 Missing.
+$hardMenu = New-Object System.Windows.Forms.ContextMenuStrip
+function Copy-HardCell([int]$Index) {
+    if ($lvHard.SelectedItems.Count -eq 0) { return }
+    $r = $lvHard.SelectedItems[0]
+    $val = if ($Index -lt $r.SubItems.Count) { "$($r.SubItems[$Index].Text)" } else { '' }
+    try { if ($val) { [System.Windows.Forms.Clipboard]::SetText($val); Update-Status "Copied: $val" } } catch { }
+}
+$miHardRow  = $hardMenu.Items.Add('Copy row')
+$miHardRow.Add_Click({
+    if ($lvHard.SelectedItems.Count -eq 0) { return }
+    $r = $lvHard.SelectedItems[0]
+    $cells = @(for ($i = 0; $i -lt $r.SubItems.Count; $i++) { "$($r.SubItems[$i].Text)" })
+    try { [System.Windows.Forms.Clipboard]::SetText(($cells -join "`t")); Update-Status 'Copied row' } catch { }
+})
+$miHardPath = $hardMenu.Items.Add('Copy path')
+$miHardPath.Add_Click({
+    if ($lvHard.SelectedItems.Count -eq 0) { return }
+    $p = "$($lvHard.SelectedItems[0].Name)"
+    try { if ($p) { [System.Windows.Forms.Clipboard]::SetText($p); Update-Status "Copied: $p" } } catch { }
+})
+$miHardDll  = $hardMenu.Items.Add('Copy DLL');     $miHardDll.Add_Click({ Copy-HardCell 0 })
+$miHardMiss = $hardMenu.Items.Add('Copy Missing'); $miHardMiss.Add_Click({ Copy-HardCell 10 })
+$hardMenu.Add_Opening({
+    param($s, $e)
+    $pt = $lvHard.PointToClient([System.Windows.Forms.Cursor]::Position)
+    $hit = $lvHard.GetItemAt($pt.X, $pt.Y)
+    if ($hit) { $hit.Selected = $true }
+    if ($lvHard.SelectedItems.Count -eq 0) { $e.Cancel = $true }
+})
+$lvHard.ContextMenuStrip = $hardMenu
 $lvHard.BringToFront()
 
 # --- DLL Signing tab (signed / not signed -- information only) ---
@@ -7620,7 +7654,11 @@ function Populate-Hardening([string]$OutDir) {
             'PARTIAL'  { $row.ForeColor = [System.Drawing.Color]::FromArgb(214, 137, 16) }
             'HARDENED' { $row.ForeColor = [System.Drawing.Color]::FromArgb(39, 174, 96) }
         }
-        $row.Tag = ("$($h.DLL) $($h.Arch) $($h.Status) $($h.Missing)").ToLowerInvariant()
+        # The engine emits the full Path (and raw DllCharacteristics); the DLL column is only the
+        # basename, so stash the path for the hover tooltip, the copy menu, and the filter text.
+        $row.ToolTipText = "$($h.Path)"
+        $row.Name = "$($h.Path)"
+        $row.Tag = ("$($h.DLL) $($h.Arch) $($h.Status) $($h.Missing) $($h.Path)").ToLowerInvariant()
         [void]$script:HardItems.Add($row)
     }
     Filter-Hardening
