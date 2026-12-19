@@ -802,6 +802,15 @@ $txtRecon.ReadOnly = $true
 $txtRecon.WordWrap = $false
 $txtRecon.DetectUrls = $true
 $txtRecon.Text = "Run an audit -- the full target reconnaissance profile (application details, tech stack, network endpoints, listening ports, SDK inventory, attack surface) will appear here."
+# Recon URLs are DetectUrls-styled but must NEVER open: they come from an untrusted, possibly
+# malicious target. Clicking copies the URL to the clipboard instead of navigating to it.
+$txtRecon.Add_LinkClicked({
+    param($s, $e)
+    try {
+        $u = "$($e.LinkText)".Trim()
+        if ($u) { [System.Windows.Forms.Clipboard]::SetText($u); Update-Status "Copied URL: $u" }
+    } catch { }
+})
 
 # Recon tab header: slim title strip + accent separator (logo removed per request;
 # added AFTER the Fill control so the Top dock reserves the strip and the text fills).
