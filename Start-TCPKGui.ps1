@@ -116,8 +116,8 @@ if (-not (Test-Path $badgePath)) { $badgePath = Join-Path $script:TcpkAssets 'tc
 if (Test-Path $badgePath) {
     $picLogo = New-Object System.Windows.Forms.PictureBox
     $picLogo.SizeMode = 'Zoom'
-    $picLogo.Size = New-Object System.Drawing.Size(168, 148)
-    $picLogo.Location = New-Object System.Drawing.Point(1024, 4)
+    $picLogo.Size = New-Object System.Drawing.Size(96, 85)
+    $picLogo.Location = New-Object System.Drawing.Point(1096, 6)
     $picLogo.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
     $picLogo.BackColor = [System.Drawing.Color]::Transparent
     try { $picLogo.Image = [System.Drawing.Image]::FromFile($badgePath) } catch {}
