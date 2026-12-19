@@ -245,6 +245,28 @@ $btnPause.Add_Click({
         Update-Status "Paused -- make your changes on the target, then click Resume."
     }
 })
+# Stop button: Pause only sets a flag the engine honours at boundaries; this aborts the
+# whole run. It stops the worker job (a real child process), sets a cancel flag the run
+# handler checks after the stream drains, and discards the partial findings.
+$btnCancel = New-Object System.Windows.Forms.Button
+$btnCancel.Text = "Stop"
+$btnCancel.Location = New-Object System.Drawing.Point(1010, 40)
+$btnCancel.Size = New-Object System.Drawing.Size(64, 24)
+$btnCancel.Enabled = $false; $btnCancel.FlatStyle = 'Flat'
+$btnCancel.BackColor = [System.Drawing.Color]::FromArgb(120, 40, 40); $btnCancel.ForeColor = [System.Drawing.Color]::FromArgb(240, 210, 210)
+$btnCancel.Tag = 'keep'
+$btnCancel.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
+$topPanel.Controls.Add($btnCancel)
+$btnCancel.Add_Click({
+    if (-not $script:AuditJob) { return }
+    $ans = [System.Windows.Forms.MessageBox]::Show('Stop the running audit? Partial results are discarded.', 'TCPK', 'YesNo', 'Warning')
+    if ($ans -ne 'Yes') { return }
+    $script:AuditCancelled = $true
+    try { Stop-Job -Job $script:AuditJob -ErrorAction SilentlyContinue } catch { }
+    try { Remove-Item -LiteralPath $script:PauseFlag -Force -ErrorAction SilentlyContinue } catch { }
+    $btnCancel.Enabled = $false
+    Update-Status "Stopping audit..."
+})
 
 # Online CVE toggle -- on the main scan-options row so it is visible on every screen (not buried
 # in the SBOM tab). Checked by default, which is also the audit's default: live CVE via OSV
@@ -7832,7 +7854,7 @@ function Enable-ReadableDisabled($b) {
 }
 function Wire-ReadableDisabledButtons {
     if ($script:ReadableDisabledWired) { return }
-    foreach ($b in @($btnRun, $btnPause, $btnOpenHtml, $btnOpenExcel, $btnOpenMarkdown, $btnOpenFolder, $btnTestAi, $btnBrowse, $btnAutoDetect, $btnExpRun)) {
+    foreach ($b in @($btnRun, $btnPause, $btnCancel, $btnOpenHtml, $btnOpenExcel, $btnOpenMarkdown, $btnOpenFolder, $btnTestAi, $btnBrowse, $btnAutoDetect, $btnExpRun)) {
         Enable-ReadableDisabled $b
     }
     $script:ReadableDisabledWired = $true
@@ -8515,6 +8537,8 @@ $btnRun.Add_Click({
     # pause/resume: clear any stale signal, then enable Pause for this run
     Remove-Item -LiteralPath $script:PauseFlag -Force -ErrorAction SilentlyContinue
     $btnPause.Text = "Pause"; $btnPause.Enabled = $true
+    $script:AuditCancelled = $false
+    $btnCancel.Enabled = $true
     $txtLog.Clear()
     $lvFindings.Items.Clear()
     $script:LastFindings = $null   # empty the dashboard for the new run
@@ -8633,6 +8657,7 @@ $btnRun.Add_Click({
             }
     }
     $job = Start-Job -ScriptBlock $jobScript -ArgumentList $tcpkPsd1, $params
+    $script:AuditJob = $job
 
     while ($job.State -eq 'Running') {
         $out = Receive-Job -Job $job -Keep:$false
@@ -8718,6 +8743,21 @@ $btnRun.Add_Click({
     # Audit job finished -> the run (including report writing) is complete.
     Set-Progress 100
     Update-RunStatus
+
+    # Stop pressed: the worker was killed mid-run, so findings.json is absent or partial.
+    # Skip the load + per-tab fan-out and leave the previous run state untouched.
+    if ($script:AuditCancelled) {
+        $script:AuditJob = $null
+        Write-LogLine ""
+        Write-LogLine "Audit stopped by user. Partial results discarded." ([System.Drawing.Color]::FromArgb(231, 76, 60))
+        Update-Status "Audit stopped."
+        Set-Progress 0
+        $btnRun.Enabled = $true
+        $btnPause.Enabled = $false; $btnPause.Text = "Pause"
+        $btnCancel.Enabled = $false
+        Remove-Item -LiteralPath $script:PauseFlag -Force -ErrorAction SilentlyContinue
+        return
+    }
 
     # Findings come from the JSON the audit writes -- more reliable than
     # PowerShell-job pipeline streaming for typed objects.
@@ -8829,6 +8869,7 @@ $btnRun.Add_Click({
     $btnRun.Enabled = $true
     # pause/resume: audit finished -> disable Pause and clear any signal
     $btnPause.Enabled = $false; $btnPause.Text = "Pause"
+    $btnCancel.Enabled = $false; $script:AuditJob = $null
     Remove-Item -LiteralPath $script:PauseFlag -Force -ErrorAction SilentlyContinue
     $btnOpenHtml.Enabled = (Test-Path (Join-Path $outDir 'index.html'))
     $btnOpenExcel.Enabled = (Test-Path (Join-Path $outDir 'report.xlsx'))
