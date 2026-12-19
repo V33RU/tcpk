@@ -9261,5 +9261,19 @@ $form.Add_Shown({
     } catch { }
 })
 
+# Every active-tool console (Intercept, Pcap, BT/Zigbee, Replay, Creds, Runtime) is a
+# DetectUrls RichTextBox with no handler, so a URL in streamed evidence was a dead link.
+# Clicking copies the URL rather than opening it (the trace can carry untrusted target data).
+$icptCopyUrl = {
+    param($s, $e)
+    try {
+        $u = "$($e.LinkText)".Trim()
+        if ($u) { [System.Windows.Forms.Clipboard]::SetText($u); Update-Status "Copied URL: $u" }
+    } catch { }
+}
+foreach ($box in @($txtOutA, $txtOutP, $txtOutBt, $txtOutR, $txtOutB, $txtRt)) {
+    if ($box) { $box.Add_LinkClicked($icptCopyUrl) }
+}
+
 # Show
 [void]$form.ShowDialog()
