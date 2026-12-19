@@ -3096,6 +3096,35 @@ function Fill-AsarList {
     $lstAsar.EndUpdate()
 }
 
+# Content search across the extracted files (what the automated audit cannot do: grep the
+# app's own source for an arbitrary string). Case-insensitive substring; binary files skipped.
+function Search-AsarContents {
+    $q = $txtAsarFilter.Text
+    if (-not $q -or -not $q.Trim()) { $script:AsarSearchTerm = ''; Fill-AsarList; return }
+    $script:AsarSearchTerm = $q
+    $lstAsar.BeginUpdate(); $lstAsar.Items.Clear()
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    $cap = [int]512KB; $n = 0; $scanned = 0; $maxHits = 2500
+    foreach ($f in $script:AsarFiles) {
+        if ($n -ge $maxHits) { break }
+        try {
+            $bytes = [System.IO.File]::ReadAllBytes($f.full)
+            if ($bytes.Length -gt $cap) { $b2 = New-Object 'byte[]' $cap; [System.Array]::Copy($bytes, 0, $b2, 0, $cap); $bytes = $b2 }
+            if ([System.Array]::IndexOf($bytes, [byte]0) -ge 0) { $scanned++; continue }
+            $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+            if ($text.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { [void]$lstAsar.Items.Add($f); $n++ }
+        } catch { }
+        $scanned++
+        if ($scanned % 200 -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
+    }
+    if ($n -ge $maxHits) {
+        [void]$lstAsar.Items.Add([pscustomobject]@{ path = "... more matches not shown -- narrow the search"; full = $null })
+    }
+    $lstAsar.EndUpdate()
+    $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    $lblAsar.Text = "content search '$q': $n file(s) matched of $(@($script:AsarFiles).Count) scanned."
+}
+
 $tabAsar = New-Object System.Windows.Forms.TabPage
 $tabAsar.Text = ' Asar '
 $tabAsar.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
@@ -3173,6 +3202,10 @@ $asarPrompt = New-Object System.Windows.Forms.Label
 $asarPrompt.Text = "filter files:"; $asarPrompt.Location = New-Object System.Drawing.Point(6, 5); $asarPrompt.Size = New-Object System.Drawing.Size(120, 16)
 $asarPrompt.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
 $asarFilterRow.Controls.Add($asarPrompt)
+$chkAsarInFiles = New-Object System.Windows.Forms.CheckBox
+$chkAsarInFiles.Text = "in file contents"; $chkAsarInFiles.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
+$chkAsarInFiles.Location = New-Object System.Drawing.Point(132, 3); $chkAsarInFiles.Size = New-Object System.Drawing.Size(150, 18)
+$asarFilterRow.Controls.Add($chkAsarInFiles)
 $txtAsarFilter = New-Object System.Windows.Forms.TextBox
 $txtAsarFilter.Location = New-Object System.Drawing.Point(6, 22); $txtAsarFilter.Size = New-Object System.Drawing.Size(416, 22); $txtAsarFilter.Font = New-Object System.Drawing.Font('Consolas', 9)
 $txtAsarFilter.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48); $txtAsarFilter.ForeColor = [System.Drawing.Color]::White; $txtAsarFilter.BorderStyle = 'FixedSingle'
@@ -3277,7 +3310,15 @@ $btnAsarNpm.Add_Click({
         $form.Cursor = [System.Windows.Forms.Cursors]::Default
     }
 })
-$txtAsarFilter.Add_TextChanged({ Fill-AsarList })
+$txtAsarFilter.Add_TextChanged({ if (-not $chkAsarInFiles.Checked) { Fill-AsarList } })
+$txtAsarFilter.Add_KeyDown({ param($s, $e); if ($e.KeyCode -eq 'Enter') { $e.SuppressKeyPress = $true; if ($chkAsarInFiles.Checked) { Search-AsarContents } else { Fill-AsarList } } })
+$chkAsarInFiles.Add_CheckedChanged({
+    if ($chkAsarInFiles.Checked) {
+        $lblAsar.Text = "Content search: type a string and press Enter to grep the extracted file bodies."
+    } else {
+        $script:AsarSearchTerm = ''; Fill-AsarList
+    }
+})
 $lstAsar.Add_SelectedIndexChanged({
     $f = $lstAsar.SelectedItem; if (-not $f) { return }
     if (-not $f.full) { return }
@@ -3291,6 +3332,10 @@ $lstAsar.Add_SelectedIndexChanged({
             return
         }
         $txtAsarView.Text = [System.Text.Encoding]::UTF8.GetString($bytes) + $(if ($trunc) { "`r`n`r`n... [truncated at 512 KB]" } else { '' })
+        if ($script:AsarSearchTerm) {
+            $idx = $txtAsarView.Text.IndexOf($script:AsarSearchTerm, [System.StringComparison]::OrdinalIgnoreCase)
+            if ($idx -ge 0) { $txtAsarView.Select($idx, $script:AsarSearchTerm.Length); $txtAsarView.ScrollToCaret() }
+        }
     } catch { $txtAsarView.Text = "cannot read: $($_.Exception.Message)" }
 })
 
