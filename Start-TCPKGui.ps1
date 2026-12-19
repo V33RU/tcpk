@@ -1559,16 +1559,11 @@ $tabIcptA.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 
 # Authorization banner
 $bannerA = New-Object System.Windows.Forms.Panel
-$bannerA.Dock = 'Top'; $bannerA.Height = 50; $bannerA.BackColor = [System.Drawing.Color]::FromArgb(60,20,20)
-$lblWarnA = New-Object System.Windows.Forms.Label
-$lblWarnA.Text = "ACTIVE traffic interception. This LAUNCHES the target through mitmproxy and observes / rewrites its traffic. LAB / AUTHORIZED targets only."
-$lblWarnA.ForeColor = $icptWarn
-$lblWarnA.Location = New-Object System.Drawing.Point(12,6); $lblWarnA.Size = New-Object System.Drawing.Size(1140,18)
-$bannerA.Controls.Add($lblWarnA)
+$bannerA.Dock = 'Top'; $bannerA.Height = 34; $bannerA.BackColor = [System.Drawing.Color]::FromArgb(60,20,20)
 $chkGateA = New-Object System.Windows.Forms.CheckBox
 $chkGateA.Text = "I am authorized to test this target -- enable active tools"
 $chkGateA.ForeColor = [System.Drawing.Color]::White
-$chkGateA.Location = New-Object System.Drawing.Point(12,26); $chkGateA.Size = New-Object System.Drawing.Size(470,22)
+$chkGateA.Location = New-Object System.Drawing.Point(12,8); $chkGateA.Size = New-Object System.Drawing.Size(470,22)
 $bannerA.Controls.Add($chkGateA)
 $tabIcptA.Controls.Add($bannerA)
 
