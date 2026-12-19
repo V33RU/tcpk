@@ -4,6 +4,8 @@ Release history for TCPK. Newest first.
 
 ## Unreleased
 
+Removed the agentic web UI (`Start-TcpkAgentic` / `TCPK-Agentic.bat` and the `_WebUi` loopback server). The ReAct agent engine (`Invoke-TcpkAgentAudit` and the triage agent) stays. The classic and hybrid desktop GUIs are unchanged.
+
 Hybrid GUI: the page recovers after a browser crash while the scan keeps running, a pending pause can
 be undone, and an unfinished run shows partial counts. Cleaner header, menu, run list and triage table. A new
 Outdated tab lists old and deprecated packages. Scans now check up to 1000 NuGet packages for both

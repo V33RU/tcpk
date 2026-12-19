@@ -70,7 +70,6 @@ Each interface uses the same PowerShell audit engine.
 | --- | --- | --- |
 | Classic desktop | `TCPK.bat` | [WinForms workbench](docs/GUI-WORKBENCH.md) |
 | Hybrid desktop · Preview | `TCPK-Hybrid.bat` | [WebView2 setup](GUI-Hybrid/README.md) |
-| AI workbench | `TCPK-Agentic.bat` | [Local browser interface](docs/AGENTIC-WORKBENCH.md) |
 | PowerShell | `TCPK/TCPK.psd1` | [Command manual](README.txt) |
 | MCP server | `Start-TcpkMcpServer.ps1` | [Client configuration](docs/MCP-USAGE.md) |
 
@@ -93,15 +92,6 @@ The [installation guide](docs/INSTALL.md) lists optional tools for individual ta
 <summary><strong>Hybrid desktop requirements</strong></summary>
 
 The preview requires 64-bit PowerShell and the Microsoft Edge WebView2 Runtime. Run `TCPK-Hybrid.bat 7` to use PowerShell 7. The interface loads local files without opening a web server. If the runtime is missing, the launcher offers the classic desktop interface.
-
-</details>
-
-<details>
-<summary><strong>AI workbench preview</strong></summary>
-
-The browser workbench runs on the local machine and requires a session token. It supports code inspection, optional AI review, and discovery workflows.
-
-![TCPK AI workbench](assets/tcpk-agenticai.png)
 
 </details>
 
@@ -156,7 +146,7 @@ By default, reports are saved under `work\out\<target>_<timestamp>\`.
 
 **Project resources**
 
-[Release notes](CHANGELOG.md) · [Installation](docs/INSTALL.md) · [Requirements](REQUIREMENTS.md) · [Full manual](README.txt) · [Thick client security resources](https://github.com/V33RU/Awesome-Thick-Client-Pentesting)
+[Release notes](CHANGELOG.md) · [Installation](docs/INSTALL.md) · [Requirements](docs/REQUIREMENTS.md) · [Full manual](README.txt) · [Thick client security resources](https://github.com/V33RU/Awesome-Thick-Client-Pentesting)
 
 <p id="arsenal">Arsenal schedules · <a href="https://www.blackhat-india.com/arsenal-schedule">India 2026</a> | <a href="https://blackhat.com/asia/arsenal/schedule/?track%5B%5D=vulnerability-assessment#tcpk-evidence-based-vulnerability-assessment-for-windows-thick-client-applications-57826">Asia 2027</a></p>
 
