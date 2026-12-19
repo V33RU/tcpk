@@ -3064,6 +3064,7 @@ $script:RtSpecs = @(
     @{ T='Flag-Flip';         Fn='';                                K='flag-flip' }
     @{ T='Input Fuzz...';     Fn='';                                K='input-fuzz' }
 )
+$script:RtGridButtons = New-Object System.Collections.Generic.List[object]
 $rx = 10; $ry = 72; $rcol = 0
 foreach ($s in $script:RtSpecs) {
     $b = New-Object System.Windows.Forms.Button
@@ -3073,10 +3074,33 @@ foreach ($s in $script:RtSpecs) {
     $b.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(80,80,85)
     $b.Add_Click([scriptblock]::Create("Invoke-RtCheck '$($s.Fn)' '$($s.K)'"))
     $rtTop.Controls.Add($b)
+    [void]$script:RtGridButtons.Add($b)
     $rcol++
     if ($rcol -ge 9) { $rcol = 0; $rx = 10; $ry += 36 } else { $rx += 146 }
 }
 $tabRt.Controls.Add($rtTop)
+
+# Reflow the Runtime button grid to the window width, and size the panel to fit every row.
+# The fixed 9-per-row grid ran to x=1318 and y=246, so edge buttons were clipped both ways.
+function Update-RtLayout {
+    if (-not $script:RtGridButtons -or $script:RtGridButtons.Count -eq 0) { return }
+    $w = $rtTop.ClientSize.Width
+    if ($w -lt 200) { return }
+    $btnW = $script:RtGridButtons[0].Width
+    $btnH = $script:RtGridButtons[0].Height
+    $startX = 10; $startY = 72; $gap = 6
+    $step = $btnW + $gap
+    $cols = [Math]::Max(1, [Math]::Floor(($w - $startX - $gap) / $step))
+    for ($i = 0; $i -lt $script:RtGridButtons.Count; $i++) {
+        $col = $i % $cols
+        $row = [int][Math]::Floor($i / $cols)
+        $script:RtGridButtons[$i].Left = $startX + $col * $step
+        $script:RtGridButtons[$i].Top  = $startY + $row * ($btnH + $gap)
+    }
+    $rows = [int][Math]::Ceiling($script:RtGridButtons.Count / $cols)
+    $rtTop.Height = $startY + $rows * ($btnH + $gap) + 8
+}
+$rtTop.Add_SizeChanged({ Update-RtLayout })
 
 $txtRt = New-Object System.Windows.Forms.RichTextBox
 $txtRt.Dock = 'Fill'; $txtRt.Font = New-Object System.Drawing.Font('Consolas', 9.5)
@@ -8403,6 +8427,7 @@ function Apply-UiFont {
     } catch { }
 
     Update-PcapLayout
+    Update-RtLayout
 
     # Reflow the three "Filter:" rows. Those labels are AutoSize, so changing the font
     # changes their rendered width, while the textboxes beside them sit at a fixed x. At
