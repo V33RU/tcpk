@@ -2243,8 +2243,7 @@ $txtSecretP = New-Object System.Windows.Forms.TextBox; $txtSecretP.Location = Ne
 $btnCandP = New-Object System.Windows.Forms.Button; $btnCandP.Text = "ID candidates"; $btnCandP.Location = New-Object System.Drawing.Point(12,180); $btnCandP.Size = New-Object System.Drawing.Size(118,26); $btnCandP.FlatStyle = 'Flat'; $btnCandP.BackColor = [System.Drawing.Color]::FromArgb(60,60,60); $btnCandP.ForeColor = [System.Drawing.Color]::FromArgb(180,185,190); $gbActive.Controls.Add($btnCandP)
 $btnReplayP = New-Object System.Windows.Forms.Button; $btnReplayP.Text = "Replay"; $btnReplayP.Location = New-Object System.Drawing.Point(136,180); $btnReplayP.Size = New-Object System.Drawing.Size(90,26); $btnReplayP.FlatStyle = 'Flat'; $btnReplayP.BackColor = [System.Drawing.Color]::FromArgb(0,90,120); $btnReplayP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($btnReplayP)
 $btnIdorP = New-Object System.Windows.Forms.Button; $btnIdorP.Text = "IDOR probe"; $btnIdorP.Location = New-Object System.Drawing.Point(228,180); $btnIdorP.Size = New-Object System.Drawing.Size(100,26); $btnIdorP.FlatStyle = 'Flat'; $btnIdorP.BackColor = [System.Drawing.Color]::FromArgb(0,90,120); $btnIdorP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($btnIdorP)
-$btnJwtCrackP = New-Object System.Windows.Forms.Button; $btnJwtCrackP.Text = "JWT crack"; $btnJwtCrackP.Location = New-Object System.Drawing.Point(330,180); $btnJwtCrackP.Size = New-Object System.Drawing.Size(100,26); $btnJwtCrackP.FlatStyle = 'Flat'; $btnJwtCrackP.BackColor = [System.Drawing.Color]::FromArgb(60,60,60); $btnJwtCrackP.ForeColor = [System.Drawing.Color]::FromArgb(180,185,190); $gbActive.Controls.Add($btnJwtCrackP)
-$btnJwtAttackP = New-Object System.Windows.Forms.Button; $btnJwtAttackP.Text = "JWT attack"; $btnJwtAttackP.Location = New-Object System.Drawing.Point(436,180); $btnJwtAttackP.Size = New-Object System.Drawing.Size(100,26); $btnJwtAttackP.FlatStyle = 'Flat'; $btnJwtAttackP.BackColor = [System.Drawing.Color]::FromArgb(155,0,0); $btnJwtAttackP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($btnJwtAttackP)
+$btnJwtAttackP = New-Object System.Windows.Forms.Button; $btnJwtAttackP.Text = "JWT attack"; $btnJwtAttackP.Location = New-Object System.Drawing.Point(330,180); $btnJwtAttackP.Size = New-Object System.Drawing.Size(100,26); $btnJwtAttackP.FlatStyle = 'Flat'; $btnJwtAttackP.BackColor = [System.Drawing.Color]::FromArgb(155,0,0); $btnJwtAttackP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($btnJwtAttackP)
 $lblActHint = New-Object System.Windows.Forms.Label; $lblActHint.Text = "acceptance is decided by response-body comparison, never status alone; findings stream to the console below"; $lblActHint.ForeColor = [System.Drawing.Color]::FromArgb(140,140,140); $lblActHint.Location = New-Object System.Drawing.Point(548,186); $lblActHint.Size = New-Object System.Drawing.Size(590,18); $gbActive.Controls.Add($lblActHint)
 $btnCandP.Add_Click({ Invoke-IcptTool $txtOutR "ID candidates" { Get-TcpkRequestIdCandidates -RequestText $txtReqP.Text } })
 $btnReplayP.Add_Click({
@@ -2263,12 +2262,6 @@ $btnIdorP.Add_Click({
     if ($chkConfirmP.Checked) { $p.ConfirmActive = $true }
     if ($chkMutateP.Checked) { $p.AutoMutate = $true }
     Invoke-IcptTool $txtOutR "IDOR probe" { Invoke-TcpkIdorProbe @p }
-})
-$btnJwtCrackP.Add_Click({
-    if (-not (Test-IcptGate $chkGateR $txtOutR)) { return }
-    $p = @{}
-    if ($txtJwtP.Text.Trim()) { $p.Token = $txtJwtP.Text.Trim() }
-    Invoke-IcptTool $txtOutR "JWT crack (offline)" { Invoke-TcpkJwtCrack @p }
 })
 $btnJwtAttackP.Add_Click({
     if (-not (Test-IcptGate $chkGateR $txtOutR)) { return }
@@ -9289,6 +9282,39 @@ $disclaimerStrip.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Dr
 $disclaimerStrip.Text = "FOR AUTHORIZED TESTING ONLY  --  misuse is solely YOUR responsibility; the author(s) / community accept NO liability.  Provided AS IS, no warranty.  See DISCLAIMER.txt"
 $form.Controls.Add($disclaimerStrip)
 $disclaimerStrip.BringToFront()
+
+# ================= Toolbox (standalone / offline tools) =================
+$tabTool = New-Object System.Windows.Forms.TabPage
+$tabTool.Text = ' Toolbox '
+$tabTool.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
+[void]$tabs.TabPages.Add($tabTool)
+
+$ctlTool = New-Object System.Windows.Forms.Panel
+$ctlTool.Dock = 'Top'; $ctlTool.Height = 108; $ctlTool.BackColor = [System.Drawing.Color]::FromArgb(30,30,30)
+
+$gbJwtCrack = New-Object System.Windows.Forms.GroupBox
+$gbJwtCrack.Text = "JWT crack (offline -- brute-forces a weak HMAC secret, sends nothing)"; $gbJwtCrack.ForeColor = [System.Drawing.Color]::White
+$gbJwtCrack.Location = New-Object System.Drawing.Point(10,8); $gbJwtCrack.Size = New-Object System.Drawing.Size(1150,86)
+$gbJwtCrack.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right)
+$ctlTool.Controls.Add($gbJwtCrack)
+$lblJwtTool = New-Object System.Windows.Forms.Label; $lblJwtTool.Text = "JWT token:"; $lblJwtTool.ForeColor = [System.Drawing.Color]::White; $lblJwtTool.Location = New-Object System.Drawing.Point(12,30); $lblJwtTool.Size = New-Object System.Drawing.Size(80,18); $gbJwtCrack.Controls.Add($lblJwtTool)
+$txtJwtTool = New-Object System.Windows.Forms.TextBox; $txtJwtTool.Location = New-Object System.Drawing.Point(96,27); $txtJwtTool.Size = New-Object System.Drawing.Size(938,24); $txtJwtTool.Font = New-Object System.Drawing.Font('Consolas', 9); $txtJwtTool.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtJwtTool.ForeColor = [System.Drawing.Color]::White; $txtJwtTool.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right); $gbJwtCrack.Controls.Add($txtJwtTool)
+$btnJwtCrackTool = New-Object System.Windows.Forms.Button; $btnJwtCrackTool.Text = "Crack"; $btnJwtCrackTool.Location = New-Object System.Drawing.Point(1042,26); $btnJwtCrackTool.Size = New-Object System.Drawing.Size(96,26); $btnJwtCrackTool.FlatStyle = 'Flat'; $btnJwtCrackTool.BackColor = [System.Drawing.Color]::FromArgb(0,90,120); $btnJwtCrackTool.ForeColor = [System.Drawing.Color]::White; $btnJwtCrackTool.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right); $gbJwtCrack.Controls.Add($btnJwtCrackTool)
+$lblJwtToolHint = New-Object System.Windows.Forms.Label; $lblJwtToolHint.Text = "Paste a JWT. No target, no network -- the HMAC secret is recovered locally if it is weak."; $lblJwtToolHint.ForeColor = [System.Drawing.Color]::FromArgb(140,140,140); $lblJwtToolHint.Location = New-Object System.Drawing.Point(12,58); $lblJwtToolHint.Size = New-Object System.Drawing.Size(900,18); $gbJwtCrack.Controls.Add($lblJwtToolHint)
+$tabTool.Controls.Add($ctlTool)
+
+$txtOutTool = New-Object System.Windows.Forms.RichTextBox
+$txtOutTool.Dock = 'Fill'; $txtOutTool.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+$txtOutTool.BackColor = [System.Drawing.Color]::FromArgb(24,24,24); $txtOutTool.ForeColor = [System.Drawing.Color]::White
+$txtOutTool.ReadOnly = $true; $txtOutTool.WordWrap = $false
+$txtOutTool.Text = "Toolbox -- standalone offline tools.`r`n`r`nJWT crack: paste a token above and click Crack. It runs a built-in wordlist against the token's HMAC signature and reports the secret if the token is weakly signed. Nothing is sent to any target.`r`n"
+$tabTool.Controls.Add($txtOutTool)
+$txtOutTool.BringToFront()
+$btnJwtCrackTool.Add_Click({
+    $p = @{}
+    if ($txtJwtTool.Text.Trim()) { $p.Token = $txtJwtTool.Text.Trim() }
+    Invoke-IcptTool $txtOutTool "JWT crack (offline)" { Invoke-TcpkJwtCrack @p }
+})
 
 # Controls that keep their colour regardless of theme (accent buttons, banners)
 foreach ($keep in @($btnRun, $btnExpRun, $disclaimerStrip, $expBanner)) { if ($keep) { $keep.Tag = 'keep' } }
