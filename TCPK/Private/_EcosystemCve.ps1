@@ -1,4 +1,4 @@
-# Extra-ecosystem component collectors for the online CVE engine: Java (Maven), Python (PyPI),
+﻿# Extra-ecosystem component collectors for the online CVE engine: Java (Maven), Python (PyPI),
 # Rust (crates.io), Go (Go modules) and Electron app.asar (npm). Each returns a plain list of
 # @{ Name; Version; File } that Get-TcpkCveMatches feeds to OSV under the right ecosystem.
 # All are best-effort + fully guarded: a malformed input yields nothing, never an error.
@@ -910,16 +910,24 @@ function Format-TcpkNpmAuditReport {
         $sorted = @($vulns | Sort-Object @{ E = { $i = [array]::IndexOf($order, "$($_.Severity)".ToUpper()); if ($i -lt 0) { 9 } else { $i } } })
         $lockVulns = 0
         foreach ($v in $sorted) {
-            $fx = if ("$($v.FixedVersion)") { " -> fixed in $($v.FixedVersion)" } else { '' }
-            # A match on a lockfile-declared package is a lead, not a shipped exposure. Mark
-            # it on the line itself: a reader scanning the list will not cross-reference a
-            # footnote before filing.
-            $mk = ''
-            if ($v.PSObject.Properties.Name -contains 'Verified' -and -not $v.Verified) {
-                $mk = '  [LOCKFILE-DECLARED, PRESENCE NOT VERIFIED]'
-                $lockVulns++
+            if ($v.PSObject.Properties.Name -contains 'Verified' -and -not $v.Verified) { $lockVulns++ }
+        }
+        # Group under severity headers so the worst block is read first; within a block, a
+        # lockfile-declared match is still flagged on its own line (a lead, not a shipped
+        # exposure), and each finding carries its advisory link for the reader to open.
+        $groups = $sorted | Group-Object { "$($_.Severity)".ToUpper() }
+        foreach ($sev in (@($order) + 'OTHER')) {
+            $members = @($groups | Where-Object { if ($sev -eq 'OTHER') { $order -notcontains $_.Name } else { $_.Name -eq $sev } } | ForEach-Object { $_.Group })
+            if (-not $members.Count) { continue }
+            [void]$sb.AppendLine('')
+            [void]$sb.AppendLine("  == $sev ($($members.Count)) ==")
+            foreach ($v in $members) {
+                $fx = if ("$($v.FixedVersion)") { " -> fixed in $($v.FixedVersion)" } else { '' }
+                $mk = ''
+                if ($v.PSObject.Properties.Name -contains 'Verified' -and -not $v.Verified) { $mk = '  [LOCKFILE-DECLARED, PRESENCE NOT VERIFIED]' }
+                [void]$sb.AppendLine(("    [{0,-8}] {1} {2}  {3}  {4}{5}{6}" -f "$($v.Severity)".ToUpper(), $v.Package, $v.ShippedVersion, $v.Cve, (& $asc $v.Title), $fx, $mk))
+                if ("$($v.Cve)") { [void]$sb.AppendLine("       https://osv.dev/vulnerability/$($v.Cve)") }
             }
-            [void]$sb.AppendLine(("  [{0,-8}] {1} {2}  {3}  {4}{5}{6}" -f "$($v.Severity)".ToUpper(), $v.Package, $v.ShippedVersion, $v.Cve, (& $asc $v.Title), $fx, $mk))
         }
         $parts = @(); foreach ($s in $order) { if ($counts[$s]) { $parts += "$($counts[$s]) $($s.ToLower())" } }
         if ($counts['OTHER']) { $parts += "$($counts['OTHER']) other" }
@@ -927,6 +935,34 @@ function Format-TcpkNpmAuditReport {
         [void]$sb.AppendLine("  $($vulns.Count) vulnerabilities: " + ($parts -join ', '))
         if ($lockVulns -gt 0) {
             [void]$sb.AppendLine("  of these, $($vulns.Count - $lockVulns) are in packages read off shipped files and $lockVulns are lockfile declarations.")
+        }
+        # Remediation rollup: one upgrade per shipped package, worst severity first, so the
+        # report ends on the concrete action -- what to bump and how many findings it clears.
+        $fixMap = [ordered]@{}
+        foreach ($v in $sorted) {
+            if (-not "$($v.FixedVersion)") { continue }
+            $k = "$($v.Package)|$($v.ShippedVersion)"
+            if (-not $fixMap.Contains($k)) { $fixMap[$k] = [pscustomobject]@{ Pkg = "$($v.Package)"; Ver = "$($v.ShippedVersion)"; Fixes = (New-Object System.Collections.Generic.List[string]); Sev = ([ordered]@{}) } }
+            $e = $fixMap[$k]
+            $e.Fixes.Add("$($v.FixedVersion)")
+            $sv = "$($v.Severity)".ToUpper()
+            if ($e.Sev.Contains($sv)) { $e.Sev[$sv]++ } else { $e.Sev[$sv] = 1 }
+        }
+        if ($fixMap.Count) {
+            $rows = foreach ($k in $fixMap.Keys) {
+                $e = $fixMap[$k]
+                $fixed = @($e.Fixes) | Sort-Object { try { [version]([regex]::Match($_, '^\d+(\.\d+){0,3}').Value) } catch { [version]'0.0' } } | Select-Object -Last 1
+                $tot = 0; foreach ($c in $e.Sev.Values) { $tot += $c }
+                $worst = 9; foreach ($sv in $e.Sev.Keys) { $wi = [array]::IndexOf($order, $sv); if ($wi -ge 0 -and $wi -lt $worst) { $worst = $wi } }
+                [pscustomobject]@{ Pkg = $e.Pkg; Ver = $e.Ver; Fixed = $fixed; Total = $tot; Worst = $worst; Sev = $e.Sev }
+            }
+            $rows = @($rows | Sort-Object @{ E = { $_.Worst } }, @{ E = { - $_.Total } }, @{ E = { $_.Pkg } })
+            [void]$sb.AppendLine('')
+            [void]$sb.AppendLine('REMEDIATION (upgrade to clear the most)')
+            foreach ($r in $rows) {
+                $bits = @(); foreach ($s in $order) { if ($r.Sev.Contains($s)) { $bits += "$($r.Sev[$s]) $($s.ToLower())" } }
+                [void]$sb.AppendLine(("  {0} {1} -> {2}  (clears {3}: {4})" -f $r.Pkg, $r.Ver, $r.Fixed, $r.Total, ($bits -join ', ')))
+            }
         }
     } elseif ($osvGap) {
         [void]$sb.AppendLine('VULNERABILITIES: none found in the part OSV answered. The rest is unknown, see above.')
