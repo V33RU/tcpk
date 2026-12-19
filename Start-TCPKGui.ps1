@@ -2532,7 +2532,7 @@ $subPcapTabs.BringToFront()
 $tabIcptB = New-Object System.Windows.Forms.TabPage
 $tabIcptB.Text = ' Creds '
 $tabIcptB.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
-[void]$tabs.TabPages.Add($tabIcptB)
+# [void]$tabs.TabPages.Add($tabIcptB)  # Creds tab hidden 2026-12-20; uncomment to restore
 
 # Authorization banner
 $bannerB = New-Object System.Windows.Forms.Panel
