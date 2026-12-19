@@ -1074,6 +1074,7 @@ $tabSign.Controls.Add($signHeader)
 $lvSign = New-Object System.Windows.Forms.ListView
 $lvSign.Dock = 'Fill'; $lvSign.View = 'Details'; $lvSign.FullRowSelect = $true; $lvSign.GridLines = $true
 $lvSign.HeaderStyle = 'Nonclickable'
+$lvSign.ShowItemToolTips = $true
 $lvSign.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 $lvSign.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $lvSign.ForeColor = [System.Drawing.Color]::White
 [void]$lvSign.Columns.Add('DLL', 240)
@@ -1085,6 +1086,41 @@ $lvSign.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $lvSign.ForeCo
 [void]$lvSign.Columns.Add('Expires', 90)
 [void]$lvSign.Columns.Add('Type', 90)
 $tabSign.Controls.Add($lvSign)
+
+# Double-click or Enter opens the full cert detail (thumbprint, issuer, subject, serial, key
+# size, EKU, path) the columns cannot hold. Right-click copies the key values.
+$lvSign.Add_DoubleClick({ if ($lvSign.SelectedItems.Count) { Show-TcpkSigningDetail $lvSign.SelectedItems[0].Tag.Full } })
+$lvSign.Add_KeyDown({ if ($_.KeyCode -eq 'Return' -and $lvSign.SelectedItems.Count) { Show-TcpkSigningDetail $lvSign.SelectedItems[0].Tag.Full } })
+$signMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$miSignView = $signMenu.Items.Add('View cert detail')
+$miSignView.Add_Click({ if ($lvSign.SelectedItems.Count) { Show-TcpkSigningDetail $lvSign.SelectedItems[0].Tag.Full } })
+$miSignThumb = $signMenu.Items.Add('Copy thumbprint')
+$miSignThumb.Add_Click({
+    if ($lvSign.SelectedItems.Count -eq 0) { return }
+    $t = "$($lvSign.SelectedItems[0].Tag.Full.Thumbprint)"
+    try { if ($t) { [System.Windows.Forms.Clipboard]::SetText($t); Update-Status "Copied: $t" } } catch { }
+})
+$miSignPath = $signMenu.Items.Add('Copy path')
+$miSignPath.Add_Click({
+    if ($lvSign.SelectedItems.Count -eq 0) { return }
+    $p = "$($lvSign.SelectedItems[0].Name)"
+    try { if ($p) { [System.Windows.Forms.Clipboard]::SetText($p); Update-Status "Copied: $p" } } catch { }
+})
+$miSignRow = $signMenu.Items.Add('Copy row')
+$miSignRow.Add_Click({
+    if ($lvSign.SelectedItems.Count -eq 0) { return }
+    $r = $lvSign.SelectedItems[0]
+    $cells = @(for ($i = 0; $i -lt $r.SubItems.Count; $i++) { "$($r.SubItems[$i].Text)" })
+    try { [System.Windows.Forms.Clipboard]::SetText(($cells -join "`t")); Update-Status 'Copied row' } catch { }
+})
+$signMenu.Add_Opening({
+    param($s, $e)
+    $pt = $lvSign.PointToClient([System.Windows.Forms.Cursor]::Position)
+    $hit = $lvSign.GetItemAt($pt.X, $pt.Y)
+    if ($hit) { $hit.Selected = $true }
+    if ($lvSign.SelectedItems.Count -eq 0) { $e.Cancel = $true }
+})
+$lvSign.ContextMenuStrip = $signMenu
 $lvSign.BringToFront()
 
 # --- Logs / Runtime tab (verbose timed trace + runtime analysis) ---
@@ -1292,6 +1328,77 @@ function Show-TcpkFindingDetail($Finding, [int]$Index = 1) {
     $dlg.Controls.Add($rtb)
     $dlg.Controls.Add($pnlTop)
     $dlg.Controls.Add($pnlBtm)
+    $dlg.AcceptButton = $btnClose
+    $dlg.KeyPreview = $true
+    $dlg.Add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $dlg.Close() } })
+    try { $rtb.SelectionStart = 0; $rtb.ScrollToCaret() } catch {}
+    [void]$dlg.ShowDialog($form)
+}
+
+# Full per-DLL certificate detail. The Signing columns cannot hold thumbprint, issuer,
+# subject, serial, key size, EKU and path, so a double-click shows the whole record here.
+function Show-TcpkSigningDetail($Sig) {
+    if (-not $Sig) { return }
+    $pal = Get-UiPalette $script:DarkTheme
+    $lines = @(
+        "DLL         : $($Sig.DLL)"
+        "Path        : $($Sig.Path)"
+        "Signed      : $($Sig.Signed)"
+        "Status      : $($Sig.Status)"
+        "Type        : $($Sig.Type)"
+        ""
+        "Signer (CN) : $($Sig.Signer)"
+        "Subject     : $($Sig.Subject)"
+        "Issuer      : $($Sig.Issuer)"
+        "Serial      : $($Sig.Serial)"
+        "Thumbprint  : $($Sig.Thumbprint)"
+        ""
+        "Algorithm   : $($Sig.Algorithm)"
+        "Key size    : $($Sig.KeySize)"
+        "EKU         : $($Sig.Eku)"
+        "Valid from  : $($Sig.ValidFrom)"
+        "Expires     : $($Sig.Expires)"
+    )
+    $full = ($lines -join "`r`n")
+    $status = "$($Sig.Status)".ToUpper()
+    $hdr = switch ($status) {
+        { $_ -in 'UNSIGNED','TAMPERED','UNTRUSTED','EXPIRED' } { [System.Drawing.Color]::FromArgb(255, 85, 85); break }
+        'EXPIRED-TS' { [System.Drawing.Color]::FromArgb(214, 137, 16); break }
+        { $_ -in 'SIGNED','CATALOG' } { [System.Drawing.Color]::FromArgb(39, 174, 96); break }
+        default { $pal.LabelFg }
+    }
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Certificate detail"
+    $dlg.Size = New-Object System.Drawing.Size(840, 560)
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.BackColor = $pal.TextBg; $dlg.ForeColor = $pal.LabelFg
+    try { $dlg.Icon = $form.Icon } catch {}
+    $pnlTop = New-Object System.Windows.Forms.Panel
+    $pnlTop.Dock = 'Top'; $pnlTop.Height = 40; $pnlTop.BackColor = $pal.PanelBg
+    $lblTop = New-Object System.Windows.Forms.Label
+    $lblTop.Dock = 'Fill'; $lblTop.Padding = New-Object System.Windows.Forms.Padding(12, 8, 12, 0)
+    $lblTop.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
+    $lblTop.ForeColor = $hdr
+    $lblTop.Text = "[$status]  $($Sig.DLL)"
+    $pnlTop.Controls.Add($lblTop)
+    $rtb = New-Object System.Windows.Forms.RichTextBox
+    $rtb.Dock = 'Fill'; $rtb.ReadOnly = $true; $rtb.WordWrap = $false
+    $rtb.BackColor = $pal.TextBg; $rtb.ForeColor = $pal.LabelFg
+    $rtb.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+    $rtb.BorderStyle = 'None'; $rtb.DetectUrls = $false
+    $rtb.Text = $full
+    $pnlBtm = New-Object System.Windows.Forms.Panel
+    $pnlBtm.Dock = 'Bottom'; $pnlBtm.Height = 44; $pnlBtm.BackColor = $pal.PanelBg
+    $btnCopy = New-Object System.Windows.Forms.Button
+    $btnCopy.Text = 'Copy'; $btnCopy.Width = 90; $btnCopy.Height = 28
+    $btnCopy.Location = New-Object System.Drawing.Point(12, 8)
+    $btnCopy.Add_Click({ if ("$($rtb.Text)".Length) { try { [System.Windows.Forms.Clipboard]::SetText($rtb.Text) } catch {} } })
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text = 'Close'; $btnClose.Width = 90; $btnClose.Height = 28
+    $btnClose.Location = New-Object System.Drawing.Point(110, 8)
+    $btnClose.Add_Click({ $dlg.Close() })
+    $pnlBtm.Controls.Add($btnCopy); $pnlBtm.Controls.Add($btnClose)
+    $dlg.Controls.Add($rtb); $dlg.Controls.Add($pnlTop); $dlg.Controls.Add($pnlBtm)
     $dlg.AcceptButton = $btnClose
     $dlg.KeyPreview = $true
     $dlg.Add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $dlg.Close() } })
@@ -7708,7 +7815,14 @@ function Populate-Signing([string]$OutDir) {
             'SIGNED'    { $row.ForeColor = [System.Drawing.Color]::FromArgb(39, 174, 96) }
             'CATALOG'   { $row.ForeColor = [System.Drawing.Color]::FromArgb(39, 174, 96) }
         }
-        $row.Tag = ("$($s.DLL) $($s.Signed) $($s.Status) $($s.Signer)").ToLowerInvariant()
+        # Stash the full path for the tooltip and copy, and the whole cert record for the
+        # detail popup. Tag holds a search string plus the full object (filter uses .Search).
+        $row.ToolTipText = "$($s.Path)"
+        $row.Name = "$($s.Path)"
+        $row.Tag = [pscustomobject]@{
+            Search = ("$($s.DLL) $($s.Signed) $($s.Status) $($s.Signer) $($s.Thumbprint) $($s.Path)").ToLowerInvariant()
+            Full   = $s
+        }
         [void]$script:SignItems.Add($row)
     }
     Filter-Signing
@@ -7722,7 +7836,7 @@ function Filter-Signing {
     $lvSign.BeginUpdate()
     $lvSign.Items.Clear()
     foreach ($it in $script:SignItems) {
-        if ($q -eq '' -or "$($it.Tag)".Contains($q)) { [void]$lvSign.Items.Add($it) }
+        if ($q -eq '' -or "$($it.Tag.Search)".Contains($q)) { [void]$lvSign.Items.Add($it) }
     }
     $lvSign.EndUpdate()
 }
