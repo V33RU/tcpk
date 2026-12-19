@@ -3193,6 +3193,7 @@ $txtAsarView = New-Object System.Windows.Forms.RichTextBox
 $txtAsarView.Dock = 'Fill'; $txtAsarView.Font = New-Object System.Drawing.Font('Consolas', 9.5)
 $txtAsarView.BackColor = [System.Drawing.Color]::FromArgb(24, 24, 24); $txtAsarView.ForeColor = [System.Drawing.Color]::White
 $txtAsarView.ReadOnly = $true; $txtAsarView.WordWrap = $false; $txtAsarView.BorderStyle = 'None'
+$txtAsarView.Add_LinkClicked({ param($s,$e); try { $u = "$($e.LinkText)".Trim(); if ($u) { [System.Windows.Forms.Clipboard]::SetText($u); Update-Status "Copied URL: $u" } } catch {} })
 $txtAsarView.Text = "Extract an app.asar, then click a file on the left to read its JavaScript source here."
 $asarBody.Controls.Add($txtAsarView); $txtAsarView.BringToFront()
 $tabAsar.Controls.Add($asarBody); $asarBody.BringToFront()
