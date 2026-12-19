@@ -556,6 +556,14 @@ $lvDashTop.Add_DrawSubItem({
         [System.Windows.Forms.TextRenderer]::DrawText($g, $txt, $font, $r, $col, $fl)
     } catch { $e.DrawDefault = $true }
 })
+# Double-click or Enter opens the same finding-detail popup as the Audit table. The row
+# .Tag carries the full finding object (set in Update-Dashboard), not the slim projection.
+$lvDashTop.Add_DoubleClick({
+    if ($lvDashTop.SelectedItems.Count -gt 0 -and $lvDashTop.SelectedItems[0].Tag) { Show-TcpkFindingDetail $lvDashTop.SelectedItems[0].Tag }
+})
+$lvDashTop.Add_KeyDown({
+    if ($_.KeyCode -eq 'Return' -and $lvDashTop.SelectedItems.Count -gt 0 -and $lvDashTop.SelectedItems[0].Tag) { Show-TcpkFindingDetail $lvDashTop.SelectedItems[0].Tag }
+})
 $dashTopBox.Controls.Add($lvDashTop)
 $dashTopBox.Controls.Add($dashTopTitle)
 
@@ -1114,6 +1122,74 @@ function Format-TcpkActionFinding($f, [int]$Index) {
         }
     }
     return $sb.ToString()
+}
+
+# Read-only popup that shows every populated field of one finding plus the copy-paste
+# manual verification steps. The findings tables carry the whole finding object in each
+# row .Tag; this reads it. One dialog serves the Audit table and the Dashboard so both
+# drill-downs look the same. Body reuses Format-TcpkActionFinding, so the popup and the
+# saved transcript never disagree about what a finding says.
+function Show-TcpkFindingDetail($Finding, [int]$Index = 1) {
+    if (-not $Finding) { return }
+    $pal = Get-UiPalette $script:DarkTheme
+    $body = Format-TcpkActionFinding $Finding $Index
+    # Manual verification steps come from the module-private Get-TcpkVerifyHint, invoked in
+    # module scope (it is not exported). Best-effort: a missing hint must not block the view.
+    $hint = ''
+    try {
+        $m = @(Get-Module TCPK)
+        if ($m.Count) {
+            $hint = "$(& $m[0] { param($rid, $file, $ev) Get-TcpkVerifyHint -RuleId $rid -File $file -Evidence $ev } "$($Finding.RuleId)" "$($Finding.File)" "$($Finding.Evidence)")"
+        }
+    } catch { $hint = '' }
+    $full = $body
+    if ("$hint".Trim()) {
+        $full += "`r`n    Manual verification steps:`r`n"
+        foreach ($ln in ("$hint" -replace "`r`n", "`n").Split("`n")) { $full += "        $ln`r`n" }
+    }
+    $sev   = "$($Finding.Severity)".ToUpper()
+    $title = "$($Finding.Title)"
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Finding detail"
+    $dlg.Size = New-Object System.Drawing.Size(960, 720)
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.BackColor = $pal.TextBg
+    $dlg.ForeColor = $pal.LabelFg
+    try { $dlg.Icon = $form.Icon } catch {}
+    $pnlTop = New-Object System.Windows.Forms.Panel
+    $pnlTop.Dock = 'Top'; $pnlTop.Height = 40; $pnlTop.BackColor = $pal.PanelBg
+    $lblTop = New-Object System.Windows.Forms.Label
+    $lblTop.Dock = 'Fill'; $lblTop.Padding = New-Object System.Windows.Forms.Padding(12, 8, 12, 0)
+    $lblTop.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10, [System.Drawing.FontStyle]::Bold)
+    $sc = if ($script:SevColour -and $script:SevColour.ContainsKey($sev)) { $script:SevColour[$sev] } else { $pal.LabelFg }
+    $lblTop.ForeColor = $sc
+    $lblTop.Text = "[$sev]  $title"
+    $pnlTop.Controls.Add($lblTop)
+    $rtb = New-Object System.Windows.Forms.RichTextBox
+    $rtb.Dock = 'Fill'; $rtb.ReadOnly = $true; $rtb.WordWrap = $false
+    $rtb.BackColor = $pal.TextBg; $rtb.ForeColor = $pal.LabelFg
+    $rtb.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+    $rtb.BorderStyle = 'None'; $rtb.DetectUrls = $false
+    $rtb.Text = $full
+    $pnlBtm = New-Object System.Windows.Forms.Panel
+    $pnlBtm.Dock = 'Bottom'; $pnlBtm.Height = 44; $pnlBtm.BackColor = $pal.PanelBg
+    $btnCopy = New-Object System.Windows.Forms.Button
+    $btnCopy.Text = 'Copy'; $btnCopy.Width = 90; $btnCopy.Height = 28
+    $btnCopy.Location = New-Object System.Drawing.Point(12, 8)
+    $btnCopy.Add_Click({ if ("$($rtb.Text)".Length) { try { [System.Windows.Forms.Clipboard]::SetText($rtb.Text) } catch {} } })
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text = 'Close'; $btnClose.Width = 90; $btnClose.Height = 28
+    $btnClose.Location = New-Object System.Drawing.Point(110, 8)
+    $btnClose.Add_Click({ $dlg.Close() })
+    $pnlBtm.Controls.Add($btnCopy); $pnlBtm.Controls.Add($btnClose)
+    $dlg.Controls.Add($rtb)
+    $dlg.Controls.Add($pnlTop)
+    $dlg.Controls.Add($pnlBtm)
+    $dlg.AcceptButton = $btnClose
+    $dlg.KeyPreview = $true
+    $dlg.Add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $dlg.Close() } })
+    try { $rtb.SelectionStart = 0; $rtb.ScrollToCaret() } catch {}
+    [void]$dlg.ShowDialog($form)
 }
 
 # Append one action's transcript. Never throws: a failed write must not take down the
@@ -6728,6 +6804,14 @@ $lvFindings.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 [void]$lvFindings.Columns.Add('Confidence', 90)
 [void]$lvFindings.Columns.Add('RuleId', 250)
 [void]$lvFindings.Columns.Add('Title', 600)
+# Double-click or Enter on a finding opens the full detail popup (every field + the
+# manual verification steps). The row .Tag carries the whole finding object.
+$lvFindings.Add_DoubleClick({
+    if ($lvFindings.SelectedItems.Count -gt 0 -and $lvFindings.SelectedItems[0].Tag) { Show-TcpkFindingDetail $lvFindings.SelectedItems[0].Tag }
+})
+$lvFindings.Add_KeyDown({
+    if ($_.KeyCode -eq 'Return' -and $lvFindings.SelectedItems.Count -gt 0 -and $lvFindings.SelectedItems[0].Tag) { Show-TcpkFindingDetail $lvFindings.SelectedItems[0].Tag }
+})
 $split.Panel2.Controls.Add($lvFindings)
 $lvFindings.BringToFront()
 
@@ -8118,7 +8202,7 @@ function Update-Dashboard {
             $sc = $null; try { if ($null -ne $f.CvssScore -and "$($f.CvssScore)" -ne '') { $sc = [double]$f.CvssScore } } catch { }
             if ($null -ne $sc -and ($null -eq $maxScore -or $sc -gt $maxScore)) { $maxScore = $sc }
             $loc = if ($f.File) { Split-Path "$($f.File)" -Leaf } elseif ($f.Module) { "$($f.Module)" } else { '-' }
-            $rows.Add([pscustomobject]@{ Sev = $sev; Rule = $rid; Finding = "$($f.Title)"; Conf = $conf; Cvss = $sc; Loc = $loc })
+            $rows.Add([pscustomobject]@{ Sev = $sev; Rule = $rid; Finding = "$($f.Title)"; Conf = $conf; Cvss = $sc; Loc = $loc; Full = $f })
         }
         $total = $rows.Count
     } else {
@@ -8214,8 +8298,8 @@ function Update-Dashboard {
         for ($i = 0; $i -lt $topShown; $i++) {
             $r  = $sorted[$i]
             $it = New-Object System.Windows.Forms.ListViewItem("$($r.Sev)")
-            # The whole row, not just its severity: this is what a detail view reads.
-            $it.Tag = $r
+            # The whole finding (not the slim projection): the detail popup reads this.
+            $it.Tag = $r.Full
             [void]$it.SubItems.Add("$($r.Rule)")
             [void]$it.SubItems.Add("$($r.Finding)")
             [void]$it.SubItems.Add("$($r.Conf)")
