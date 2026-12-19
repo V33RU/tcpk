@@ -996,7 +996,9 @@ $txtHardFilter = New-Object System.Windows.Forms.TextBox
 $txtHardFilter.Location = New-Object System.Drawing.Point(76, 25); $txtHardFilter.Size = New-Object System.Drawing.Size(470, 22)
 $txtHardFilter.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48); $txtHardFilter.ForeColor = [System.Drawing.Color]::White
 $txtHardFilter.Add_TextChanged({ Filter-Hardening })
-$hardHeader.Controls.AddRange(@($hardHint, $hardLblF, $txtHardFilter))
+$hardCount = New-Object System.Windows.Forms.Label
+$hardCount.AutoSize = $true; $hardCount.Location = New-Object System.Drawing.Point(560, 28); $hardCount.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
+$hardHeader.Controls.AddRange(@($hardHint, $hardLblF, $txtHardFilter, $hardCount))
 $tabHard.Controls.Add($hardHeader)
 $lvHard = New-Object System.Windows.Forms.ListView
 $lvHard.Dock = 'Fill'; $lvHard.View = 'Details'; $lvHard.FullRowSelect = $true; $lvHard.GridLines = $true
@@ -7632,11 +7634,13 @@ function Filter-Sbom {
 function Populate-Hardening([string]$OutDir) {
     $script:HardItems = New-Object System.Collections.Generic.List[object]
     $lvHard.Items.Clear()
+    $hardCount.Text = ''
     $hf = Join-Path $OutDir 'hardening.json'
     if (-not (Test-Path $hf)) { return }
     $parsed = $null
     try { $parsed = ConvertFrom-Json (Get-Content -LiteralPath $hf -Raw) } catch { return }
     if ($null -eq $parsed) { return }
+    $cntW = 0; $cntP = 0; $cntH = 0
     foreach ($h in @($parsed)) {
         $row = New-Object System.Windows.Forms.ListViewItem("$($h.DLL)")
         [void]$row.SubItems.Add("$($h.Arch)")
@@ -7650,9 +7654,9 @@ function Populate-Hardening([string]$OutDir) {
         [void]$row.SubItems.Add("$($h.Status)")
         [void]$row.SubItems.Add("$($h.Missing)")
         switch ("$($h.Status)") {
-            'WEAK'     { $row.ForeColor = [System.Drawing.Color]::FromArgb(255, 85, 85) }
-            'PARTIAL'  { $row.ForeColor = [System.Drawing.Color]::FromArgb(214, 137, 16) }
-            'HARDENED' { $row.ForeColor = [System.Drawing.Color]::FromArgb(39, 174, 96) }
+            'WEAK'     { $row.ForeColor = [System.Drawing.Color]::FromArgb(255, 85, 85); $cntW++ }
+            'PARTIAL'  { $row.ForeColor = [System.Drawing.Color]::FromArgb(214, 137, 16); $cntP++ }
+            'HARDENED' { $row.ForeColor = [System.Drawing.Color]::FromArgb(39, 174, 96); $cntH++ }
         }
         # The engine emits the full Path (and raw DllCharacteristics); the DLL column is only the
         # basename, so stash the path for the hover tooltip, the copy menu, and the filter text.
@@ -7661,6 +7665,7 @@ function Populate-Hardening([string]$OutDir) {
         $row.Tag = ("$($h.DLL) $($h.Arch) $($h.Status) $($h.Missing) $($h.Path)").ToLowerInvariant()
         [void]$script:HardItems.Add($row)
     }
+    $hardCount.Text = if ($script:HardItems.Count) { "$($script:HardItems.Count) modules: $cntW WEAK, $cntP PARTIAL, $cntH HARDENED" } else { '' }
     Filter-Hardening
     [System.Windows.Forms.Application]::DoEvents()
 }
