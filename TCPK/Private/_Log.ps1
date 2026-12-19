@@ -36,7 +36,7 @@ function Write-TcpkLog {
     # it just is not printed to the console. Forcing 'Continue' here printed every entry, so
     # each check wrote its result twice (the human line in _RunCheck, then this tab-separated
     # copy) and every heartbeat twice (_Reparse.ps1:101 then this). Neither host ever wanted
-    # them: both drop '^LOGX\t' on sight (Start-TCPKGui.ps1, _WebUi.ps1), and the GUI's
+    # them: the GUI drops '^LOGX\t' on sight (Start-TCPKGui.ps1), and the GUI's
     # Logs/Runtime tab is built from run.jsonl on disk, not from this stream. So these lines
     # only ever reached the operator's terminal, where the tab separators made the columns
     # jump around. Same mechanism the TCPKFND line in _RunCheck already relies on.

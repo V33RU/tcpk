@@ -1,8 +1,8 @@
 #requires -Version 5.1
 #
 # The console lines Invoke-TcpkAudit writes are a CONTRACT, not cosmetics. The desktop GUI
-# and the web / agentic workbench both drive their progress bars by regex over these exact
-# lines, and nothing connects the two sides at compile time.
+# drives its progress bar by regex over these exact lines, and nothing connects the two
+# sides at compile time.
 #
 # The bug this file exists to prevent has already happened once. The failure line gained an
 # elapsed time ("FAILED after 3s  (...)"), the GUI's matching pattern '\bFAILED\s+\(' was
@@ -11,7 +11,7 @@
 #
 # So both sides are asserted TOGETHER, and neither is copied into this file. The emitter
 # format strings are read out of Invoke-TcpkAudit.ps1, the matching patterns are read out of
-# Start-TCPKGui.ps1 and _WebUi.ps1, and the rendered lines are run through the real patterns.
+# Start-TCPKGui.ps1, and the rendered lines are run through the real patterns.
 # Change either side on its own and this fails.
 
 Describe 'TCPK console output contract' {
@@ -24,7 +24,6 @@ Describe 'TCPK console output contract' {
         $auditSrc      = Get-Content -LiteralPath (Join-Path $root 'Public\Invoke-TcpkAudit.ps1') -Raw
         $script:LogSrc = Get-Content -LiteralPath (Join-Path $root 'Private\_Log.ps1')            -Raw
         $guiSrc        = Get-Content -LiteralPath (Join-Path $repo 'Start-TCPKGui.ps1')           -Raw
-        $webSrc        = Get-Content -LiteralPath (Join-Path $root 'Private\_WebUi.ps1')          -Raw
 
         # --- emitter: the three format strings, straight out of the audit source ----------
         $script:FmtFind = [regex]::Match($auditSrc, '"(\s*\{0,-\d+\} \{1,\d+\} findings[^"]*)"').Groups[1].Value
@@ -60,7 +59,6 @@ Describe 'TCPK console output contract' {
         }
 
         $script:GuiPatterns = & $script:GetPatterns ([regex]::Match($guiSrc, '(?s)function Step-ProgressFromLog.*?ChkDone\+\+').Value)
-        $script:WebPatterns = & $script:GetPatterns ([regex]::Match($webSrc, '(?s)\$msg -match.{0,500}?ChecksDone\+\+').Value)
 
         # --- the lines, rendered from the REAL format strings -----------------------------
         # The awkward names are deliberate: a bundle suffix, an Invoke- verb and a name with
@@ -97,21 +95,19 @@ Describe 'TCPK console output contract' {
         }
     }
 
-    Context 'both hosts advance on every line shape' {
-        It 'found a pattern set in each host' {
+    Context 'the desktop GUI advances on every line shape' {
+        It 'found a pattern set in the host' {
             @($script:GuiPatterns).Count | Should -BeGreaterThan 0
-            @($script:WebPatterns).Count | Should -BeGreaterThan 0
         }
 
         It 'counts every line the audit emits for a check' {
             foreach ($line in $script:GoodLines) {
                 (& $script:Advances $line $script:GuiPatterns) | Should -BeTrue -Because "the desktop GUI must advance on: $line"
-                (& $script:Advances $line $script:WebPatterns) | Should -BeTrue -Because "the workbench must advance on: $line"
             }
         }
     }
 
-    Context 'neither host miscounts ordinary log output as a completed check' {
+    Context 'the desktop GUI does not miscount ordinary log output as a completed check' {
         # All of these reach the hosts on the same stream; counting any would overrun the
         # bar. The first two are the real strings built by _Cim.ps1 and _StringExtractor.ps1
         # and are the reason the FAILED test has to be case-sensitive.
@@ -125,7 +121,6 @@ Describe 'TCPK console output contract' {
             '[TCPK] Target C:\app returned 812 files'
         ) {
             (& $script:Advances $_ $script:GuiPatterns) | Should -BeFalse -Because "the desktop GUI must not count: $_"
-            (& $script:Advances $_ $script:WebPatterns) | Should -BeFalse -Because "the workbench must not count: $_"
         }
     }
 

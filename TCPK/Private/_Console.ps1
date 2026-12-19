@@ -13,7 +13,7 @@
 # WHY THIS DOES NOT BREAK THE GUI OR THE WEB WORKBENCH. On 5.1 Write-Host is NOT a bypass:
 # it writes an InformationRecord whose MessageData is a HostInformationMessage, and that
 # type's ToString() returns the bare message. Both hosts capture the audit with 6>&1 and
-# stringify with "$_" (Start-TCPKGui.ps1, _WebUi.ps1), so a Write-Host line round-trips to
+# stringify with "$_" (Start-TCPKGui.ps1), so a Write-Host line round-trips to
 # them byte-identically to a Write-Information line. The colour rides along out of band in
 # MessageData.ForegroundColor, which they ignore; the GUI re-derives its own colour from the
 # text. Background jobs report $Host.Name = 'ServerRemoteHost', so they take the plain branch

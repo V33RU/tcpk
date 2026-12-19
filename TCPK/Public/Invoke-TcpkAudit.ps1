@@ -420,7 +420,7 @@ function Invoke-TcpkAudit {
             # The severity tally is the addition that matters: "47 findings" and "1 finding"
             # read identically in a count column even when the 47 are all INFO and the 1 is a
             # CRITICAL. Hosts parse this line -- see Step-ProgressFromLog in Start-TCPKGui.ps1
-            # and the ChecksDone counter in _WebUi.ps1 -- so the shape "<name> <n> findings"
+            # -- so the shape "<name> <n> findings"
             # is a contract, not just layout. Width 36 fits the longest registered check name
             # ("Test-TcpkReflectionLoading (bundle)", 35) without pushing the columns out.
             $msg = "  {0,-36} {1,4} findings   {2,-20} {3,8}" -f `
