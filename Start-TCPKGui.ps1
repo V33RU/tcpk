@@ -6817,7 +6817,7 @@ $findHdr.Dock = 'Top'; $findHdr.Height = 30
 $findHdr.BackColor = [System.Drawing.Color]::FromArgb(40, 40, 40)
 $findLabel = New-Object System.Windows.Forms.Label
 $findLabel.Text = "Findings (live)"
-$findLabel.Dock = 'Fill'
+$findLabel.Dock = 'Left'; $findLabel.AutoSize = $true
 $findLabel.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
 $findLabel.Padding = New-Object System.Windows.Forms.Padding(6, 6, 0, 0)
 $findFlow = New-Object System.Windows.Forms.FlowLayoutPanel
@@ -6825,11 +6825,11 @@ $findFlow.Dock = 'Right'; $findFlow.AutoSize = $true; $findFlow.WrapContents = $
 $findFlow.FlowDirection = 'LeftToRight'; $findFlow.Padding = New-Object System.Windows.Forms.Padding(0, 3, 6, 0)
 $findFlow.BackColor = [System.Drawing.Color]::FromArgb(40, 40, 40)
 $cmbSevFilter = New-Object System.Windows.Forms.ComboBox
-$cmbSevFilter.DropDownStyle = 'DropDownList'; $cmbSevFilter.Width = 118
+$cmbSevFilter.DropDownStyle = 'DropDownList'; $cmbSevFilter.Width = 132
 [void]$cmbSevFilter.Items.AddRange(@('All severities','CRITICAL','HIGH','MEDIUM','LOW','INFO'))
 $cmbSevFilter.SelectedIndex = 0
 $txtFindFilter = New-Object System.Windows.Forms.TextBox
-$txtFindFilter.Width = 180
+$txtFindFilter.Width = 150
 $txtFindFilter.Margin = New-Object System.Windows.Forms.Padding(6, 1, 0, 0)
 $lblFindCount = New-Object System.Windows.Forms.Label
 $lblFindCount.AutoSize = $true; $lblFindCount.Margin = New-Object System.Windows.Forms.Padding(8, 5, 0, 0)
@@ -6839,7 +6839,6 @@ $lblFindCount.ForeColor = [System.Drawing.Color]::FromArgb(150, 155, 160)
 [void]$findFlow.Controls.Add($lblFindCount)
 $findHdr.Controls.Add($findLabel)
 $findHdr.Controls.Add($findFlow)
-$findLabel.BringToFront()
 $split.Panel2.Controls.Add($findHdr)
 $cmbSevFilter.Add_SelectedIndexChanged({ Apply-FindingFilter })
 $txtFindFilter.Add_TextChanged({ Apply-FindingFilter })
@@ -9018,6 +9017,18 @@ if ($ack -ne [System.Windows.Forms.DialogResult]::Yes) {
 # was clipped behind it. Re-assert the tabs to the front, after all controls + styling, so the
 # Fill reserves its space above BOTH the disclaimer strip and the reports footer.
 $tabs.BringToFront()
+
+# Give the findings pane (the results) a fair share of the Audit split instead of letting
+# the log take most of the width. Set once the form has a real width (Shown), with minimum
+# sizes so neither panel can be dragged uselessly small.
+$form.Add_Shown({
+    try {
+        $split.Panel1MinSize = 320
+        $split.Panel2MinSize = 360
+        $w = $split.Width
+        if ($w -gt 760) { $split.SplitterDistance = [int]($w * 0.5) }
+    } catch { }
+})
 
 # Show
 [void]$form.ShowDialog()
