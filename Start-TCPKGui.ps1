@@ -942,6 +942,7 @@ $lvSbom.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $lvSbom.ForeCo
 [void]$lvSbom.Columns.Add('Publisher', 170)
 [void]$lvSbom.Columns.Add('purl', 290)
 [void]$lvSbom.Columns.Add('SHA-256', 200)
+[void]$lvSbom.Columns.Add('Max CVE', 90)
 [void]$lvSbom.Columns.Add('CVEs', 170)
 $tabSbom.Controls.Add($lvSbom)
 $lvSbom.BringToFront()
@@ -7503,13 +7504,22 @@ function Populate-Sbom([string]$OutDir) {
     $bom = $null
     try { $bom = ConvertFrom-Json (Get-Content -LiteralPath $sf -Raw) } catch { return }
     if ($null -eq $bom) { return }
-    # map component bom-ref -> CVE ids (from the embedded vulnerabilities array)
+    # map component bom-ref -> CVE ids AND the highest CVE severity (from ratings[].severity).
+    # The severity is in the BOM; showing only a flat red for "has any CVE" painted an
+    # unknown-severity CVE as loud as a critical one. Rank it so the row reflects real risk.
     $cveByRef = @{}
+    $cveSevByRef = @{}
     foreach ($v in @($bom.vulnerabilities)) {
+        $vrank = 0
+        foreach ($rt in @($v.ratings)) {
+            $rk = switch ("$($rt.severity)".ToLowerInvariant()) { "critical" { 4 } "high" { 3 } "medium" { 2 } "low" { 1 } default { 0 } }
+            if ($rk -gt $vrank) { $vrank = $rk }
+        }
         foreach ($a in @($v.affects)) {
             $ref = "$($a.ref)"
             if (-not $cveByRef.ContainsKey($ref)) { $cveByRef[$ref] = New-Object System.Collections.Generic.List[string] }
             if (-not $cveByRef[$ref].Contains("$($v.id)")) { $cveByRef[$ref].Add("$($v.id)") }
+            if (-not $cveSevByRef.ContainsKey($ref) -or $vrank -gt [int]$cveSevByRef[$ref]) { $cveSevByRef[$ref] = $vrank }
         }
     }
     foreach ($c in @($bom.components)) {
@@ -7521,15 +7531,22 @@ function Populate-Sbom([string]$OutDir) {
         $h = @($c.hashes | Where-Object { $_.alg -eq 'SHA-256' } | Select-Object -First 1)
         if ($h) { $sha = "$($h.content)" }
         $cves = if ($cveByRef.ContainsKey($ref)) { ($cveByRef[$ref] -join ', ') } else { '' }
+        $maxRank = if ($cveSevByRef.ContainsKey($ref)) { [int]$cveSevByRef[$ref] } else { 0 }
+        $maxSev  = switch ($maxRank) { 4 { 'CRITICAL' } 3 { 'HIGH' } 2 { 'MEDIUM' } 1 { 'LOW' } default { '' } }
+        $sevText = if ($maxSev) { $maxSev } elseif ($cves) { 'unknown' } else { '' }
         $row = New-Object System.Windows.Forms.ListViewItem("$($c.name)")
         [void]$row.SubItems.Add("$($c.version)")
         [void]$row.SubItems.Add($managed)
         [void]$row.SubItems.Add("$($c.publisher)")
         [void]$row.SubItems.Add("$($c.purl)")
         [void]$row.SubItems.Add($sha)
+        [void]$row.SubItems.Add($sevText)
         [void]$row.SubItems.Add($cves)
-        if ($cves) { $row.ForeColor = [System.Drawing.Color]::FromArgb(255, 85, 85) }
-        $row.Tag = ("$($c.name) $($c.version) $managed $($c.publisher) $($c.purl) $sha $cves").ToLowerInvariant()
+        # Colour by the real max severity. A CVE with no known severity gets a muted tone,
+        # not the same alarm red as a critical one.
+        if ($maxSev -and $script:SevColour.ContainsKey($maxSev)) { $row.ForeColor = $script:SevColour[$maxSev] }
+        elseif ($cves) { $row.ForeColor = [System.Drawing.Color]::FromArgb(176, 160, 120) }
+        $row.Tag = ("$($c.name) $($c.version) $managed $($c.publisher) $($c.purl) $sha $sevText $cves").ToLowerInvariant()
         [void]$script:SbomItems.Add($row)
     }
     Filter-Sbom
