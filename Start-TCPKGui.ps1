@@ -2211,91 +2211,6 @@ $btnPcapSearch.Add_Click({
     }
 })
 
-# Active: replay / IDOR / JWT (gated) -- turn a captured request into an active backend check
-$gbActive = New-Object System.Windows.Forms.GroupBox
-$gbActive.Text = "Active: replay / IDOR / JWT (gated -- authorized targets only)"; $gbActive.ForeColor = [System.Drawing.Color]::White
-$gbActive.Location = New-Object System.Drawing.Point(10,8); $gbActive.Size = New-Object System.Drawing.Size(1150,214)
-$gbActive.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right)
-$lblReqP = New-Object System.Windows.Forms.Label; $lblReqP.Text = "Raw HTTP request (identity A, requesting A's own object):"; $lblReqP.ForeColor = [System.Drawing.Color]::White; $lblReqP.Location = New-Object System.Drawing.Point(12,22); $lblReqP.Size = New-Object System.Drawing.Size(450,18); $gbActive.Controls.Add($lblReqP)
-$txtReqP = New-Object System.Windows.Forms.TextBox; $txtReqP.Multiline = $true; $txtReqP.ScrollBars = 'Vertical'; $txtReqP.Location = New-Object System.Drawing.Point(12,40); $txtReqP.Size = New-Object System.Drawing.Size(700,50); $txtReqP.Font = New-Object System.Drawing.Font('Consolas', 9); $txtReqP.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtReqP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($txtReqP)
-$lblTgtP = New-Object System.Windows.Forms.Label; $lblTgtP.Text = "Target host/URL:"; $lblTgtP.ForeColor = [System.Drawing.Color]::White; $lblTgtP.Location = New-Object System.Drawing.Point(12,98); $lblTgtP.Size = New-Object System.Drawing.Size(130,18); $gbActive.Controls.Add($lblTgtP)
-$txtTargetP = New-Object System.Windows.Forms.TextBox; $txtTargetP.Location = New-Object System.Drawing.Point(144,95); $txtTargetP.Size = New-Object System.Drawing.Size(270,24); $txtTargetP.Font = New-Object System.Drawing.Font('Consolas', 9); $txtTargetP.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtTargetP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($txtTargetP)
-$chkConfirmP = New-Object System.Windows.Forms.CheckBox; $chkConfirmP.Text = "confirm (send)"; $chkConfirmP.ForeColor = [System.Drawing.Color]::White; $chkConfirmP.Location = New-Object System.Drawing.Point(430,97); $chkConfirmP.Size = New-Object System.Drawing.Size(132,20); $gbActive.Controls.Add($chkConfirmP)
-$chkUnsafeP = New-Object System.Windows.Forms.CheckBox; $chkUnsafeP.Text = "allow unsafe verbs"; $chkUnsafeP.ForeColor = [System.Drawing.Color]::White; $chkUnsafeP.Location = New-Object System.Drawing.Point(566,97); $chkUnsafeP.Size = New-Object System.Drawing.Size(162,20); $gbActive.Controls.Add($chkUnsafeP)
-# Param tamper + Auth matrix: placed in the empty area right of the request box so no existing
-# control moves. Both reuse the raw request + target + gate; Auth matrix builds a two-role set
-# (A from the request's own creds, B from the B-token field) for the common vertical-escalation
-# check, and points at the CLI for richer role lists.
-$btnPtamperP = New-Object System.Windows.Forms.Button; $btnPtamperP.Text = "Param tamper"; $btnPtamperP.Location = New-Object System.Drawing.Point(740,60); $btnPtamperP.Size = New-Object System.Drawing.Size(120,26); $btnPtamperP.FlatStyle = 'Flat'; $btnPtamperP.BackColor = [System.Drawing.Color]::FromArgb(155,0,0); $btnPtamperP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($btnPtamperP)
-$btnAuthMxP = New-Object System.Windows.Forms.Button; $btnAuthMxP.Text = "Auth matrix"; $btnAuthMxP.Location = New-Object System.Drawing.Point(866,60); $btnAuthMxP.Size = New-Object System.Drawing.Size(120,26); $btnAuthMxP.FlatStyle = 'Flat'; $btnAuthMxP.BackColor = [System.Drawing.Color]::FromArgb(155,0,0); $btnAuthMxP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($btnAuthMxP)
-$lblActHint2 = New-Object System.Windows.Forms.Label; $lblActHint2.Text = "Param tamper: one request, every param. Auth matrix: A (this request) vs B token; more roles via CLI."; $lblActHint2.ForeColor = [System.Drawing.Color]::FromArgb(140,140,140); $lblActHint2.Location = New-Object System.Drawing.Point(740,116); $lblActHint2.Size = New-Object System.Drawing.Size(400,40); $gbActive.Controls.Add($lblActHint2)
-$lblSwapP = New-Object System.Windows.Forms.Label; $lblSwapP.Text = "IDOR swap id:"; $lblSwapP.ForeColor = [System.Drawing.Color]::White; $lblSwapP.Location = New-Object System.Drawing.Point(12,126); $lblSwapP.Size = New-Object System.Drawing.Size(106,18); $gbActive.Controls.Add($lblSwapP)
-$txtSwapP = New-Object System.Windows.Forms.TextBox; $txtSwapP.Location = New-Object System.Drawing.Point(120,123); $txtSwapP.Size = New-Object System.Drawing.Size(82,24); $txtSwapP.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtSwapP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($txtSwapP)
-$lblSecondP = New-Object System.Windows.Forms.Label; $lblSecondP.Text = "B token:"; $lblSecondP.ForeColor = [System.Drawing.Color]::White; $lblSecondP.Location = New-Object System.Drawing.Point(206,126); $lblSecondP.Size = New-Object System.Drawing.Size(68,18); $gbActive.Controls.Add($lblSecondP)
-$txtSecondP = New-Object System.Windows.Forms.TextBox; $txtSecondP.Location = New-Object System.Drawing.Point(278,123); $txtSecondP.Size = New-Object System.Drawing.Size(190,24); $txtSecondP.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtSecondP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($txtSecondP)
-$lblLocP = New-Object System.Windows.Forms.Label; $lblLocP.Text = "id loc:"; $lblLocP.ForeColor = [System.Drawing.Color]::White; $lblLocP.Location = New-Object System.Drawing.Point(470,126); $lblLocP.Size = New-Object System.Drawing.Size(62,18); $gbActive.Controls.Add($lblLocP)
-$txtLocP = New-Object System.Windows.Forms.TextBox; $txtLocP.Location = New-Object System.Drawing.Point(536,123); $txtLocP.Size = New-Object System.Drawing.Size(68,24); $txtLocP.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtLocP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($txtLocP)
-$chkMutateP = New-Object System.Windows.Forms.CheckBox; $chkMutateP.Text = "auto-mutate"; $chkMutateP.ForeColor = [System.Drawing.Color]::White; $chkMutateP.Location = New-Object System.Drawing.Point(614,125); $chkMutateP.Size = New-Object System.Drawing.Size(110,20); $gbActive.Controls.Add($chkMutateP)
-$lblJwtP = New-Object System.Windows.Forms.Label; $lblJwtP.Text = "JWT:"; $lblJwtP.ForeColor = [System.Drawing.Color]::White; $lblJwtP.Location = New-Object System.Drawing.Point(12,154); $lblJwtP.Size = New-Object System.Drawing.Size(40,18); $gbActive.Controls.Add($lblJwtP)
-$txtJwtP = New-Object System.Windows.Forms.TextBox; $txtJwtP.Location = New-Object System.Drawing.Point(54,151); $txtJwtP.Size = New-Object System.Drawing.Size(406,24); $txtJwtP.Font = New-Object System.Drawing.Font('Consolas', 9); $txtJwtP.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtJwtP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($txtJwtP)
-$lblSecretP = New-Object System.Windows.Forms.Label; $lblSecretP.Text = "secret:"; $lblSecretP.ForeColor = [System.Drawing.Color]::White; $lblSecretP.Location = New-Object System.Drawing.Point(470,154); $lblSecretP.Size = New-Object System.Drawing.Size(62,18); $gbActive.Controls.Add($lblSecretP)
-$txtSecretP = New-Object System.Windows.Forms.TextBox; $txtSecretP.Location = New-Object System.Drawing.Point(536,151); $txtSecretP.Size = New-Object System.Drawing.Size(168,24); $txtSecretP.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtSecretP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($txtSecretP)
-$btnCandP = New-Object System.Windows.Forms.Button; $btnCandP.Text = "ID candidates"; $btnCandP.Location = New-Object System.Drawing.Point(12,180); $btnCandP.Size = New-Object System.Drawing.Size(118,26); $btnCandP.FlatStyle = 'Flat'; $btnCandP.BackColor = [System.Drawing.Color]::FromArgb(60,60,60); $btnCandP.ForeColor = [System.Drawing.Color]::FromArgb(180,185,190); $gbActive.Controls.Add($btnCandP)
-$btnReplayP = New-Object System.Windows.Forms.Button; $btnReplayP.Text = "Replay"; $btnReplayP.Location = New-Object System.Drawing.Point(136,180); $btnReplayP.Size = New-Object System.Drawing.Size(90,26); $btnReplayP.FlatStyle = 'Flat'; $btnReplayP.BackColor = [System.Drawing.Color]::FromArgb(0,90,120); $btnReplayP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($btnReplayP)
-$btnIdorP = New-Object System.Windows.Forms.Button; $btnIdorP.Text = "IDOR probe"; $btnIdorP.Location = New-Object System.Drawing.Point(228,180); $btnIdorP.Size = New-Object System.Drawing.Size(100,26); $btnIdorP.FlatStyle = 'Flat'; $btnIdorP.BackColor = [System.Drawing.Color]::FromArgb(0,90,120); $btnIdorP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($btnIdorP)
-$btnJwtAttackP = New-Object System.Windows.Forms.Button; $btnJwtAttackP.Text = "JWT attack"; $btnJwtAttackP.Location = New-Object System.Drawing.Point(330,180); $btnJwtAttackP.Size = New-Object System.Drawing.Size(100,26); $btnJwtAttackP.FlatStyle = 'Flat'; $btnJwtAttackP.BackColor = [System.Drawing.Color]::FromArgb(155,0,0); $btnJwtAttackP.ForeColor = [System.Drawing.Color]::White; $gbActive.Controls.Add($btnJwtAttackP)
-$lblActHint = New-Object System.Windows.Forms.Label; $lblActHint.Text = "acceptance is decided by response-body comparison, never status alone; findings stream to the console below"; $lblActHint.ForeColor = [System.Drawing.Color]::FromArgb(140,140,140); $lblActHint.Location = New-Object System.Drawing.Point(548,186); $lblActHint.Size = New-Object System.Drawing.Size(590,18); $gbActive.Controls.Add($lblActHint)
-$btnCandP.Add_Click({ Invoke-IcptTool $txtOutR "ID candidates" { Get-TcpkRequestIdCandidates -RequestText $txtReqP.Text } })
-$btnReplayP.Add_Click({
-    if (-not (Test-IcptGate $chkGateR $txtOutR)) { return }
-    $p = @{ RequestText = $txtReqP.Text; Target = $txtTargetP.Text.Trim() }
-    if ($chkConfirmP.Checked) { $p.ConfirmActive = $true }
-    if ($chkUnsafeP.Checked) { $p.AllowUnsafeMethods = $true }
-    Invoke-IcptTool $txtOutR "Replay (missing-authz)" { Invoke-TcpkReplay @p }
-})
-$btnIdorP.Add_Click({
-    if (-not (Test-IcptGate $chkGateR $txtOutR)) { return }
-    $p = @{ RequestText = $txtReqP.Text; Target = $txtTargetP.Text.Trim() }
-    if ($txtSwapP.Text.Trim()) { $p.SwapId = $txtSwapP.Text.Trim() }
-    if ($txtSecondP.Text.Trim()) { $p.SecondIdentityToken = $txtSecondP.Text.Trim() }
-    if ($txtLocP.Text.Trim()) { $p.Location = $txtLocP.Text.Trim() }
-    if ($chkConfirmP.Checked) { $p.ConfirmActive = $true }
-    if ($chkMutateP.Checked) { $p.AutoMutate = $true }
-    Invoke-IcptTool $txtOutR "IDOR probe" { Invoke-TcpkIdorProbe @p }
-})
-$btnJwtAttackP.Add_Click({
-    if (-not (Test-IcptGate $chkGateR $txtOutR)) { return }
-    $p = @{ Token = $txtJwtP.Text.Trim(); Target = $txtTargetP.Text.Trim() }
-    if ($chkConfirmP.Checked) { $p.ConfirmActive = $true }
-    if ($txtSecretP.Text.Trim()) { $p.Secret = $txtSecretP.Text.Trim() }
-    Invoke-IcptTool $txtOutR "JWT attack (live)" { Invoke-TcpkJwtAttack @p }
-})
-$btnPtamperP.Add_Click({
-    if (-not (Test-IcptGate $chkGateR $txtOutR)) { return }
-    $p = @{ RequestText = $txtReqP.Text; Target = $txtTargetP.Text.Trim() }
-    if ($chkConfirmP.Checked) { $p.ConfirmActive = $true }
-    if ($chkUnsafeP.Checked) { $p.AllowUnsafeMethods = $true }
-    Invoke-IcptTool $txtOutR "Param tamper (live)" { Invoke-TcpkParamTamper @p }
-})
-$btnAuthMxP.Add_Click({
-    if (-not (Test-IcptGate $chkGateR $txtOutR)) { return }
-    # Two-role matrix: role A from the request's own creds, role B from the B-token field.
-    $auth   = ([regex]::Match($txtReqP.Text, '(?im)^Authorization:\s*(.+)$')).Groups[1].Value.Trim()
-    $cookie = ([regex]::Match($txtReqP.Text, '(?im)^Cookie:\s*(.+)$')).Groups[1].Value.Trim()
-    $roleA = @{ Name = 'A' }
-    if ($auth)   { $roleA.Header = "Authorization: $auth" }
-    if ($cookie) { $roleA.Cookie = $cookie }
-    $roleB = @{ Name = 'B' }
-    if ($txtSecondP.Text.Trim()) { $roleB.Header = "Authorization: Bearer $($txtSecondP.Text.Trim())" }
-    if (-not ($roleA.Header -or $roleA.Cookie) -or -not $roleB.Header) {
-        $txtOutR.AppendText("Auth matrix needs identity A creds in the request (Authorization or Cookie) and a B token. For more than two roles, use the CLI: Invoke-TcpkAuthMatrix -Role @(@{Name='admin';Header='...'},@{Name='user';Header='...'}).`r`n")
-        return
-    }
-    $p = @{ RequestText = $txtReqP.Text; Target = $txtTargetP.Text.Trim(); Role = @($roleA, $roleB) }
-    if ($chkConfirmP.Checked) { $p.ConfirmActive = $true }
-    if ($chkUnsafeP.Checked) { $p.AllowUnsafeMethods = $true }
-    Invoke-IcptTool $txtOutR "Auth matrix (live)" { Invoke-TcpkAuthMatrix @p }
-})
 $tabPcap.Controls.Add($ctlP)
 
 # Sub-TabControl: Findings | Conversations | TLS Handshakes | Search Results | BT / Zigbee
@@ -2612,41 +2527,6 @@ $subPcapVuln.Controls.Add($lvVuln); $lvVuln.BringToFront()
 $tabPcap.Controls.Add($subPcapTabs)
 $subPcapTabs.BringToFront()
 
-# ================= TAB R: Replay / IDOR / JWT =================
-$tabIcptR = New-Object System.Windows.Forms.TabPage
-$tabIcptR.Text = ' Replay '
-$tabIcptR.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
-[void]$tabs.TabPages.Add($tabIcptR)
-
-# Authorization banner (docked top, full width) -- the warning and gate live here so they
-# are never clipped when the window narrows, unlike the fixed-x column inside the groupbox.
-$bannerR = New-Object System.Windows.Forms.Panel
-$bannerR.Dock = 'Top'; $bannerR.Height = 50; $bannerR.BackColor = [System.Drawing.Color]::FromArgb(60,20,20)
-$lblWarnR = New-Object System.Windows.Forms.Label
-$lblWarnR.Text = "ACTIVE -- sends live HTTP requests. LAB / AUTHORIZED targets only."
-$lblWarnR.ForeColor = $icptWarn
-$lblWarnR.Location = New-Object System.Drawing.Point(12,6); $lblWarnR.Size = New-Object System.Drawing.Size(1140,18)
-$bannerR.Controls.Add($lblWarnR)
-$chkGateR = New-Object System.Windows.Forms.CheckBox
-$chkGateR.Text = "I am authorized -- enable active tools"
-$chkGateR.ForeColor = [System.Drawing.Color]::White
-$chkGateR.Location = New-Object System.Drawing.Point(12,26); $chkGateR.Size = New-Object System.Drawing.Size(470,22)
-$bannerR.Controls.Add($chkGateR)
-
-$ctlR = New-Object System.Windows.Forms.Panel
-$ctlR.Dock = 'Top'; $ctlR.Height = 230; $ctlR.BackColor = [System.Drawing.Color]::FromArgb(30,30,30)
-$ctlR.Controls.Add($gbActive)
-$tabIcptR.Controls.Add($ctlR)
-
-$txtOutR = New-Object System.Windows.Forms.RichTextBox
-$txtOutR.Dock = 'Fill'; $txtOutR.Font = New-Object System.Drawing.Font('Consolas', 9.5)
-$txtOutR.BackColor = [System.Drawing.Color]::FromArgb(24,24,24); $txtOutR.ForeColor = [System.Drawing.Color]::White
-$txtOutR.ReadOnly = $true; $txtOutR.WordWrap = $false
-$txtOutR.Text = "Replay / IDOR / JWT console.`r`n`r`nPaste a raw HTTP request, set the target host, and use the controls above to replay without authorization, probe for IDOR, or crack / attack JWT tokens.`r`n`r`nEach finding streams here, severity-coloured. The ''confirm'' checkbox must be checked before any live request is sent."
-$tabIcptR.Controls.Add($txtOutR)
-$txtOutR.BringToFront()
-$tabIcptR.Controls.Add($bannerR)
-$bannerR.SendToBack()
 
 # ================= TAB B: Live Exploit / Creds =================
 $tabIcptB = New-Object System.Windows.Forms.TabPage
@@ -9381,7 +9261,7 @@ $icptCopyUrl = {
         if ($u) { [System.Windows.Forms.Clipboard]::SetText($u); Update-Status "Copied URL: $u" }
     } catch { }
 }
-foreach ($box in @($txtOutA, $txtOutP, $txtOutBt, $txtOutR, $txtOutB, $txtRt)) {
+foreach ($box in @($txtOutA, $txtOutP, $txtOutBt, $txtOutB, $txtRt)) {
     if ($box) { $box.Add_LinkClicked($icptCopyUrl) }
 }
 
