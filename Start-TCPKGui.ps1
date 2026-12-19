@@ -1700,6 +1700,9 @@ $txtOutA.ReadOnly = $true; $txtOutA.WordWrap = $false
 $txtOutA.Text = "Traffic interception console.`r`n`r`nSet the app exe, tick the authorization box, then:`r`n  Launch + capture -- run the target through mitmproxy (Proxy observes; Tamper rewrites in flight).`r`n  Load capture file -- parse an existing mitmproxy JSONL capture into findings.`r`n`r`nmitmdump must be on PATH or in tools\. For MSIX / packaged apps that ignore the proxy, drive the capture with Burp + Proxifier instead. Findings stream here, severity-coloured."
 $tabIcptA.Controls.Add($txtOutA)
 $txtOutA.BringToFront()
+# Keep the authorization warning + gate above the controls: for same-edge Top docking the
+# highest z-order index docks first (topmost), so push the banner to the back of the order.
+$bannerA.SendToBack()
 
 # ================= TAB: Traffic (packet-capture analysis) =================
 # Read-only: dissects a .pcap/.pcapng you already captured with Wireshark, via tshark. No gate,
