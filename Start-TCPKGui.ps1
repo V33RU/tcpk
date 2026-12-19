@@ -2099,15 +2099,20 @@ $btnPcapGo.Add_Click({
 })
 
 # Decrypt fields (optional): TLS keylog (all TLS incl 1.3) and/or server RSA private key (RSA kx only)
-$lblKeylog = New-Object System.Windows.Forms.Label; $lblKeylog.Text = "TLS keylog:"; $lblKeylog.ForeColor = [System.Drawing.Color]::White; $lblKeylog.AutoSize = $true; $lblKeylog.Location = New-Object System.Drawing.Point(730,34); $ctlP.Controls.Add($lblKeylog)
-$txtKeylog = New-Object System.Windows.Forms.TextBox; $txtKeylog.Location = New-Object System.Drawing.Point(816,31); $txtKeylog.Size = New-Object System.Drawing.Size(104,24); $txtKeylog.Font = New-Object System.Drawing.Font('Consolas', 9); $txtKeylog.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtKeylog.ForeColor = [System.Drawing.Color]::White; $ctlP.Controls.Add($txtKeylog)
-$btnKeylog = New-Object System.Windows.Forms.Button; $btnKeylog.Text = ".."; $btnKeylog.Location = New-Object System.Drawing.Point(922,31); $btnKeylog.Size = New-Object System.Drawing.Size(28,24); $btnKeylog.FlatStyle = 'Flat'; $btnKeylog.BackColor = [System.Drawing.Color]::FromArgb(60,60,60); $btnKeylog.ForeColor = [System.Drawing.Color]::FromArgb(180,185,190); $ctlP.Controls.Add($btnKeylog)
+# Keylog/RSA controls in a FlowLayoutPanel so labels never clip and nothing overlaps,
+# regardless of font or DPI. Sits to the right of the Analyse capture button.
+$flpKeys = New-Object System.Windows.Forms.FlowLayoutPanel
+$flpKeys.FlowDirection = 'LeftToRight'; $flpKeys.WrapContents = $false; $flpKeys.AutoSize = $true; $flpKeys.AutoSizeMode = 'GrowAndShrink'
+$flpKeys.Location = New-Object System.Drawing.Point(724,29); $flpKeys.BackColor = [System.Drawing.Color]::FromArgb(30,30,30)
+$lblKeylog = New-Object System.Windows.Forms.Label; $lblKeylog.Text = "TLS keylog:"; $lblKeylog.AutoSize = $true; $lblKeylog.ForeColor = [System.Drawing.Color]::White; $lblKeylog.Margin = New-Object System.Windows.Forms.Padding(0,8,2,0); $flpKeys.Controls.Add($lblKeylog)
+$txtKeylog = New-Object System.Windows.Forms.TextBox; $txtKeylog.Size = New-Object System.Drawing.Size(120,24); $txtKeylog.Margin = New-Object System.Windows.Forms.Padding(0,4,2,0); $txtKeylog.Font = New-Object System.Drawing.Font('Consolas', 9); $txtKeylog.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtKeylog.ForeColor = [System.Drawing.Color]::White; $flpKeys.Controls.Add($txtKeylog)
+$btnKeylog = New-Object System.Windows.Forms.Button; $btnKeylog.Text = ".."; $btnKeylog.Size = New-Object System.Drawing.Size(28,24); $btnKeylog.Margin = New-Object System.Windows.Forms.Padding(0,4,14,0); $btnKeylog.FlatStyle = 'Flat'; $btnKeylog.BackColor = [System.Drawing.Color]::FromArgb(60,60,60); $btnKeylog.ForeColor = [System.Drawing.Color]::FromArgb(180,185,190); $flpKeys.Controls.Add($btnKeylog)
 $btnKeylog.Add_Click({ $dlg = New-Object System.Windows.Forms.OpenFileDialog; if ($dlg.ShowDialog() -eq 'OK') { $txtKeylog.Text = $dlg.FileName } })
-$lblRsa = New-Object System.Windows.Forms.Label; $lblRsa.Text = "RSA key:"; $lblRsa.ForeColor = [System.Drawing.Color]::White; $lblRsa.AutoSize = $true; $lblRsa.Location = New-Object System.Drawing.Point(958,34); $ctlP.Controls.Add($lblRsa)
-$txtRsa = New-Object System.Windows.Forms.TextBox; $txtRsa.Location = New-Object System.Drawing.Point(1018,31); $txtRsa.Size = New-Object System.Drawing.Size(100,24); $txtRsa.Font = New-Object System.Drawing.Font('Consolas', 9); $txtRsa.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtRsa.ForeColor = [System.Drawing.Color]::White; $ctlP.Controls.Add($txtRsa)
-$btnRsa = New-Object System.Windows.Forms.Button; $btnRsa.Text = ".."; $btnRsa.Location = New-Object System.Drawing.Point(1120,31); $btnRsa.Size = New-Object System.Drawing.Size(28,24); $btnRsa.FlatStyle = 'Flat'; $btnRsa.BackColor = [System.Drawing.Color]::FromArgb(60,60,60); $btnRsa.ForeColor = [System.Drawing.Color]::FromArgb(180,185,190); $ctlP.Controls.Add($btnRsa)
+$lblRsa = New-Object System.Windows.Forms.Label; $lblRsa.Text = "RSA key:"; $lblRsa.AutoSize = $true; $lblRsa.ForeColor = [System.Drawing.Color]::White; $lblRsa.Margin = New-Object System.Windows.Forms.Padding(0,8,2,0); $flpKeys.Controls.Add($lblRsa)
+$txtRsa = New-Object System.Windows.Forms.TextBox; $txtRsa.Size = New-Object System.Drawing.Size(120,24); $txtRsa.Margin = New-Object System.Windows.Forms.Padding(0,4,2,0); $txtRsa.Font = New-Object System.Drawing.Font('Consolas', 9); $txtRsa.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtRsa.ForeColor = [System.Drawing.Color]::White; $flpKeys.Controls.Add($txtRsa)
+$btnRsa = New-Object System.Windows.Forms.Button; $btnRsa.Text = ".."; $btnRsa.Size = New-Object System.Drawing.Size(28,24); $btnRsa.Margin = New-Object System.Windows.Forms.Padding(0,4,0,0); $btnRsa.FlatStyle = 'Flat'; $btnRsa.BackColor = [System.Drawing.Color]::FromArgb(60,60,60); $btnRsa.ForeColor = [System.Drawing.Color]::FromArgb(180,185,190); $flpKeys.Controls.Add($btnRsa)
 $btnRsa.Add_Click({ $dlg = New-Object System.Windows.Forms.OpenFileDialog; if ($dlg.ShowDialog() -eq 'OK') { $txtRsa.Text = $dlg.FileName } })
-# Keylog/RSA help moved to tooltips to keep this row compact (merged onto the Analyse row).
+$ctlP.Controls.Add($flpKeys)
 $tipPcapKeys = New-Object System.Windows.Forms.ToolTip
 $tipPcapKeys.SetToolTip($lblKeylog, "TLS keylog decrypts all TLS (SSLKEYLOGFILE format).")
 $tipPcapKeys.SetToolTip($txtKeylog, "TLS keylog decrypts all TLS (SSLKEYLOGFILE format).")
