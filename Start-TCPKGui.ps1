@@ -862,6 +862,15 @@ $txtExpDetail.Dock = 'Fill'; $txtExpDetail.Font = New-Object System.Drawing.Font
 $txtExpDetail.BackColor = [System.Drawing.Color]::FromArgb(24, 24, 24); $txtExpDetail.ForeColor = [System.Drawing.Color]::White
 $txtExpDetail.ReadOnly = $true
 $txtExpDetail.Text = "Run an audit, then select a row to see the exploit / verification detail. Tick the authorization box to enable PoC generation."
+# Advisory reference URLs are DetectUrls-styled; same rule as recon -- a click copies the URL,
+# it never opens, so the tool does not navigate to attacker- or advisory-controlled links.
+$txtExpDetail.Add_LinkClicked({
+    param($s, $e)
+    try {
+        $u = "$($e.LinkText)".Trim()
+        if ($u) { [System.Windows.Forms.Clipboard]::SetText($u); Update-Status "Copied URL: $u" }
+    } catch { }
+})
 $expSplit.Panel2.Controls.Add($txtExpDetail)
 
 # Top banner: authorization + gate
