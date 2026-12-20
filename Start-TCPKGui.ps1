@@ -4563,44 +4563,18 @@ $lvHexPat.Add_Click({
     }
 })
 $hexBody.Controls.Add($hexInsPanel)
-# Draggable divider so the analysis panel width can be set by hand. Implemented with explicit
-# mouse handling rather than a Splitter, whose docked-neighbour resolution did not work in this
-# nested layout. Auto-sizing applies until the first drag; the chosen width is then kept.
-$script:HexDivDrag = $false; $script:HexDivStartX = 0; $script:HexDivStartW = 0
-$divHexIns = New-Object System.Windows.Forms.Panel
-$divHexIns.Dock = 'Right'; $divHexIns.Width = 8
-$divHexIns.BackColor = [System.Drawing.Color]::FromArgb(90, 98, 110)
-$divHexIns.Cursor = [System.Windows.Forms.Cursors]::VSplit
-$divHexIns.Add_MouseEnter({ if (-not $script:HexDivDrag) { $divHexIns.BackColor = [System.Drawing.Color]::FromArgb(110, 150, 205) } })
-$divHexIns.Add_MouseLeave({ if (-not $script:HexDivDrag) { $divHexIns.BackColor = [System.Drawing.Color]::FromArgb(90, 98, 110) } })
-$divHexIns.Add_MouseDown({
-    param($s, $e)
-    if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
-    $script:HexDivDrag = $true
-    $script:HexDivStartX = [System.Windows.Forms.Cursor]::Position.X
-    $script:HexDivStartW = $hexInsPanel.Width
-    $divHexIns.Capture = $true
-    $divHexIns.BackColor = [System.Drawing.Color]::FromArgb(110, 150, 205)
-})
-$divHexIns.Add_MouseMove({
-    param($s, $e)
-    if (-not $script:HexDivDrag) { return }
-    $dx = $script:HexDivStartX - [System.Windows.Forms.Cursor]::Position.X   # drag left -> wider panel
-    $w = $script:HexDivStartW + $dx
-    $avail = $hexBody.ClientSize.Width
-    $max = $avail - 20 - 520 - $divHexIns.Width
-    if ($max -lt $script:HexInsMin) { $max = $script:HexInsMin }
-    if ($w -lt $script:HexInsMin) { $w = $script:HexInsMin }
-    if ($w -gt $max) { $w = $max }
-    $script:HexInsManual = $true
-    if ([int]$w -ne $hexInsPanel.Width) { $hexInsPanel.Width = [int]$w }
-})
-$divHexIns.Add_MouseUp({
-    param($s, $e)
-    $script:HexDivDrag = $false; $divHexIns.Capture = $false
-    $divHexIns.BackColor = [System.Drawing.Color]::FromArgb(90, 98, 110)
-})
-$hexBody.Controls.Add($divHexIns)
+# Draggable divider between the hex view and the analysis panel. A native Splitter handles the
+# drag; it resizes the panel correctly now that the panel is sent to the back of the z-order
+# (below) so the splitter docks against the panel rather than the far window edge. The first
+# drag sets a manual flag so the auto-layout stops overriding the chosen width.
+$splHexIns = New-Object System.Windows.Forms.Splitter
+$splHexIns.Dock = 'Right'
+$splHexIns.Width = 8
+$splHexIns.BackColor = [System.Drawing.Color]::FromArgb(90, 98, 110)
+$splHexIns.MinExtra = 520
+$splHexIns.MinSize = 300
+$splHexIns.Add_SplitterMoved({ $script:HexInsManual = $true })
+$hexBody.Controls.Add($splHexIns)
 # --- Center column: entropy strip + hex view + strings panel ---
 $hexCenter = New-Object System.Windows.Forms.Panel
 $hexCenter.Dock = 'Fill'
@@ -4816,6 +4790,7 @@ $cmbHexMode.Add_SelectedIndexChanged({
     # PE Detail and Byte Pattern both carry multi-column tables; 300 would cut the
     # Value column off entirely (the pattern columns total 394).
     $script:HexInsMin = if ($mi -eq 5 -or $mi -eq 6 -or $mi -eq 7) { 440 } else { 300 }
+    $splHexIns.MinSize = $script:HexInsMin
     Update-HexBodyLayout
 })
 $btnPdAnalyze.Add_Click({
