@@ -4048,6 +4048,7 @@ $hexBody.Dock = 'Fill'
 # --- Right panel: mode-switchable analysis pane ---
 $hexInsPanel = New-Object System.Windows.Forms.Panel
 $hexInsPanel.Dock = 'Right'; $hexInsPanel.Width = 300; $hexInsPanel.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
+$script:HexInsMin = 300
 $hexInsHdr = New-Object System.Windows.Forms.Panel
 $hexInsHdr.Dock = 'Top'; $hexInsHdr.Height = 30; $hexInsHdr.BackColor = [System.Drawing.Color]::FromArgb(25, 25, 25)
 $cmbHexMode = New-Object System.Windows.Forms.ComboBox
@@ -4655,6 +4656,35 @@ $txtHex.ContextMenuStrip = $hexCtxMenu
 $hexCenter.Controls.Add($txtHex); $txtHex.BringToFront()
 $hexBody.Controls.Add($hexCenter); $hexCenter.BringToFront()
 $tabHex.Controls.Add($hexBody); $hexBody.BringToFront()
+
+# Fill the dead space to the right of the fixed-width 16-byte dump by growing the analysis
+# panel to take it, instead of leaving txtHex stretched over empty black. The hex view keeps
+# its natural content width; the panel (Data Inspector / PE Detail / Byte Map / ...) gets the
+# rest, down to its per-mode minimum, and the hex view is never starved below ~520 px.
+function Update-HexBodyLayout {
+    if (-not $hexBody) { return }
+    $avail = $hexBody.ClientSize.Width
+    if ($avail -le 40) { return }
+    $hexContent = 724                       # offset gutter + 16 hex columns + ascii pane at Consolas 9.5
+    $w = $avail - 20 - $hexContent          # 20 = entropy strip on the left
+    if ($w -lt $script:HexInsMin) { $w = $script:HexInsMin }
+    $maxPanel = $avail - 20 - 520
+    if ($maxPanel -lt $script:HexInsMin) { $maxPanel = $script:HexInsMin }
+    if ($w -gt $maxPanel) { $w = $maxPanel }
+    if ([int]$w -ne $hexInsPanel.Width) { $hexInsPanel.Width = [int]$w }
+}
+# Keep the strings result list's last column filling the center width, so narrowing it (when
+# the analysis panel is wide) never leaves a fixed 1060 px column scrolling.
+function Update-HexStrCols {
+    if (-not $lvHexStr -or $lvHexStr.Columns.Count -lt 4) { return }
+    $w = $lvHexStr.ClientSize.Width - 90 - 34 - 100 - 4
+    if ($w -lt 200) { $w = 200 }
+    if ([int]$w -ne $lvHexStr.Columns[3].Width) { $lvHexStr.Columns[3].Width = [int]$w }
+}
+$hexBody.Add_SizeChanged({ Update-HexBodyLayout })
+$lvHexStr.Add_Resize({ Update-HexStrCols })
+Update-HexBodyLayout
+Update-HexStrCols
 # Clear per-file analysis views so a newly loaded file never shows the previous file's byte
 # map, PE section list, or pattern table (their click targets are file offsets that do not
 # apply to the new file). Guarded so a partially-built UI never blocks a load.
@@ -4725,7 +4755,8 @@ $cmbHexMode.Add_SelectedIndexChanged({
     # PE Detail needs more horizontal space for its multi-column ListViews
     # PE Detail and Byte Pattern both carry multi-column tables; 300 would cut the
     # Value column off entirely (the pattern columns total 394).
-    $hexInsPanel.Width = if ($mi -eq 5 -or $mi -eq 6 -or $mi -eq 7) { 440 } else { 300 }
+    $script:HexInsMin = if ($mi -eq 5 -or $mi -eq 6 -or $mi -eq 7) { 440 } else { 300 }
+    Update-HexBodyLayout
 })
 $btnPdAnalyze.Add_Click({
     $p = "$($txtHexPath.Text)".Trim()
@@ -8430,6 +8461,8 @@ function Apply-UiFont {
     Update-PcapLayout
     Update-RtLayout
     Update-HexTopLayout
+    Update-HexBodyLayout
+    Update-HexStrCols
     Update-DecCodeBarLayout
 
     # Reflow the three "Filter:" rows. Those labels are AutoSize, so changing the font
