@@ -35,7 +35,7 @@
   var SEV_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
   var REPORT_VIEWS = ['recon', 'sbom', 'hardening', 'signing', 'runtime', 'graph', 'dependencies', 'outdated'];
   var SHORTCUTS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'];
-  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['hex', 'asar', 'pcap', 'edit', 'decompile']);
+  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['hex', 'asar', 'pcap', 'edit', 'decompile', 'toolbox']);
   var PROFILES = ['Quick', 'Standard', 'Full'];
   var PROC_RE = /^[A-Za-z0-9._ -]{1,128}$/;
   var CTRL_RE = /[\u0000-\u001f\u007f]/;
@@ -2653,6 +2653,57 @@
 
     // ------------------------------------------------------------ wiring
 
+    // ---------------------------------------------------------------- toolbox
+    // Standalone offline utilities. Each sends one request and shows text in its own pre.
+    function tbShow(outId, text) { var el = byId(outId); el.hidden = false; R.setText(el, str(text)); }
+    function tbErr(outId, err) { tbShow(outId, errText(err)); }
+    function tbRun(cmd, args, outId) {
+      bridge.request(cmd, args).then(function (r) {
+        tbShow(outId, (r && typeof r.text === 'string') ? r.text : '(no output)');
+      }, function (err) { tbErr(outId, err); });
+    }
+    function tbDecode() {
+      var token = byId('tb-dec-token').value.trim();
+      if (!token) { tbShow('tb-dec-out', 'Paste a JWT token first.'); return; }
+      tbRun('toolJwtDecode', { token: token }, 'tb-dec-out');
+    }
+    function tbCrack() {
+      var token = byId('tb-crack-token').value.trim();
+      if (!token) { tbShow('tb-crack-out', 'Paste a JWT token first.'); return; }
+      tbShow('tb-crack-out', 'Cracking (offline wordlist)...');
+      setDisabled(byId('tb-crack-run'), true);
+      bridge.request('toolJwtCrack', { token: token }).then(function (r) {
+        setDisabled(byId('tb-crack-run'), false);
+        tbShow('tb-crack-out', (r && typeof r.text === 'string') ? r.text : '(no output)');
+      }, function (err) { setDisabled(byId('tb-crack-run'), false); tbErr('tb-crack-out', err); });
+    }
+    function tbHashText() {
+      var text = byId('tb-hash-text').value;
+      if (!text) { tbShow('tb-hash-out', 'Enter text to hash, or pick a file.'); return; }
+      tbRun('toolHash', { text: text }, 'tb-hash-out');
+    }
+    function tbHashFile() {
+      bridge.request('pickTarget', { kind: 'file' }).then(function (d) {
+        if (!d || !d.path) { return; }
+        byId('tb-hash-text').value = '';
+        tbShow('tb-hash-out', 'Hashing ' + d.path + '...');
+        tbRun('toolHash', { path: d.path }, 'tb-hash-out');
+      }, function (err) { tbErr('tb-hash-out', err); });
+    }
+    function tbEncode() {
+      tbRun('toolEncode', { text: byId('tb-enc-in').value, op: byId('tb-enc-op').value }, 'tb-enc-out');
+    }
+    function tbCertBrowse() {
+      bridge.request('pickTarget', { kind: 'file' }).then(function (d) {
+        if (d && d.path) { byId('tb-cert-path').value = d.path; }
+      }, function (err) { tbErr('tb-cert-out', err); });
+    }
+    function tbCertInspect() {
+      var path = byId('tb-cert-path').value.trim();
+      if (!path) { tbShow('tb-cert-out', 'Browse to a certificate file first.'); return; }
+      tbRun('toolCert', { path: path }, 'tb-cert-out');
+    }
+
     var localFiles = wireLocalFiles(doc, copyText);
     wireWorkspace();
     function onlineStatus() {
@@ -2715,6 +2766,13 @@
     bridge.on('aiReply', onAiReply);
     byId('dc-run').addEventListener('click', runDecompile);
     byId('dc-browse').addEventListener('click', dcBrowse);
+    byId('tb-crack-run').addEventListener('click', tbCrack);
+    byId('tb-dec-run').addEventListener('click', tbDecode);
+    byId('tb-hash-run').addEventListener('click', tbHashText);
+    byId('tb-hash-file').addEventListener('click', tbHashFile);
+    byId('tb-enc-run').addEventListener('click', tbEncode);
+    byId('tb-cert-browse').addEventListener('click', tbCertBrowse);
+    byId('tb-cert-run').addEventListener('click', tbCertInspect);
     byId('dc-type-filter').addEventListener('input', function () { dcFillTypes(byId('dc-type-filter').value); });
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });

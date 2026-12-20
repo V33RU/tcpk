@@ -1461,8 +1461,8 @@ async function testPage() {
   P.key($('nav-target'), 'ArrowUp');
   check('nav: ArrowUp focuses dashboard', P.doc.activeElement === $('nav-dashboard'));
   P.key($('nav-dashboard'), 'ArrowUp');
-  check('nav: ArrowUp wraps to the last tab', P.doc.activeElement === $('nav-decompile'));
-  P.key($('nav-decompile'), 'Home');
+  check('nav: ArrowUp wraps to the last tab', P.doc.activeElement === $('nav-toolbox'));
+  P.key($('nav-toolbox'), 'Home');
   $('nav-logs').click();
   P.key($('nav-logs'), 'ArrowUp');
   P.key($('nav-dashboard'), 'Enter');

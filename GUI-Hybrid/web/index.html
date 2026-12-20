@@ -75,6 +75,7 @@
       <button type="button" role="tab" id="nav-pcap" aria-controls="view-pcap" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6h20v12H2zM5 12h3l2-3 4 6 2-3h3"></path></svg>PCAP</button>
       <button type="button" role="tab" id="nav-edit" aria-controls="view-edit" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3H7Q5 3 5 6v3q0 3-3 3 3 0 3 3v3q0 3 2 3h2M15 3h2q2 0 2 3v3q0 3 3 3-3 0-3 3v3q0 3-2 3h-2"></path></svg>JSON editor</button>
       <button type="button" role="tab" id="nav-decompile" aria-controls="view-decompile" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6M13 4l-2 16"></path></svg>Decompiler</button>
+      <button type="button" role="tab" id="nav-toolbox" aria-controls="view-toolbox" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h18v13H3zM8 7V4h8v3M3 12h18"></path></svg>Toolbox</button>
     </div>
   </nav>
 
@@ -634,6 +635,74 @@
           <button type="button" id="dc-find-close" class="btn" aria-label="Close find">Close</button>
         </div>
         <div id="dc-output" class="code mono" tabindex="0" aria-label="Decompiled code" hidden></div>
+      </div>
+    </section>
+    <section id="view-toolbox" class="view" role="tabpanel" aria-labelledby="h-toolbox" hidden>
+      <h2 id="h-toolbox" tabindex="-1">Toolbox</h2>
+      <p class="muted">Standalone offline utilities. Nothing is sent to any target or network.</p>
+      <div class="panel">
+        <h3>JWT crack</h3>
+        <label class="field">JWT token
+          <textarea id="tb-crack-token" class="mono" spellcheck="false" placeholder="Paste a JWT (header.payload.signature)"></textarea>
+        </label>
+        <div class="row wrap"><button type="button" id="tb-crack-run" class="btn primary">Crack</button></div>
+        <p class="hint">Runs a built-in wordlist against the token's HMAC signature. Offline.</p>
+        <pre id="tb-crack-out" class="pre" hidden></pre>
+      </div>
+      <div class="panel">
+        <h3>JWT decode / inspect</h3>
+        <label class="field">JWT token
+          <textarea id="tb-dec-token" class="mono" spellcheck="false" placeholder="Paste a JWT"></textarea>
+        </label>
+        <div class="row wrap"><button type="button" id="tb-dec-run" class="btn">Decode</button></div>
+        <p class="hint">Header and claims, decodes exp/iat/nbf, and flags alg=none, weak HMAC, or expiry. No cracking.</p>
+        <pre id="tb-dec-out" class="pre" hidden></pre>
+      </div>
+      <div class="panel">
+        <h3>Hash and checksum</h3>
+        <label class="field">Text
+          <input id="tb-hash-text" type="text" class="mono" spellcheck="false" placeholder="Text to hash">
+        </label>
+        <div class="row wrap">
+          <button type="button" id="tb-hash-run" class="btn">Hash text</button>
+          <button type="button" id="tb-hash-file" class="btn">File...</button>
+        </div>
+        <p class="hint">MD5 / SHA1 / SHA256 / CRC32 of the text, or pick a file to hash.</p>
+        <pre id="tb-hash-out" class="pre" hidden></pre>
+      </div>
+      <div class="panel">
+        <h3>Encode / decode</h3>
+        <label class="field">Input
+          <textarea id="tb-enc-in" class="mono" spellcheck="false" placeholder="Text to transform"></textarea>
+        </label>
+        <div class="row wrap">
+          <label class="field">Operation
+            <select id="tb-enc-op" aria-label="Operation">
+              <option>Base64 decode</option>
+              <option>Base64 encode</option>
+              <option>Hex decode</option>
+              <option>Hex encode</option>
+              <option>URL decode</option>
+              <option>URL encode</option>
+              <option>ROT13</option>
+            </select>
+          </label>
+          <button type="button" id="tb-enc-run" class="btn">Run</button>
+        </div>
+        <p class="hint">base64 / hex / URL / ROT13, both ways. Offline.</p>
+        <pre id="tb-enc-out" class="pre" hidden></pre>
+      </div>
+      <div class="panel">
+        <h3>Certificate inspector</h3>
+        <div class="row wrap dc-pathrow">
+          <label class="field">Certificate
+            <input id="tb-cert-path" type="text" spellcheck="false" readonly placeholder="Browse to a .pem/.crt/.cer/.der...">
+          </label>
+          <button type="button" id="tb-cert-browse" class="btn">Browse...</button>
+          <button type="button" id="tb-cert-run" class="btn">Inspect</button>
+        </div>
+        <p class="hint">Subject, validity, key, and flags for SHA1/MD5 signatures or expiry. Offline.</p>
+        <pre id="tb-cert-out" class="pre" hidden></pre>
       </div>
     </section>
   </main>

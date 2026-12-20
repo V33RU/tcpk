@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 # HybridScan.ps1 - runs the TCPK audit in a worker process and turns its output into page
 # events, and reads finished runs back from findings.json.
 #
@@ -2045,6 +2045,83 @@ function Assert-HybridComparison {
     }
 }
 
+# --- Toolbox helpers (offline; pure .NET + the TCPK engine for the gated JWT crack) ---
+function Get-HybridToolCrc32 {
+    param([byte[]]$Bytes)
+    $table = New-Object 'System.UInt32[]' 256
+    for ($i = 0; $i -lt 256; $i++) {
+        $c = [uint32]$i
+        for ($k = 0; $k -lt 8; $k++) { if ($c -band 1) { $c = ([uint32]0xEDB88320L -bxor ($c -shr 1)) } else { $c = ($c -shr 1) } }
+        $table[$i] = $c
+    }
+    $crc = [uint32]0xFFFFFFFFL
+    foreach ($b in $Bytes) { $crc = ($table[([int](($crc -bxor $b) -band 0xFF))]) -bxor ($crc -shr 8) }
+    $crc = $crc -bxor [uint32]0xFFFFFFFFL
+    return ('{0:x8}' -f $crc)
+}
+function Get-HybridToolHashes {
+    param([byte[]]$Bytes)
+    $md5 = [Security.Cryptography.MD5]::Create(); $s1 = [Security.Cryptography.SHA1]::Create(); $s256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [ordered]@{
+            bytes  = $Bytes.Length
+            CRC32  = (Get-HybridToolCrc32 -Bytes $Bytes)
+            MD5    = (([BitConverter]::ToString($md5.ComputeHash($Bytes))) -replace '-').ToLower()
+            SHA1   = (([BitConverter]::ToString($s1.ComputeHash($Bytes))) -replace '-').ToLower()
+            SHA256 = (([BitConverter]::ToString($s256.ComputeHash($Bytes))) -replace '-').ToLower()
+        }
+    } finally { $md5.Dispose(); $s1.Dispose(); $s256.Dispose() }
+}
+function Convert-HybridToolText {
+    param([string]$Text, [string]$Op)
+    switch ($Op) {
+        'Base64 decode' { return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($Text -replace '\s', ''))) }
+        'Base64 encode' { return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text)) }
+        'Hex decode'    { $c = ($Text -replace '[^0-9a-fA-F]', ''); if ($c.Length % 2) { throw 'odd hex length' }; $b = New-Object byte[] ($c.Length / 2); for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = [Convert]::ToByte($c.Substring($i * 2, 2), 16) }; return [Text.Encoding]::UTF8.GetString($b) }
+        'Hex encode'    { return (([BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($Text))) -replace '-').ToLower() }
+        'URL decode'    { return [Uri]::UnescapeDataString($Text) }
+        'URL encode'    { return [Uri]::EscapeDataString($Text) }
+        'ROT13'         { $sb = [Text.StringBuilder]::new(); foreach ($ch in $Text.ToCharArray()) { $n = [int][char]$ch; if ($n -ge 65 -and $n -le 90) { $n = (($n - 65 + 13) % 26) + 65 } elseif ($n -ge 97 -and $n -le 122) { $n = (($n - 97 + 13) % 26) + 97 }; [void]$sb.Append([char]$n) }; return $sb.ToString() }
+        default         { throw 'unknown operation' }
+    }
+}
+function ConvertFrom-HybridB64Url {
+    param([string]$S)
+    $t = $S.Replace('-', '+').Replace('_', '/')
+    switch ($t.Length % 4) { 2 { $t += '==' } 3 { $t += '=' } }
+    return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($t))
+}
+function Get-HybridToolCertReport {
+    param([string]$Path)
+    if (-not [IO.File]::Exists($Path)) { return @{ Error = 'file not found' } }
+    $cert = $null
+    try {
+        $raw = [IO.File]::ReadAllText($Path)
+        $m = [regex]::Match($raw, '(?s)-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----')
+        if ($m.Success) { $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String(($m.Groups[1].Value -replace '\s', ''))) }
+        else { $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($Path) }
+    } catch { return @{ Error = "parse failed: $($_.Exception.Message)" } }
+    $keyDesc = ''
+    try {
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+        if ($rsa) { $bits = 0; try { $bits = ($rsa.ExportParameters($false).Modulus.Length) * 8 } catch { }; $keyDesc = "RSA $bits-bit"; $rsa.Dispose() }
+        else {
+            $ec = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($cert)
+            if ($ec) { $cv = ''; try { $cv = "$($ec.ExportParameters($false).Curve.Oid.FriendlyName)" } catch { }; $keyDesc = "ECDSA$(if ($cv) { " ($cv)" })"; $ec.Dispose() }
+            else { $keyDesc = "$($cert.PublicKey.Oid.FriendlyName)" }
+        }
+    } catch { $keyDesc = '(key parse failed)' }
+    $sig = "$($cert.SignatureAlgorithm.FriendlyName)"
+    $now = [DateTime]::Now; $flags = @()
+    if ($sig -match '(?i)sha1|md5|md2') { $flags += "weak signature algorithm: $sig (CWE-328)" }
+    if ($cert.NotAfter -lt $now) { $flags += "expired: valid until $($cert.NotAfter)" }
+    elseif ($cert.NotAfter -lt $now.AddDays(30)) { $flags += "expiring soon: $($cert.NotAfter)" }
+    if ($cert.NotBefore -gt $now) { $flags += "not yet valid: starts $($cert.NotBefore)" }
+    if ("$($cert.Subject)" -eq "$($cert.Issuer)") { $flags += "self-signed (Subject == Issuer)" }
+    $txt = "Subject   $($cert.Subject)`nIssuer    $($cert.Issuer)`nSerial    $($cert.SerialNumber)`nValid     $($cert.NotBefore) .. $($cert.NotAfter)`nSigAlg    $sig`nKey       $keyDesc`nThumb     $($cert.Thumbprint)"
+    return @{ Text = $txt; Flags = $flags }
+}
+
 function Get-HybridHandlerTable {
     $h = @{}
     $h['pickTarget'] = {
@@ -2354,6 +2431,77 @@ function Get-HybridHandlerTable {
             if ($items.Count -ge 500) { break }
         }
         return @{ root = $root; items = @($items | Sort-Object) }
+    }
+    # --- Toolbox: standalone offline utilities (no network, no target) ---
+    $h['toolJwtDecode'] = {
+        param($a, $ctx)
+        $tok = [string]$a['token']
+        $parts = $tok.Split('.')
+        if ($parts.Count -lt 2) { return @{ text = 'Not a 3-segment JWT (opaque or malformed token).' } }
+        $sb = [Text.StringBuilder]::new()
+        try { $hdr = (ConvertFrom-HybridB64Url $parts[0]) | ConvertFrom-Json } catch { return @{ text = 'JWT header is not valid base64url JSON.' } }
+        $alg = [string]$hdr.alg
+        [void]$sb.AppendLine("alg: $alg")
+        [void]$sb.AppendLine('header:'); [void]$sb.AppendLine(($hdr | ConvertTo-Json -Depth 8))
+        $payload = $null
+        try { $payload = (ConvertFrom-HybridB64Url $parts[1]) | ConvertFrom-Json; [void]$sb.AppendLine('payload:'); [void]$sb.AppendLine(($payload | ConvertTo-Json -Depth 8)) } catch { [void]$sb.AppendLine('payload: (not valid base64url JSON)') }
+        if ($payload) {
+            foreach ($tc in 'exp', 'iat', 'nbf') {
+                $v = $payload.$tc
+                if ($v) { try { [void]$sb.AppendLine("$tc = $([DateTimeOffset]::FromUnixTimeSeconds([int64]$v).LocalDateTime)") } catch { } }
+            }
+        }
+        if ($alg -match '^(?i)none$') { [void]$sb.AppendLine('FLAG: alg=none -- signature is not verified; the token is forgeable (CWE-347).') }
+        elseif ($alg -match '^(?i)HS(256|384|512)$') { [void]$sb.AppendLine('FLAG: HMAC alg -- crackable if the secret is weak. Try JWT crack.') }
+        if ($payload -and $payload.exp) { try { if ([DateTimeOffset]::FromUnixTimeSeconds([int64]$payload.exp) -lt [DateTimeOffset]::Now) { [void]$sb.AppendLine('FLAG: token is expired.') } } catch { } }
+        return @{ text = $sb.ToString().TrimEnd() }
+    }
+    $h['toolHash'] = {
+        param($a, $ctx)
+        $path = if ($a.ContainsKey('path')) { [string]$a['path'] } else { '' }
+        if ($path) {
+            if (-not [IO.File]::Exists($path)) { throw 'file not found' }
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $head = [IO.Path]::GetFileName($path)
+        } else {
+            $bytes = [Text.Encoding]::UTF8.GetBytes([string]$a['text'])
+            $head = ''
+        }
+        $hashes = Get-HybridToolHashes -Bytes $bytes
+        $lines = foreach ($k in $hashes.Keys) { '{0,-7} {1}' -f $k, $hashes[$k] }
+        $text = ($lines -join "`n")
+        if ($head) { $text = "$head`n$text" }
+        return @{ text = $text }
+    }
+    $h['toolEncode'] = {
+        param($a, $ctx)
+        try { $out = Convert-HybridToolText -Text ([string]$a['text']) -Op ([string]$a['op']) }
+        catch { return @{ text = "error: $($_.Exception.Message)" } }
+        return @{ text = [string]$out }
+    }
+    $h['toolCert'] = {
+        param($a, $ctx)
+        $rep = Get-HybridToolCertReport -Path ([string]$a['path'])
+        if ($rep.Error) { return @{ text = $rep.Error } }
+        $t = $rep.Text
+        if ($rep.Flags -and $rep.Flags.Count) { $t += "`n" + (($rep.Flags | ForEach-Object { "FLAG: $_" }) -join "`n") } else { $t += "`nNo weak-hash or expiry flags." }
+        return @{ text = $t }
+    }
+    # JWT crack is exploit-gated. It is a local, offline dictionary test of the token's own
+    # HMAC; the module gate is enabled inside the engine scope only. The bridge allowlist still
+    # bounds what the page can call, so no other gated cmdlet becomes reachable.
+    $h['toolJwtCrack'] = {
+        param($a, $ctx)
+        $tok = [string]$a['token']
+        $findings = @(& $ctx.Module { param($t) try { Enable-TcpkExploit -Acknowledge *> $null } catch { }; Invoke-TcpkJwtCrack -Token $t } $tok)
+        if (-not $findings -or $findings.Count -eq 0) { return @{ text = 'No result.' } }
+        $lines = foreach ($f in $findings) {
+            $line = '[' + [string]$f.Severity + '] ' + [string]$f.Title
+            if ($f.Evidence) { $line += "`n    " + [string]$f.Evidence }
+            if ($f.Impact) { $line += "`n    impact: " + [string]$f.Impact }
+            $line
+        }
+        return @{ text = ($lines -join "`n") }
     }
     return $h
 }

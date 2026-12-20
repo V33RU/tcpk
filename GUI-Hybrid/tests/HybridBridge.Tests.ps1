@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 #
 # Tests for the hybrid GUI host side: the message bridge (HybridBridge.ps1) and the scan
 # runner (HybridScan.ps1). Neither needs WebView2 or WinForms, so this runs on Windows
@@ -273,7 +273,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('aiSummary', 'cancelScan', 'decompile', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'listAssemblies', 'listTypes', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'remediateFinding', 'searchCode', 'startScan', 'testAi')
+            $names | Should -Be @('aiSummary', 'cancelScan', 'decompile', 'deobfuscateFinding', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'listAssemblies', 'listTypes', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pickTarget', 'queryFindings', 'remediateFinding', 'searchCode', 'startScan', 'testAi', 'toolCert', 'toolEncode', 'toolHash', 'toolJwtCrack', 'toolJwtDecode')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 

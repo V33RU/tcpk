@@ -1,4 +1,4 @@
-# TCPK Hybrid GUI - web UI checks (Pester 5 or later).
+﻿# TCPK Hybrid GUI - web UI checks (Pester 5 or later).
 #
 # Static checks on web/index.html, web/css and web/js, a scan of web/js for
 # forbidden DOM, script and network sinks, then the node page tests in
@@ -22,7 +22,7 @@ BeforeAll {
     $script:IndexText = [System.IO.File]::ReadAllText($script:IndexPath)
     $script:WebFiles = @(Get-ChildItem -LiteralPath $script:WebRoot -Recurse -File)
     $script:Csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
-    $script:Commands = @('getAiProviders', 'getInstalledApps', 'testAi', 'pickTarget', 'detectProcess', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence', 'decompile', 'searchCode', 'listTypes', 'listAssemblies')
+    $script:Commands = @('getAiProviders', 'getInstalledApps', 'testAi', 'pickTarget', 'detectProcess', 'startScan', 'pauseScan', 'cancelScan', 'getFindings', 'getFinding', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence', 'decompile', 'searchCode', 'listTypes', 'listAssemblies', 'toolJwtDecode', 'toolJwtCrack', 'toolHash', 'toolEncode', 'toolCert')
     $script:Events = @('state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest', 'aiReply')
 
     # Case-sensitive patterns, matched line by line.
@@ -103,7 +103,7 @@ Describe 'index.html' {
 
     It 'has all views in nav order, each with a focusable heading' {
         $nav = @([regex]::Matches($script:IndexText, 'id="nav-([a-z]+)"') | ForEach-Object { $_.Groups[1].Value })
-        ($nav -join ',') | Should -Be 'dashboard,target,scan,triage,prove,report,logs,recon,sbom,hardening,signing,runtime,graph,dependencies,outdated,hex,asar,pcap,edit,decompile'
+        ($nav -join ',') | Should -Be 'dashboard,target,scan,triage,prove,report,logs,recon,sbom,hardening,signing,runtime,graph,dependencies,outdated,hex,asar,pcap,edit,decompile,toolbox'
         foreach ($v in $nav) {
             $script:IndexText | Should -Match ('<section id="view-' + $v + '"')
             $script:IndexText | Should -Match ('<h2 id="h-' + $v + '" tabindex="-1">')

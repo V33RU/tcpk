@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 # HybridBridge.ps1 - message bridge between the hybrid GUI page and the PowerShell host.
 #
 # Pure functions only: no WebView2, no WinForms, no module state. Start-TcpkHybrid.ps1 and
@@ -280,6 +280,23 @@ function Get-HybridCommandSpec {
             path  = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
         }
         listAssemblies = @{ run = $run }
+        toolJwtDecode = @{
+            token = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 8192 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'token must be 1 to 8192 characters' }
+        }
+        toolJwtCrack = @{
+            token = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 8192 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'token must be 1 to 8192 characters' }
+        }
+        toolHash = @{
+            text = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) $v.Length -le 50000 }; Problem = 'text must be 50000 characters or fewer' }
+            path = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
+        }
+        toolEncode = @{
+            text = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) $v.Length -le 50000 }; Problem = 'text must be 50000 characters or fewer' }
+            op   = @{ Type = 'enum'; Required = $true; Values = @('Base64 decode', 'Base64 encode', 'Hex decode', 'Hex encode', 'URL decode', 'URL encode', 'ROT13') }
+        }
+        toolCert = @{
+            path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
+        }
     }
     foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary') {
         foreach ($key in $ai.Keys) { $spec[$cmd][$key] = $ai[$key] }
