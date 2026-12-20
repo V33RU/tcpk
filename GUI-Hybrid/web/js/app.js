@@ -35,7 +35,7 @@
   var SEV_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
   var REPORT_VIEWS = ['recon', 'sbom', 'hardening', 'signing', 'runtime', 'graph', 'dependencies', 'outdated'];
   var SHORTCUTS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'];
-  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['exploits', 'hex', 'asar', 'pcap', 'edit', 'decompile', 'toolbox']);
+  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['exploits', 'procmon', 'hex', 'asar', 'pcap', 'edit', 'decompile', 'toolbox']);
   var PROFILES = ['Quick', 'Standard', 'Full'];
   var PROC_RE = /^[A-Za-z0-9._ -]{1,128}$/;
   var CTRL_RE = /[\u0000-\u001f\u007f]/;
@@ -1208,6 +1208,7 @@
       if (name === 'prove') { renderProveView(); }
       if (name === 'report') { renderReportView(); }
       if (name === 'exploits') { renderExploits(); }
+      if (name === 'procmon') { renderProcmon(); }
       var tab = byId('nav-' + name);
       if (tab.scrollIntoView) { tab.scrollIntoView({ block: 'nearest' }); }
       renderSavedView(name);
@@ -2782,6 +2783,171 @@
       tbRun('toolCert', { path: path }, 'tb-cert-out');
     }
 
+    // ------------------------------------------------------------ procmon
+    // Read-only live process monitor. The client polls procSnapshot on a timer; capture-mode
+    // diffing is client-side. Stop just clears the timer -- the bridge holds no monitor state.
+    var pm = { timer: 0, mode: 'live', running: false, pid: 0, req: 0, end: 0, baselined: false, procs: [], log: [], seen: null };
+    function pmStatus(t) { R.setText(byId('pm-status'), t); }
+    function renderProcmon() { if (!pm.procs.length) { pmRefresh(); } }
+    function pmSetMode(m) {
+      if (pm.running) { return; }
+      pm.mode = m;
+      byId('pm-live').setAttribute('aria-pressed', m === 'live' ? 'true' : 'false');
+      byId('pm-cap').setAttribute('aria-pressed', m === 'capture' ? 'true' : 'false');
+      R.setText(byId('pm-interval-label'), m === 'live' ? 'Refresh interval (s)' : 'Capture duration (s, 0 = until Stop)');
+      byId('pm-interval').value = m === 'live' ? '2' : '20';
+    }
+    function pmRefresh() {
+      bridge.request('procList', {}).then(function (reply) {
+        pm.procs = (reply && reply.processes) || [];
+        var sel = byId('pm-proc');
+        var cur = sel.value;
+        var opts = pm.procs.map(function (p) { return h('option', { value: String(p.pid) }, str(p.name) + '  (pid ' + str(p.pid) + ')'); });
+        R.replace.apply(R, [sel].concat(opts));
+        if (cur) { sel.value = cur; }
+        if (!pm.running) { pmStatus(pm.procs.length + ' process' + (pm.procs.length === 1 ? '' : 'es') + ' listed. Pick one or type a PID, choose a mode, then Start.'); }
+      }, function (err) { pmStatus('Could not list processes. ' + errText(err)); });
+    }
+    function pmResolvePid() {
+      var typed = byId('pm-pid').value.trim();
+      if (typed) { var n = parseInt(typed, 10); return (n > 0 && String(n) === typed) ? n : 0; }
+      var n2 = parseInt(byId('pm-proc').value, 10);
+      return n2 > 0 ? n2 : 0;
+    }
+    function pmDelay() {
+      if (pm.mode === 'capture') { return 1000; }
+      var n = parseInt(byId('pm-interval').value, 10);
+      return Math.max(1, isNaN(n) ? 2 : n) * 1000;
+    }
+    function pmStart() {
+      if (pm.running) { return; }
+      var pid = pmResolvePid();
+      if (!pid) { pmStatus('No process selected. Refresh and pick one, or type a PID.'); return; }
+      pm.pid = pid; pm.running = true; pm.req++; pm.log = []; pm.baselined = false;
+      pm.seen = { mod: {}, conn: {}, listen: {}, pipe: {}, child: {} };
+      if (pm.mode === 'capture') {
+        var dur = parseInt(byId('pm-interval').value, 10);
+        pm.end = (dur > 0) ? now() + dur * 1000 : 0;
+      } else { pm.end = 0; }
+      R.setText(byId('pm-out'), 'Starting...');
+      setDisabled(byId('pm-start'), true); setDisabled(byId('pm-stop'), false);
+      setDisabled(byId('pm-live'), true); setDisabled(byId('pm-cap'), true);
+      pmStatus((pm.mode === 'live' ? 'Live watch' : 'Activity capture') + ' on pid ' + pid + '.');
+      pmPoll();
+    }
+    function pmStop(msg) {
+      if (pm.timer) { win.clearTimeout(pm.timer); pm.timer = 0; }
+      pm.running = false; pm.req++;
+      setDisabled(byId('pm-start'), false); setDisabled(byId('pm-stop'), true);
+      setDisabled(byId('pm-live'), false); setDisabled(byId('pm-cap'), false);
+      if (msg) { pmStatus(msg); }
+    }
+    function pmPoll() {
+      if (!pm.running) { return; }
+      var token = pm.req;
+      bridge.request('procSnapshot', { pid: pm.pid, modFilter: byId('pm-filter').value.trim() }).then(function (snap) {
+        if (token !== pm.req || !pm.running) { return; }
+        if (snap && snap.exited) {
+          if (pm.mode === 'capture') { pm.log.push('[' + str(snap.ts) + '] process exited'); R.setText(byId('pm-out'), pm.log.join('\n')); }
+          else { R.setText(byId('pm-out'), 'Process exited.'); }
+          pmStop('Process exited.'); return;
+        }
+        if (pm.mode === 'live') { pmRenderLive(snap); } else { pmDiffCapture(snap); }
+        if (pm.mode === 'capture' && pm.end && now() >= pm.end) {
+          pm.log.push('-- capture complete --'); R.setText(byId('pm-out'), pm.log.join('\n')); pmStop('Capture complete.'); return;
+        }
+        pm.timer = win.setTimeout(pmPoll, pmDelay());
+      }, function (err) {
+        if (token !== pm.req || !pm.running) { return; }
+        pmStop('Snapshot failed: ' + errText(err));
+      });
+    }
+    function pmLine(label, pad, val) { return '  ' + (label + '             ').slice(0, 13) + str(val); }
+    function pmRenderLive(s) {
+      if (!s || !s.process) { R.setText(byId('pm-out'), 'No data.'); return; }
+      var p = s.process, m = s.memory || {};
+      var L = [];
+      L.push('monitoring -- ' + str(s.ts)); L.push('');
+      L.push('PROCESS');
+      L.push(pmLine('Name / PID', 0, str(p.name) + '  (' + str(p.pid) + ')' + (p.ppid ? '    parent ' + str(p.ppid) : '')));
+      L.push(pmLine('Path', 0, p.path));
+      if (p.description) { L.push(pmLine('Description', 0, p.description)); }
+      if (p.company) { L.push(pmLine('Company', 0, p.company)); }
+      if (p.product || p.version) { L.push(pmLine('Product', 0, str(p.product) + (p.version ? '  (v' + str(p.version) + ')' : ''))); }
+      if (p.user) { L.push(pmLine('User', 0, p.user)); }
+      L.push(pmLine('Started', 0, p.started));
+      L.push(pmLine('Priority', 0, str(p.priority) + '    session ' + str(p.session)));
+      if (p.command) { L.push(pmLine('Command', 0, p.command)); }
+      L.push(''); L.push('MEMORY');
+      L.push(pmLine('Working set', 0, str(m.workingSetMB) + ' MB'));
+      L.push(pmLine('Private', 0, str(m.privateMB) + ' MB'));
+      L.push(pmLine('Peak WS', 0, str(m.peakWsMB) + ' MB'));
+      L.push(pmLine('Virtual', 0, str(m.virtualMB) + ' MB'));
+      L.push(pmLine('Handles', 0, str(m.handles) + '    threads ' + str(m.threads) + '    cpu ' + str(m.cpu) + 's'));
+      var mods = s.modules || [];
+      var wp = mods.filter(function (x) { return x.writablePath; }).length;
+      var mh = mods.length + (s.moduleTotal > mods.length ? ' of ' + s.moduleTotal : '');
+      if (wp) { mh += '  !! ' + wp + ' WRITABLE PATH'; }
+      L.push(''); L.push('MODULES (' + mh + ')');
+      mods.forEach(function (x) { L.push((x.writablePath ? '  !! ' : '     ') + str(x.name) + '   ' + str(x.path)); });
+      var est = s.tcpEstablished || [];
+      L.push(''); L.push('TCP ESTABLISHED (' + est.length + ')');
+      if (!est.length) { L.push('     (none)'); } else { est.forEach(function (c) { L.push('     ' + str(c.local) + ' -> ' + str(c.remote) + '    ' + str(c.state)); }); }
+      var lis = s.tcpListen || [];
+      L.push(''); L.push('LISTENING TCP (' + lis.length + ')');
+      if (!lis.length) { L.push('     (none)'); } else { lis.forEach(function (x) { L.push('     ' + str(x)); }); }
+      var udp = s.udp || [];
+      L.push(''); L.push('UDP ENDPOINTS (' + udp.length + ')');
+      if (!udp.length) { L.push('     (none)'); } else { udp.forEach(function (x) { L.push('     ' + str(x)); }); }
+      var pipes = s.pipes || [];
+      L.push(''); L.push('NAMED PIPES -- process match (' + pipes.length + ')');
+      if (!pipes.length) { L.push('     (none matching process name)'); } else { pipes.forEach(function (x) { L.push('     ' + str(x)); }); }
+      var kids = s.children || [];
+      L.push(''); L.push('CHILD PROCESSES (' + kids.length + ')');
+      if (!kids.length) { L.push('     (none)'); } else { kids.forEach(function (k) { L.push('     ' + str(k.name) + '  (pid ' + str(k.pid) + ')'); }); }
+      var out = byId('pm-out'); var top = out.scrollTop;
+      R.setText(out, L.join('\n')); out.scrollTop = top;
+    }
+    function pmDiffCapture(s) {
+      var ts = str(s.ts);
+      var baseline = !pm.baselined;
+      var added = [];
+      (s.modules || []).forEach(function (x) {
+        if (x.path && !pm.seen.mod[x.path]) { pm.seen.mod[x.path] = 1; if (!baseline) { added.push('[' + ts + '] MODULE  ' + str(x.path)); if (x.writablePath) { added.push('  !! WRITABLE PATH  loaded from a user-writable dir'); } } }
+      });
+      (s.tcpEstablished || []).forEach(function (c) {
+        var k = c.local + '->' + c.remote;
+        if (!pm.seen.conn[k]) { pm.seen.conn[k] = 1; if (!baseline) { added.push('[' + ts + '] TCP     ' + str(c.local) + ' -> ' + str(c.remote) + ' [' + str(c.state) + ']'); } }
+      });
+      (s.tcpListen || []).forEach(function (x) {
+        var k = 'L:' + x;
+        if (!pm.seen.listen[k]) { pm.seen.listen[k] = 1; if (!baseline) { added.push('[' + ts + '] LISTEN  TCP ' + str(x) + ' (new listening port)'); } }
+      });
+      (s.udp || []).forEach(function (x) {
+        var k = 'U:' + x;
+        if (!pm.seen.listen[k]) { pm.seen.listen[k] = 1; if (!baseline) { added.push('[' + ts + '] LISTEN  UDP ' + str(x) + ' (new UDP endpoint)'); } }
+      });
+      (s.pipes || []).forEach(function (x) {
+        if (!pm.seen.pipe[x]) { pm.seen.pipe[x] = 1; if (!baseline) { added.push('[' + ts + '] PIPE    ' + str(x)); } }
+      });
+      (s.children || []).forEach(function (k) {
+        var key = String(k.pid);
+        if (!pm.seen.child[key]) { pm.seen.child[key] = 1; if (!baseline) { added.push('[' + ts + '] CHILD   ' + str(k.name) + ' (pid ' + str(k.pid) + ')'); } }
+      });
+      if (baseline) {
+        pm.baselined = true;
+        pm.log.push('[' + ts + '] baseline captured (' + (s.modules || []).length + ' modules, ' + (s.tcpEstablished || []).length + ' connections). Exercise the app now.');
+        R.setText(byId('pm-out'), pm.log.join('\n'));
+        return;
+      }
+      if (added.length) {
+        pm.log = pm.log.concat(added);
+        if (pm.log.length > 5000) { pm.log = pm.log.slice(pm.log.length - 5000); }
+        var out = byId('pm-out');
+        R.setText(out, pm.log.join('\n')); out.scrollTop = out.scrollHeight;
+      }
+    }
+
     var localFiles = wireLocalFiles(doc, copyText);
     wireWorkspace();
     function onlineStatus() {
@@ -2851,6 +3017,12 @@
     byId('tb-enc-run').addEventListener('click', tbEncode);
     byId('tb-cert-browse').addEventListener('click', tbCertBrowse);
     byId('tb-cert-run').addEventListener('click', tbCertInspect);
+    byId('pm-live').addEventListener('click', function () { pmSetMode('live'); });
+    byId('pm-cap').addEventListener('click', function () { pmSetMode('capture'); });
+    byId('pm-refresh').addEventListener('click', pmRefresh);
+    byId('pm-start').addEventListener('click', pmStart);
+    byId('pm-stop').addEventListener('click', function () { pmStop('Stopped.'); });
+    byId('pm-copy').addEventListener('click', function () { copyText(byId('pm-out').textContent || '', byId('pm-status'), byId('pm-out')); });
     byId('dc-type-filter').addEventListener('input', function () { dcFillTypes(byId('dc-type-filter').value); });
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });

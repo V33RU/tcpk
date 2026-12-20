@@ -219,6 +219,11 @@ function Get-HybridCommandSpec {
             run = @{ Type = 'string'; Required = $true; Validator = { param($v) Test-HybridRunArg $v }; Problem = 'invalid run name' }
             section = @{ Type = 'enum'; Required = $true; Values = @('recon','sbom','hardening','signing','runtime','strings','exploits') }
         }
+        procList = @{}
+        procSnapshot = @{
+            pid = @{ Type = 'int'; Required = $true; Min = 1 }
+            modFilter = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) $v.Length -le 200 -and $v -notmatch '[\x00-\x1f]' }; Problem = 'invalid module filter' }
+        }
         getFindings = @{
             run = $run
         }

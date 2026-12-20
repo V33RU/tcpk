@@ -24,7 +24,7 @@
   var COMMANDS = [
     'getAiProviders', 'getInstalledApps', 'testAi', 'pickTarget', 'detectProcess', 'startScan', 'pauseScan', 'cancelScan',
     'getFindings', 'getFinding', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'openOutputFolder', 'exportReport', 'getRunData', 'exportEvidence', 'decompile', 'searchCode', 'listTypes', 'listAssemblies',
-    'toolJwtDecode', 'toolJwtCrack', 'toolHash', 'toolEncode', 'toolCert'
+    'toolJwtDecode', 'toolJwtCrack', 'toolHash', 'toolEncode', 'toolCert', 'procList', 'procSnapshot'
   ];
   var EVENTS = ['state', 'progress', 'finding', 'log', 'slow', 'done', 'enriched', 'identity', 'aiTest', 'aiReply'];
   // Modal dialogs on the host: wait as long as the user needs.

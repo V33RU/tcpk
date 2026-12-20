@@ -2122,6 +2122,92 @@ function Get-HybridToolCertReport {
     return @{ Text = $txt; Flags = $flags }
 }
 
+# ------------------------------------------------------------ ProcMon (live process monitor)
+# Read-only, poll-based process introspection. The client drives the cadence (a timer in the
+# web UI) and asks for one snapshot per tick; capture-mode diffing is done client-side, so the
+# bridge stays request/reply with no background job or server-side monitor state to leak.
+# Network / pipe / child enumeration is Windows-only; each is guarded so a missing cmdlet just
+# yields an empty list. The classic GUI's Authenticode-signature and ACL-writability checks and
+# its ETW phantom-DLL trace are deliberately NOT ported here (admin / disk-touching / streaming).
+function Get-HybridProcList {
+    $out = New-Object System.Collections.Generic.List[object]
+    try {
+        foreach ($p in (Get-Process -ErrorAction SilentlyContinue | Sort-Object ProcessName)) {
+            $out.Add([ordered]@{ name = "$($p.ProcessName)"; pid = [int]$p.Id })
+        }
+    } catch {}
+    return [ordered]@{ processes = $out.ToArray() }
+}
+function Get-HybridProcSnapshot {
+    param([int]$ProcId, [string]$ModFilter = '')
+    $ts = (Get-Date).ToString('HH:mm:ss')
+    $p = $null
+    try { $p = Get-Process -Id $ProcId -ErrorAction Stop } catch { return [ordered]@{ ts = $ts; exited = $true } }
+    # Modules loaded from these user-writable locations are DLL-hijack / injection suspects.
+    $wpathRx = '(?i)(\\Temp\\|\\AppData\\Local\\Temp\\|\\Users\\[^\\]+\\Downloads\\)'
+    $path = '(access denied)'; try { $path = "$($p.MainModule.FileName)" } catch {}
+    $desc = ''; $comp = ''; $prod = ''; $fver = ''
+    try { $fvi = $p.MainModule.FileVersionInfo; $desc = "$($fvi.FileDescription)"; $comp = "$($fvi.CompanyName)"; $prod = "$($fvi.ProductName)"; $fver = "$($fvi.FileVersion)" } catch {}
+    $ppid = ''; $cmd = ''; $owner = ''
+    try {
+        $ci = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcId" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue
+        if ($ci) {
+            $ppid = "$($ci.ParentProcessId)"; $cmd = "$($ci.CommandLine)"
+            try { $ow = $ci | Invoke-CimMethod -MethodName GetOwner -ErrorAction SilentlyContinue; if ($ow -and $ow.User) { $owner = "$($ow.Domain)\$($ow.User)" } } catch {}
+        }
+    } catch {}
+    $started = '(n/a)'; try { $started = $p.StartTime.ToString('yyyy-MM-dd HH:mm:ss') } catch {}
+    $prio = '(n/a)'; try { $prio = "$($p.PriorityClass)" } catch {}
+    $sess = '?'; try { $sess = "$($p.SessionId)" } catch {}
+    $cpu = 0.0; try { $cpu = [Math]::Round([double]$p.CPU, 1) } catch {}
+    $proc = [ordered]@{
+        name = "$($p.ProcessName)"; pid = [int]$p.Id; ppid = $ppid; path = $path
+        description = $desc; company = $comp; product = $prod; version = $fver
+        user = $owner; started = $started; priority = $prio; session = $sess; command = $cmd
+    }
+    $mem = [ordered]@{
+        workingSetMB = [Math]::Round($p.WorkingSet64 / 1MB, 1); privateMB = [Math]::Round($p.PrivateMemorySize64 / 1MB, 1)
+        peakWsMB = [Math]::Round($p.PeakWorkingSet64 / 1MB, 1); virtualMB = [Math]::Round($p.VirtualMemorySize64 / 1MB, 1)
+        handles = [int]$p.HandleCount; threads = [int]$p.Threads.Count; cpu = $cpu
+    }
+    $modsAll = @(); try { $modsAll = @($p.Modules) } catch {}
+    $modTotal = $modsAll.Count
+    $flt = ''; if ($ModFilter) { $flt = $ModFilter.ToLower() }
+    $modsOut = New-Object System.Collections.Generic.List[object]
+    $cap = 5000; $i = 0
+    foreach ($m in $modsAll) {
+        $mn = ''; $mf = ''
+        try { $mn = "$($m.ModuleName)" } catch {}
+        try { $mf = "$($m.FileName)" } catch {}
+        if ($flt) { $hay = "$mn $mf".ToLower(); if (-not $hay.Contains($flt)) { continue } }
+        if ($i -ge $cap) { break }
+        $i++
+        $modsOut.Add([ordered]@{ name = $mn; path = $mf; writablePath = [bool]($mf -match $wpathRx) })
+    }
+    $estab = New-Object System.Collections.Generic.List[object]
+    $listen = New-Object System.Collections.Generic.List[object]
+    $udp = New-Object System.Collections.Generic.List[object]
+    try {
+        foreach ($c in (Get-NetTCPConnection -OwningProcess $ProcId -ErrorAction SilentlyContinue)) {
+            if ("$($c.State)" -eq 'Listen') { $listen.Add("$($c.LocalAddress):$($c.LocalPort)") }
+            else { $estab.Add([ordered]@{ local = "$($c.LocalAddress):$($c.LocalPort)"; remote = "$($c.RemoteAddress):$($c.RemotePort)"; state = "$($c.State)" }) }
+        }
+    } catch {}
+    try { foreach ($u in (Get-NetUDPEndpoint -OwningProcess $ProcId -ErrorAction SilentlyContinue)) { $udp.Add("$($u.LocalAddress):$($u.LocalPort)") } } catch {}
+    $pipes = New-Object System.Collections.Generic.List[object]
+    try {
+        $rx = [regex]::Escape($p.ProcessName)
+        foreach ($pp in (@([System.IO.Directory]::GetFiles('\\.\pipe\', '*')) | Where-Object { -not $rx -or $_ -match "(?i)$rx" } | Select-Object -First 50)) { $pipes.Add("$pp") }
+    } catch {}
+    $kids = New-Object System.Collections.Generic.List[object]
+    try { foreach ($k in (Get-CimInstance Win32_Process -Filter "ParentProcessId=$ProcId" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue)) { $kids.Add([ordered]@{ name = "$($k.Name)"; pid = [int]$k.ProcessId }) } } catch {}
+    return [ordered]@{
+        ts = $ts; exited = $false; process = $proc; memory = $mem
+        modules = $modsOut.ToArray(); moduleTotal = $modTotal
+        tcpEstablished = $estab.ToArray(); tcpListen = $listen.ToArray(); udp = $udp.ToArray()
+        pipes = $pipes.ToArray(); children = $kids.ToArray()
+    }
+}
 function Get-HybridHandlerTable {
     $h = @{}
     $h['pickTarget'] = {
@@ -2502,6 +2588,16 @@ function Get-HybridHandlerTable {
             $line
         }
         return @{ text = ($lines -join "`n") }
+    }
+    $h['procList'] = {
+        param($a, $ctx)
+        return (Get-HybridProcList)
+    }
+    $h['procSnapshot'] = {
+        param($a, $ctx)
+        $mf = ''
+        if ($a.ContainsKey('modFilter')) { $mf = [string]$a['modFilter'] }
+        return (Get-HybridProcSnapshot -ProcId ([int]$a['pid']) -ModFilter $mf)
     }
     return $h
 }
