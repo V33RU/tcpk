@@ -4695,6 +4695,10 @@ $hexCtxBmk = $hexCtxMenu.Items.Add('Bookmark this offset')
 $txtHex.ContextMenuStrip = $hexCtxMenu
 $hexCenter.Controls.Add($txtHex); $txtHex.BringToFront()
 $hexBody.Controls.Add($hexCenter); $hexCenter.BringToFront()
+# Dock order: panel outermost right, divider just inside it, hex view fills the rest.
+# Sending the panel to the back makes it dock first (outermost), so the divider lands
+# between the hex view and the panel instead of at the far window edge.
+$hexInsPanel.SendToBack()
 $tabHex.Controls.Add($hexBody); $hexBody.BringToFront()
 
 # Fill the dead space to the right of the fixed-width 16-byte dump by growing the analysis
