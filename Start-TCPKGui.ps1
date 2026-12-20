@@ -3945,13 +3945,13 @@ $hexTop.Controls.Add($btnHexDiff)
 # waiting for you to scroll onto it. Hidden until a comparison file is chosen, since they
 # do nothing without one.
 $btnDiffPrev = New-Object System.Windows.Forms.Button
-$btnDiffPrev.Text = 'Prev diff'; $btnDiffPrev.Location = New-Object System.Drawing.Point(1080, 10); $btnDiffPrev.Size = New-Object System.Drawing.Size(74, 26)
+$btnDiffPrev.Text = 'Prev diff'; $btnDiffPrev.Location = New-Object System.Drawing.Point(808, 42); $btnDiffPrev.Size = New-Object System.Drawing.Size(74, 26)
 $btnDiffPrev.FlatStyle = 'Flat'; $btnDiffPrev.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60); $btnDiffPrev.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
 $btnDiffPrev.Visible = $false
 $hexTop.Controls.Add($btnDiffPrev)
 
 $btnDiffNext = New-Object System.Windows.Forms.Button
-$btnDiffNext.Text = 'Next diff'; $btnDiffNext.Location = New-Object System.Drawing.Point(1158, 10); $btnDiffNext.Size = New-Object System.Drawing.Size(74, 26)
+$btnDiffNext.Text = 'Next diff'; $btnDiffNext.Location = New-Object System.Drawing.Point(886, 42); $btnDiffNext.Size = New-Object System.Drawing.Size(74, 26)
 $btnDiffNext.FlatStyle = 'Flat'; $btnDiffNext.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60); $btnDiffNext.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
 $btnDiffNext.Visible = $false
 $hexTop.Controls.Add($btnDiffNext)
@@ -4008,6 +4008,30 @@ $lblHex.Text = "Load a binary, then browse hex, overlay PE sections, diff, list 
 $lblHex.ForeColor = [System.Drawing.Color]::FromArgb(150, 160, 172)
 $hexTop.Controls.Add($lblHex)
 $tabHex.Controls.Add($hexTop)
+
+# The top row packed buttons out to a fixed x=1232, past the 1200 default (and far past the
+# 1000 minimum) window width, so Strings / Hash / the diff-nav buttons fell off the right
+# edge with no way to reach them. Right-align the row-1 cluster to the panel and stretch the
+# path box to fill, the same responsive pattern the Pcap and Runtime tabs use.
+function Update-HexTopLayout {
+    if (-not $hexTop) { return }
+    $w = $hexTop.ClientSize.Width
+    if ($w -lt 200) { return }
+    $gap = 6
+    $x = $w - $gap
+    foreach ($b in @($btnHexHash, $btnHexStrTog, $btnHexDiff, $btnHexPe, $btnHexLoad, $btnHexBrowse)) {
+        $x -= $b.Width
+        $b.Location = New-Object System.Drawing.Point([int]$x, 10)
+        $x -= $gap
+    }
+    $pathLeft = 60
+    $pw = $btnHexBrowse.Left - $gap - $pathLeft
+    if ($pw -lt 120) { $pw = 120 }
+    $txtHexPath.Location = New-Object System.Drawing.Point($pathLeft, 11)
+    $txtHexPath.Width = [int]$pw
+}
+$hexTop.Add_SizeChanged({ Update-HexTopLayout })
+Update-HexTopLayout
 
 # Body: hex view + entropy strip + mode-switchable right panel (Inspector / PE Map / XOR Decode).
 $hexBody = New-Object System.Windows.Forms.Panel
@@ -8361,6 +8385,7 @@ function Apply-UiFont {
 
     Update-PcapLayout
     Update-RtLayout
+    Update-HexTopLayout
 
     # Reflow the three "Filter:" rows. Those labels are AutoSize, so changing the font
     # changes their rendered width, while the textboxes beside them sit at a fixed x. At
