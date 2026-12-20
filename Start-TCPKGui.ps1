@@ -4566,11 +4566,13 @@ $hexBody.Controls.Add($hexInsPanel)
 # Draggable divider so the analysis panel width can be set by hand. Implemented with explicit
 # mouse handling rather than a Splitter, whose docked-neighbour resolution did not work in this
 # nested layout. Auto-sizing applies until the first drag; the chosen width is then kept.
-$divHexIns = New-Object System.Windows.Forms.Panel
-$divHexIns.Dock = 'Right'; $divHexIns.Width = 6
-$divHexIns.BackColor = [System.Drawing.Color]::FromArgb(70, 70, 70)
-$divHexIns.Cursor = [System.Windows.Forms.Cursors]::VSplit
 $script:HexDivDrag = $false; $script:HexDivStartX = 0; $script:HexDivStartW = 0
+$divHexIns = New-Object System.Windows.Forms.Panel
+$divHexIns.Dock = 'Right'; $divHexIns.Width = 8
+$divHexIns.BackColor = [System.Drawing.Color]::FromArgb(90, 98, 110)
+$divHexIns.Cursor = [System.Windows.Forms.Cursors]::VSplit
+$divHexIns.Add_MouseEnter({ if (-not $script:HexDivDrag) { $divHexIns.BackColor = [System.Drawing.Color]::FromArgb(110, 150, 205) } })
+$divHexIns.Add_MouseLeave({ if (-not $script:HexDivDrag) { $divHexIns.BackColor = [System.Drawing.Color]::FromArgb(90, 98, 110) } })
 $divHexIns.Add_MouseDown({
     param($s, $e)
     if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
@@ -4578,6 +4580,7 @@ $divHexIns.Add_MouseDown({
     $script:HexDivStartX = [System.Windows.Forms.Cursor]::Position.X
     $script:HexDivStartW = $hexInsPanel.Width
     $divHexIns.Capture = $true
+    $divHexIns.BackColor = [System.Drawing.Color]::FromArgb(110, 150, 205)
 })
 $divHexIns.Add_MouseMove({
     param($s, $e)
@@ -4592,7 +4595,11 @@ $divHexIns.Add_MouseMove({
     $script:HexInsManual = $true
     if ([int]$w -ne $hexInsPanel.Width) { $hexInsPanel.Width = [int]$w }
 })
-$divHexIns.Add_MouseUp({ $script:HexDivDrag = $false; $divHexIns.Capture = $false })
+$divHexIns.Add_MouseUp({
+    param($s, $e)
+    $script:HexDivDrag = $false; $divHexIns.Capture = $false
+    $divHexIns.BackColor = [System.Drawing.Color]::FromArgb(90, 98, 110)
+})
 $hexBody.Controls.Add($divHexIns)
 # --- Center column: entropy strip + hex view + strings panel ---
 $hexCenter = New-Object System.Windows.Forms.Panel
