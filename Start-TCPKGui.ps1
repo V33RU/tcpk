@@ -6580,6 +6580,14 @@ $btnPmSave.Add_Click({
 $form.Add_FormClosing({
     try { $script:PmonTimer.Stop() } catch {}
     if ($script:PmonDllJob) { try { Stop-Job -Job $script:PmonDllJob -ErrorAction SilentlyContinue; Remove-Job -Job $script:PmonDllJob -Force -ErrorAction SilentlyContinue } catch {} }
+    # Tear down the Live Edit intercept pipe so closing the window never leaves the background
+    # runspace and the named pipe server running, or the next launch colliding with an orphan.
+    try { $tmrLe.Stop() } catch {}
+    if ($script:LeHandle) {
+        $h = $script:LeHandle; $script:LeHandle = $null
+        $leMod = @(Get-Module TCPK)[0]
+        if ($leMod) { try { & $leMod { param($hh) Stop-TcpkInterceptPipe -Handle $hh } $h } catch {} }
+    }
 })
 Set-PmonMode 'live'
 
