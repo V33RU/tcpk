@@ -7152,7 +7152,26 @@ $btnGraphBuild.Add_Click({
     $lvGoals.Items.Clear()
     if ($noPath) {
         $lblGraphStatus.Text = "No end-to-end attack path correlated from $findingCount findings.$noteHint"
-        $txtMermaid.Text = "(no attack paths found -- individual findings may still matter)"
+        # Surface the engine's own reason (and any NOT JUDGED notes) plus a primer on what the
+        # graph correlates, instead of a bare "(no diagram)" that reads as a broken tab.
+        $why = "$($noPath.Description)".Trim()
+        $msg = @(
+            "No end-to-end attack path was correlated from $findingCount finding(s)."
+            ''
+            $why
+            ''
+            'The graph chains findings into entry -> primitive -> goal paths, so it needs'
+            'two or more findings that connect. Examples of pairs that form a path:'
+            '  - a protocol / URI handler  +  a command-execution sink      -> code execution'
+            '  - a user-writable privileged binary (or its load directory)  -> SYSTEM / service account'
+            '  - a recovered browser master key  +  a reachable backend     -> credential theft'
+            '  - a writable DLL load directory  +  a privileged loader       -> SYSTEM'
+            ''
+            'A single static file scan, or a CVE-only inventory, usually has no such pair,'
+            'so no path forms. For privilege-escalation paths, include live process and'
+            'privilege data (Runtime and Process Monitor tabs) in the audit, then build again.'
+        ) -join "`r`n"
+        $txtMermaid.Text = $msg
         $btnGraphCopy.Enabled = $false
         return
     }
