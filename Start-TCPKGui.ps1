@@ -4049,6 +4049,7 @@ $hexBody.Dock = 'Fill'
 $hexInsPanel = New-Object System.Windows.Forms.Panel
 $hexInsPanel.Dock = 'Right'; $hexInsPanel.Width = 300; $hexInsPanel.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 $script:HexInsMin = 300
+$script:HexContentPx = 0
 $hexInsHdr = New-Object System.Windows.Forms.Panel
 $hexInsHdr.Dock = 'Top'; $hexInsHdr.Height = 30; $hexInsHdr.BackColor = [System.Drawing.Color]::FromArgb(25, 25, 25)
 $cmbHexMode = New-Object System.Windows.Forms.ComboBox
@@ -4661,11 +4662,23 @@ $tabHex.Controls.Add($hexBody); $hexBody.BringToFront()
 # panel to take it, instead of leaving txtHex stretched over empty black. The hex view keeps
 # its natural content width; the panel (Data Inspector / PE Detail / Byte Map / ...) gets the
 # rest, down to its per-mode minimum, and the hex view is never starved below ~520 px.
+# Measure the real pixel width of one 16-byte dump line in the hex view's own font, so the
+# analysis panel butts right up against the dump with just a tidy margin at any DPI / font.
+function Measure-HexContentWidth {
+    if (-not $txtHex) { return }
+    try {
+        $g = $txtHex.CreateGraphics()
+        try { $sz = $g.MeasureString(('0' * 82), $txtHex.Font, [int]::MaxValue, [System.Drawing.StringFormat]::GenericTypographic) }
+        finally { $g.Dispose() }
+        $script:HexContentPx = [int][Math]::Ceiling($sz.Width) + 20   # vertical scrollbar + small right margin
+    } catch { }
+}
 function Update-HexBodyLayout {
     if (-not $hexBody) { return }
+    if (-not $script:HexContentPx -or $script:HexContentPx -le 0) { Measure-HexContentWidth }
     $avail = $hexBody.ClientSize.Width
     if ($avail -le 40) { return }
-    $hexContent = 724                       # offset gutter + 16 hex columns + ascii pane at Consolas 9.5
+    $hexContent = if ($script:HexContentPx -and $script:HexContentPx -gt 0) { $script:HexContentPx } else { 600 }   # measured dump-line width
     $w = $avail - 20 - $hexContent          # 20 = entropy strip on the left
     if ($w -lt $script:HexInsMin) { $w = $script:HexInsMin }
     $maxPanel = $avail - 20 - 520
@@ -8461,6 +8474,7 @@ function Apply-UiFont {
     Update-PcapLayout
     Update-RtLayout
     Update-HexTopLayout
+    $script:HexContentPx = 0
     Update-HexBodyLayout
     Update-HexStrCols
     Update-DecCodeBarLayout
