@@ -273,7 +273,7 @@ Describe 'TCPK hybrid GUI bridge and scan runner' {
 
         It 'has a handler for every allowlisted command and nothing else' {
             $names = @(Get-HybridCommandNames)
-            $names | Should -Be @('aiSummary', 'asarAnalyze', 'asarHex', 'asarNpmAudit', 'asarReadFile', 'asarSearch', 'cancelScan', 'decompile', 'deobfuscateFinding', 'depScanDir', 'depTree', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'listAssemblies', 'listTypes', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pcapAnalyze', 'pcapSearch', 'pickTarget', 'procList', 'procSnapshot', 'queryFindings', 'remediateFinding', 'searchCode', 'startScan', 'testAi', 'toolCert', 'toolEncode', 'toolHash', 'toolJwtCrack', 'toolJwtDecode')
+            $names | Should -Be @('aiSummary', 'asarAnalyze', 'asarHex', 'asarNpmAudit', 'asarReadFile', 'asarSearch', 'cancelScan', 'decompile', 'deobfuscateFinding', 'depScanDir', 'depTree', 'detectProcess', 'explainFinding', 'exportEvidence', 'exportReport', 'getAiProviders', 'getFinding', 'getFindings', 'getInstalledApps', 'getRunData', 'listAssemblies', 'listTypes', 'narrateFinding', 'openOutputFolder', 'pauseScan', 'pcapAnalyze', 'pcapSearch', 'pickTarget', 'procList', 'procSnapshot', 'queryFindings', 'remediateFinding', 'runtimeCatalog', 'runtimeCheck', 'searchCode', 'startScan', 'testAi', 'toolCert', 'toolEncode', 'toolHash', 'toolJwtCrack', 'toolJwtDecode')
             @((Get-HybridHandlerTable).Keys | Sort-Object) | Should -Be $names
         }
 

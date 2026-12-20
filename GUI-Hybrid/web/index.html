@@ -431,6 +431,27 @@
     <section id="view-runtime" class="view" role="tabpanel" aria-labelledby="h-runtime" hidden>
       <h2 id="h-runtime" tabindex="-1">Runtime and check coverage</h2>
       <div class="panel inventory" id="data-runtime"></div>
+      <div class="panel">
+        <h3>Live runtime checks</h3>
+        <p class="muted">Run read-only runtime checks against a live process, the system, or a target install folder. Pick a process (Refresh to list), choose a target folder for path checks, and set the trace duration for timed checks. Windows only. The gated active tools stay in the desktop GUI.</p>
+        <div class="row">
+          <label for="rt-proc">Process</label>
+          <select id="rt-proc"><option value="">(pick a process)</option></select>
+          <button type="button" class="btn" id="rt-refresh">Refresh</button>
+          <button type="button" class="btn" id="rt-browse">Target folder...</button>
+          <span class="muted wrap-any" id="rt-target">No target folder.</span>
+        </div>
+        <div class="row">
+          <label for="rt-sec">Trace (s)</label>
+          <input type="number" id="rt-sec" min="5" max="300" value="30">
+          <button type="button" class="btn primary" id="rt-runall">Run all</button>
+          <label><input type="checkbox" id="rt-clear" checked> Clear on run</label>
+          <button type="button" class="btn" id="rt-copy">Copy</button>
+        </div>
+        <div id="rt-buttons" class="rt-grid"></div>
+        <p class="muted wrap-any" id="rt-status" role="status"></p>
+        <div id="rt-out"></div>
+      </div>
     </section>
     <section id="view-graph" class="view" role="tabpanel" aria-labelledby="h-graph" hidden>
       <h2 id="h-graph" tabindex="-1">Finding explorer</h2>

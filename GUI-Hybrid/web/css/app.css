@@ -619,6 +619,16 @@ tr.frow.selected { background: var(--row-selected); }
 .pc-table th { background: var(--input-bg); position: sticky; top: 0; }
 .dep-high td { color: #ff8c8c; background: rgba(128, 32, 32, 0.35); }
 .dep-med td { color: #ffdc50; background: rgba(112, 96, 16, 0.3); }
+.rt-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.rt-grid .btn { font-size: 0.8rem; border-left-width: 3px; border-left-style: solid; }
+.rt-k-proc { border-left-color: #6a6a70; }
+.rt-k-sys { border-left-color: #2f74a6; }
+.rt-k-path { border-left-color: #3a7d44; }
+.rt-k-trace { border-left-color: #d68910; }
+.rt-k-mem { border-left-color: #26a69a; }
+.rt-k-clipboard { border-left-color: #00bcd4; }
+.rt-block { margin: 10px 0; padding-top: 6px; border-top: 1px solid var(--border); }
+.rt-block h4 { display: inline; margin: 0; }
 .dc-result .dc-sig { display: block; color: var(--accent-text); font-size: 0.8rem; }
 .dc-result .dc-line {
   display: block; margin-top: 2px; font-family: Consolas, "Cascadia Mono", monospace;

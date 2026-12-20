@@ -1602,6 +1602,87 @@ function Get-HybridAiFinding {
 
 # Runs one engine AI command off the WinForms thread with the page's AI settings.
 # Returns a ticket; the text follows in an 'aiReply' event.
+# Server-authoritative runtime-check catalog. The page sends only an id; the cmdlet it maps
+# to is chosen here, never supplied by the client. Read-only checks only: the gated ACTIVE
+# tools (GUI unlock, pipe probe, memory flag-flip, input fuzz) are deliberately not exposed
+# on the bridge, so Hybrid stays discovery-only.
+function Get-HybridRuntimeMap {
+    $m = [ordered]@{}
+    $m['loaded-modules']    = @{ Fn = 'Test-TcpkLoadedModulePaths';      Kind = 'proc'; Title = 'Loaded modules' }
+    $m['module-signatures'] = @{ Fn = 'Test-TcpkLoadedModuleSignatures'; Kind = 'proc'; Title = 'Module signatures' }
+    $m['listening-ports']   = @{ Fn = 'Test-TcpkListeningPorts';         Kind = 'proc'; Title = 'Listening ports' }
+    $m['process-token']     = @{ Fn = 'Test-TcpkProcessToken';           Kind = 'proc'; Title = 'Process token' }
+    $m['mitigations']       = @{ Fn = 'Test-TcpkProcessMitigations';     Kind = 'proc'; Title = 'Mitigations' }
+    $m['process-dacl']      = @{ Fn = 'Test-TcpkProcessDacl';            Kind = 'proc'; Title = 'Process DACL' }
+    $m['env-secrets']       = @{ Fn = 'Test-TcpkProcessEnvSecrets';      Kind = 'proc'; Title = 'Env secrets' }
+    $m['mem-secrets']       = @{ Fn = 'Test-TcpkMemorySecrets';          Kind = 'mem';  Title = 'Memory secrets' }
+    $m['child-procs']       = @{ Fn = 'Test-TcpkChildProcesses';         Kind = 'proc'; Title = 'Child processes' }
+    $m['handles']           = @{ Fn = 'Test-TcpkHandleEnumeration';      Kind = 'proc'; Title = 'Handles' }
+    $m['windows']           = @{ Fn = 'Test-TcpkWindowEnumeration';      Kind = 'proc'; Title = 'Windows' }
+    $m['gui-inspector']     = @{ Fn = 'Test-TcpkGuiInspector';           Kind = 'proc'; Title = 'GUI inspector' }
+    $m['memory-dump']       = @{ Fn = 'Test-TcpkMemoryDump';             Kind = 'proc'; Title = 'Memory dump' }
+    $m['dll-hijack-trace']  = @{ Fn = 'Test-TcpkDllSearchTrace';         Kind = 'trace'; Title = 'DLL hijack trace' }
+    $m['named-pipes']       = @{ Fn = 'Test-TcpkNamedPipes';             Kind = 'sys';  Title = 'Named pipes' }
+    $m['pipe-dacls']        = @{ Fn = 'Test-TcpkNamedPipeDacl';          Kind = 'sys';  Title = 'Pipe DACLs' }
+    $m['alpc-mailslots']    = @{ Fn = 'Test-TcpkMailslotsAlpc';          Kind = 'sys';  Title = 'ALPC / mailslots' }
+    $m['com-objects']       = @{ Fn = 'Test-TcpkComObjects';             Kind = 'path'; Title = 'COM objects' }
+    $m['named-objects']     = @{ Fn = 'Test-TcpkNamedObjects';           Kind = 'path'; Title = 'Named objects' }
+    $m['rpc-surface']       = @{ Fn = 'Test-TcpkRpcSurface';             Kind = 'path'; Title = 'RPC surface' }
+    $m['win-messages']      = @{ Fn = 'Test-TcpkWindowMessages';         Kind = 'proc'; Title = 'Window messages' }
+    $m['shared-mem']        = @{ Fn = 'Test-TcpkSharedMemoryDacl';       Kind = 'proc'; Title = 'Shared memory' }
+    $m['memory-regions']    = @{ Fn = 'Test-TcpkMemoryRegions';          Kind = 'proc'; Title = 'Memory regions' }
+    $m['thread-dacls']      = @{ Fn = 'Test-TcpkThreadDacl';             Kind = 'proc'; Title = 'Thread DACLs' }
+    $m['token-dacl']        = @{ Fn = 'Test-TcpkTokenDacl';              Kind = 'proc'; Title = 'Token DACL' }
+    $m['virtualization']    = @{ Fn = 'Test-TcpkProcessVirtualization';  Kind = 'proc'; Title = 'Virtualization' }
+    $m['handle-dacls']      = @{ Fn = 'Test-TcpkHandleDacl';             Kind = 'proc'; Title = 'Handle DACLs' }
+    $m['thread-start']      = @{ Fn = 'Test-TcpkThreadStart';            Kind = 'proc'; Title = 'Thread start' }
+    $m['service-dll']       = @{ Fn = 'Test-TcpkServiceDll';             Kind = 'path'; Title = 'Service DLL' }
+    $m['appinit-dlls']      = @{ Fn = 'Test-TcpkAppInitDlls';            Kind = 'path'; Title = 'AppInit DLLs' }
+    $m['load-points']       = @{ Fn = 'Test-TcpkRegistryLoadPoints';     Kind = 'path'; Title = 'Load points' }
+    $m['installer-dll']     = @{ Fn = 'Test-TcpkInstallerPlanting';      Kind = 'path'; Title = 'Installer DLL' }
+    $m['jni-native']        = @{ Fn = 'Test-TcpkJavaNativeLoad';         Kind = 'path'; Title = 'JNI native' }
+    $m['clipboard']         = @{ Fn = 'Test-TcpkClipboardSecrets';       Kind = 'clipboard'; Title = 'Clipboard' }
+    return $m
+}
+# One runtime check in a background runspace. The trace check needs Enable-TcpkExploit first
+# (ETW, admin). Everything else is a single read-only Test-Tcpk* call. Returns findings JSON
+# on the aiReply ticket channel, like the other jobs.
+function Start-HybridRuntimeJob {
+    param($Context, [string]$Fn, [string]$Kind, [string]$Target = '', [int]$Seconds = 30)
+    if (!$Context.EnrichModulePath) { throw 'the TCPK engine is not available' }
+    if ($Context.AiReplies.Count -ge 3 -or $Context.EnrichParked.Count -ge 3) { throw 'Other requests are still running. Try again shortly.' }
+    $ps = [PowerShell]::Create()
+    try {
+        [void]$ps.AddScript({
+            param($modulePath, $fn, $kind, $target, $seconds)
+            Import-Module $modulePath -ErrorAction Stop | Out-Null
+            try {
+                $findings = & (Get-Module TCPK) {
+                    param($fn, $kind, $target, $seconds)
+                    if ($kind -eq 'trace') { try { Enable-TcpkExploit -Acknowledge | Out-Null } catch {} }
+                    $p = @{}
+                    switch ($kind) {
+                        'proc'      { $p['ProcessName'] = $target }
+                        'mem'       { $p['ProcessName'] = $target; $p['MaxScanMB'] = 48 }
+                        'trace'     { $p['ProcessName'] = $target; $p['Seconds'] = $seconds }
+                        'clipboard' { $p['DurationSec'] = $seconds; if ($target) { $p['ProcessName'] = $target } }
+                        'path'      { $p['Path'] = $target }
+                        'sys'       { }
+                    }
+                    @(& $fn @p)
+                } $fn $kind $target $seconds
+                $arr = @($findings | Where-Object { $_ } | ForEach-Object { [ordered]@{ Severity = "$($_.Severity)"; RuleId = "$($_.RuleId)"; Title = "$($_.Title)"; Evidence = "$($_.Evidence)"; Fix = "$($_.Fix)" } })
+                @{ ok = $true; text = (ConvertTo-Json -InputObject ([ordered]@{ findings = @($arr); count = @($arr).Count }) -Depth 8 -Compress) }
+            } catch { @{ ok = $false; text = [string]$_.Exception.Message } }
+        }).AddArgument($Context.EnrichModulePath).AddArgument($Fn).AddArgument($Kind).AddArgument($Target).AddArgument($Seconds)
+        $async = $ps.BeginInvoke()
+    } catch { $ps.Dispose(); throw 'Unable to start the request.' }
+    $job = @{ Ticket = [guid]::NewGuid().ToString('N'); Start = [datetime]::UtcNow; PowerShell = $ps; Runspace = $null; Async = $async; Disposed = $false; Key = $null }
+    $Context.AiReplies.Add($job)
+    if ($Context.OnEnrichStarted -is [scriptblock]) { & $Context.OnEnrichStarted $job }
+    return @{ ticket = $job.Ticket }
+}
+
 # Bounded breadth walk for PE files (.exe/.dll) under a folder, for the dependency walker.
 # Caps files and directories so a huge tree cannot stall the UI thread.
 function Get-HybridPeFiles {
@@ -2849,6 +2930,40 @@ function Get-HybridHandlerTable {
         $p = Assert-HybridTargetPath $a['path']
         $d = if ($a.ContainsKey('depth')) { [int]$a['depth'] } else { 3 }
         return (Start-HybridAiReply -Context $ctx -CmdArgs $a -Command 'Get-TcpkDependencyTree' -Params @{ Path = $p; MaxDepth = $d } -AsJson -NoAi)
+    }
+    $h['runtimeCatalog'] = {
+        param($a, $ctx)
+        $map = Get-HybridRuntimeMap
+        $list = New-Object System.Collections.Generic.List[object]
+        foreach ($id in $map.Keys) {
+            $sp = $map[$id]
+            $list.Add([ordered]@{
+                id           = $id
+                title        = $sp.Title
+                kind         = $sp.Kind
+                needsProcess = ($sp.Kind -eq 'proc' -or $sp.Kind -eq 'mem' -or $sp.Kind -eq 'trace')
+                needsPath    = ($sp.Kind -eq 'path')
+                timed        = ($sp.Kind -eq 'trace' -or $sp.Kind -eq 'clipboard')
+            })
+        }
+        return [ordered]@{ checks = @($list.ToArray()) }
+    }
+    $h['runtimeCheck'] = {
+        param($a, $ctx)
+        $map = Get-HybridRuntimeMap
+        $id = [string]$a['check']
+        if (-not $map.Contains($id)) { throw 'unknown runtime check' }
+        $sp = $map[$id]
+        $kind = [string]$sp.Kind
+        $seconds = if ($a.ContainsKey('seconds')) { [int]$a['seconds'] } else { 30 }
+        $target = [string]$a['target']
+        if ($kind -eq 'path') {
+            $target = Assert-HybridTargetPath $target
+        } elseif ($kind -eq 'proc' -or $kind -eq 'mem' -or $kind -eq 'trace') {
+            if (-not $target) { throw 'a process name is required for this check' }
+            if ($target.Length -gt 260) { throw 'process name too long' }
+        }
+        return (Start-HybridRuntimeJob -Context $ctx -Fn ([string]$sp.Fn) -Kind $kind -Target $target -Seconds $seconds)
     }
     return $h
 }

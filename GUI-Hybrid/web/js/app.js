@@ -1209,6 +1209,7 @@
       if (name === 'report') { renderReportView(); }
       if (name === 'exploits') { renderExploits(); }
       if (name === 'procmon') { renderProcmon(); }
+      if (name === 'runtime') { rtInit(); }
       var tab = byId('nav-' + name);
       if (tab.scrollIntoView) { tab.scrollIntoView({ block: 'nearest' }); }
       renderSavedView(name);
@@ -3187,6 +3188,91 @@
       });
     }
 
+    // ------------------------------------------------------------ live runtime checks
+    // Read-only runtime checks against a live process / the system / a target folder. The check
+    // catalog and the id -> cmdlet map are server-authoritative (runtimeCatalog); the page sends
+    // only an id. Each check runs in a background runspace and streams findings to the console
+    // on the aiReply ticket. Gated active tools are not on the bridge. Windows only.
+    var rt = { proc: '', target: '', catalog: [], inited: false, running: false };
+    function rtInit() {
+      if (rt.inited) { return; }
+      rt.inited = true;
+      rtRefresh();
+      bridge.request('runtimeCatalog', {}).then(function (d) {
+        rt.catalog = (d && d.checks) || [];
+        rtBuildButtons();
+      }, function (err) { R.setText(byId('rt-status'), 'Could not load checks. ' + errText(err)); });
+    }
+    function rtBuildButtons() {
+      var box = byId('rt-buttons');
+      if (!rt.catalog.length) { R.replace(box, h('p', { className: 'muted' }, 'No checks available.')); return; }
+      var btns = rt.catalog.map(function (c) {
+        var b = h('button', { type: 'button', className: 'btn rt-k-' + str(c.kind), title: str(c.kind) + (c.timed ? ' (timed)' : '') }, str(c.title));
+        b.addEventListener('click', function () { rtRunOne(c, true, null); });
+        return b;
+      });
+      R.replace.apply(R, [box].concat(btns));
+    }
+    function rtRefresh() {
+      R.setText(byId('rt-status'), 'Listing processes...');
+      bridge.request('procList', {}).then(function (d) {
+        var procs = (d && d.processes) || [];
+        var sel = byId('rt-proc');
+        var cur = rt.proc;
+        R.replace(sel, h('option', { value: '' }, '(pick a process -- ' + procs.length + ')'));
+        procs.forEach(function (p) {
+          var name = str(p.name);
+          sel.appendChild(h('option', { value: name }, name + ' (' + str(p.pid) + ')'));
+        });
+        if (cur) { sel.value = cur; }
+        R.setText(byId('rt-status'), procs.length + ' process(es). Pick one, then click a check.');
+      }, function (err) { R.setText(byId('rt-status'), errText(err)); });
+    }
+    function rtSec() { return Math.max(5, Math.min(300, parseInt(byId('rt-sec').value, 10) || 30)); }
+    function rtAppend(title, summary, findings) {
+      var kids = [h('h4', {}, title + '  '), h('span', { className: 'muted' }, now_() + '  --  ' + summary)];
+      var sec = h('section', { className: 'rt-block' }, kids);
+      if (findings && findings.length) { sec.appendChild(pcFindingTable(findings)); }
+      byId('rt-out').appendChild(sec);
+    }
+    function now_() { var d = new Date(); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2); }
+    function rtRunOne(c, allowClear, onDone) {
+      if (c.needsProcess && !rt.proc) { R.setText(byId('rt-status'), c.title + ': pick a process first.'); if (allowClear) { rtAppend(str(c.title), 'Skipped: no process selected.', null); } if (onDone) { onDone(); } return; }
+      if (c.needsPath && !rt.target) { R.setText(byId('rt-status'), c.title + ': choose a target folder first.'); if (allowClear) { rtAppend(str(c.title), 'Skipped: no target folder.', null); } if (onDone) { onDone(); } return; }
+      if (allowClear && byId('rt-clear').checked) { R.clear(byId('rt-out')); }
+      var target = c.needsPath ? rt.target : (c.needsProcess ? rt.proc : '');
+      var sec = rtSec();
+      R.setText(byId('rt-status'), 'Running ' + str(c.title) + (c.timed ? ' (' + sec + 's -- exercise the app now)' : '') + '...');
+      sendTicketed('runtimeCheck', { check: str(c.id), target: target, seconds: sec }, function (text) {
+        if (/^Error:/.test(text)) { rtAppend(str(c.title), text, null); R.setText(byId('rt-status'), str(c.title) + ': ' + text); if (onDone) { onDone(); } return; }
+        var d; try { d = JSON.parse(text); } catch (e) { rtAppend(str(c.title), 'Could not parse output.', null); if (onDone) { onDone(); } return; }
+        var fnd = (d && d.findings) || [];
+        rtAppend(str(c.title), fnd.length + ' finding' + (fnd.length === 1 ? '' : 's'), fnd);
+        R.setText(byId('rt-status'), str(c.title) + ': ' + fnd.length + ' finding' + (fnd.length === 1 ? '' : 's') + '.');
+        if (onDone) { onDone(); }
+      });
+    }
+    function rtRunAll() {
+      if (rt.running) { return; }
+      var queue = rt.catalog.filter(function (c) { return !c.timed && (c.kind === 'sys' || (c.needsProcess && rt.proc) || (c.needsPath && rt.target)); });
+      if (!queue.length) { R.setText(byId('rt-status'), 'Nothing to run. Pick a process and/or a target folder first.'); return; }
+      if (byId('rt-clear').checked) { R.clear(byId('rt-out')); }
+      rt.running = true;
+      var i = 0;
+      function next() {
+        if (i >= queue.length) { rt.running = false; R.setText(byId('rt-status'), 'Run all complete (' + queue.length + ' checks).'); return; }
+        var c = queue[i++];
+        rtRunOne(c, false, next);
+      }
+      R.setText(byId('rt-status'), 'Running ' + queue.length + ' read-only checks in sequence...');
+      next();
+    }
+    function rtBrowse() {
+      bridge.request('pickTarget', { kind: 'folder' }).then(function (d) {
+        if (d && typeof d.path === 'string' && d.path) { rt.target = d.path; R.setText(byId('rt-target'), d.path); }
+      }, function (err) { R.setText(byId('rt-status'), 'Could not choose. ' + errText(err)); });
+    }
+
     // ------------------------------------------------------------ DLL dependency walker
     // Interactive, independent of any run: pick a PE (or scan a folder for one), build the
     // recursive import tree via Get-TcpkDependencyTree, and flag hijack risk. Lives beside the
@@ -3365,6 +3451,11 @@
     byId('dep-build').addEventListener('click', depBuild);
     byId('dep-all').addEventListener('click', function () { depSetFilter('all'); });
     byId('dep-risk').addEventListener('click', function () { depSetFilter('risk'); });
+    byId('rt-refresh').addEventListener('click', rtRefresh);
+    byId('rt-browse').addEventListener('click', rtBrowse);
+    byId('rt-proc').addEventListener('change', function () { rt.proc = byId('rt-proc').value; });
+    byId('rt-runall').addEventListener('click', rtRunAll);
+    byId('rt-copy').addEventListener('click', function () { copyText(byId('rt-out').textContent || '', byId('rt-status')); });
     byId('dc-type-filter').addEventListener('input', function () { dcFillTypes(byId('dc-type-filter').value); });
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });

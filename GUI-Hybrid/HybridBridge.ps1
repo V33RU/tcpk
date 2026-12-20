@@ -260,6 +260,12 @@ function Get-HybridCommandSpec {
             path  = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
             depth = @{ Type = 'int'; Required = $false; Default = 3; Min = 1; Validator = { param($v) ($v -ge 1 -and $v -le 6) }; Problem = 'depth must be 1 to 6' }
         }
+        runtimeCatalog = @{}
+        runtimeCheck = @{
+            check   = @{ Type = 'string'; Required = $true; Validator = { param($v) $v -match '^[a-z][a-z0-9-]{0,40}$' }; Problem = 'invalid check id' }
+            target  = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) ($v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid target' }
+            seconds = @{ Type = 'int'; Required = $false; Default = 30; Min = 5; Validator = { param($v) ($v -ge 5 -and $v -le 300) }; Problem = 'trace seconds must be 5 to 300' }
+        }
         getFindings = @{
             run = $run
         }
