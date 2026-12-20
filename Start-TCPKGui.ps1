@@ -3548,6 +3548,7 @@ function Get-GuiHexStrings([string]$path, [int]$min, [string]$filter, [string]$k
     $hits = New-Object System.Collections.Generic.List[object]
     $seen = @{}
     $total = 0
+    $scanErr = ''
     $chunk = 16MB; $ov = 64KB
     $fs = $null
     try {
@@ -3569,6 +3570,7 @@ function Get-GuiHexStrings([string]$path, [int]$min, [string]$filter, [string]$k
             if ($kind -eq 'both' -or $kind -eq 'ascii') {
                 foreach ($m in ([regex]::Matches($text, "[\x20-\x7E]{$min,}"))) {
                     $abs = $pos + $m.Index
+                    if ($pos -gt 0 -and $m.Index -lt $ov) { continue }   # already scanned in the previous chunk overlap; avoids a duplicate mid-string row
                     if ($seen.ContainsKey("a$abs")) { continue }
                     $v = $m.Value
                     if ($flt -and $v.IndexOf($flt, $cmp) -lt 0) { continue }
@@ -3580,6 +3582,7 @@ function Get-GuiHexStrings([string]$path, [int]$min, [string]$filter, [string]$k
             if ($kind -eq 'both' -or $kind -eq 'wide') {
                 foreach ($m in ([regex]::Matches($text, "(?:[\x20-\x7E]\x00){$min,}"))) {
                     $abs = $pos + $m.Index
+                    if ($pos -gt 0 -and $m.Index -lt $ov) { continue }
                     if ($seen.ContainsKey("w$abs")) { continue }
                     $v = [System.Text.Encoding]::Unicode.GetString($buf, $m.Index, $m.Length)
                     if ($flt -and $v.IndexOf($flt, $cmp) -lt 0) { continue }
@@ -3592,9 +3595,10 @@ function Get-GuiHexStrings([string]$path, [int]$min, [string]$filter, [string]$k
             $pos += $chunk
         }
     } catch {
+        $scanErr = "$($_.Exception.Message)"
     } finally { if ($fs) { $fs.Dispose() } }
     $items = @($hits | Sort-Object offset)
-    return @{ items = $items; total = $total; capped = [bool]($total -gt $items.Count) }
+    return @{ items = $items; total = $total; capped = [bool]($total -gt $items.Count); partial = [bool]$scanErr }
 }
 function _HexStrCat([string]$v) {
     if ($v -match '(?i)https?://|ftp://') {
@@ -3657,7 +3661,7 @@ function Do-GuiHexStrings {
         [void]$lvHexStr.Items.Add($it)
     }
     $lvHexStr.EndUpdate()
-    $lblHexSInfo.Text = "$($r.total) match$(if($r.total -eq 1){''}else{'es'})$(if($r.capped){" (showing first $($r.items.Count))"}else{''})"
+    $lblHexSInfo.Text = "$($r.total) match$(if($r.total -eq 1){''}else{'es'})$(if($r.capped){" (showing first $($r.items.Count))"}else{''})$(if($r.partial){' (scan incomplete)'}else{''})"
 }
 function Load-GuiHex([int64]$off) {
     $p = $txtHexPath.Text.Trim(); if (-not $p) { $lblHex.Text = 'enter a file path'; return }
@@ -3809,7 +3813,12 @@ function Do-GuiXorScan([string]$path, [int64]$offset, [int]$length, [int]$minStr
     $readLen = [int][Math]::Min([int64]$length, $total - $offset)
     $buf = New-Object 'byte[]' $readLen
     $fsr = [IO.File]::OpenRead($path)
-    try { [void]$fsr.Seek($offset, 'Begin'); [void]$fsr.Read($buf, 0, $readLen) } finally { $fsr.Dispose() }
+    try {
+        [void]$fsr.Seek($offset, 'Begin')
+        $got = 0
+        while ($got -lt $readLen) { $rd = $fsr.Read($buf, $got, $readLen - $got); if ($rd -le 0) { break }; $got += $rd }
+    } finally { $fsr.Dispose() }
+    $readLen = $got   # scan only the bytes actually read; a short read must not leave a zero tail scanned as data
     $hits = New-Object System.Collections.Generic.List[object]
     for ($key = 1; $key -lt 256; $key++) {
         $run = 0; $runStart = 0
@@ -3841,7 +3850,7 @@ function Get-GuiFileHashes([string]$path) {
 }
 function Get-GuiByteFrequency([string]$path) {
     if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
-    $counts = New-Object 'int[]' 256; $buf = New-Object 'byte[]' 65536; $total = [int64]0
+    $counts = New-Object 'long[]' 256; $buf = New-Object 'byte[]' 65536; $total = [int64]0
     $fs = [IO.File]::OpenRead($path)
     try { while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) { for ($i = 0; $i -lt $n; $i++) { $counts[$buf[$i]]++ }; $total += $n } } finally { $fs.Dispose() }
     [pscustomobject]@{ Counts = $counts; Total = $total }
@@ -4646,6 +4655,18 @@ $txtHex.ContextMenuStrip = $hexCtxMenu
 $hexCenter.Controls.Add($txtHex); $txtHex.BringToFront()
 $hexBody.Controls.Add($hexCenter); $hexCenter.BringToFront()
 $tabHex.Controls.Add($hexBody); $hexBody.BringToFront()
+# Clear per-file analysis views so a newly loaded file never shows the previous file's byte
+# map, PE section list, or pattern table (their click targets are file offsets that do not
+# apply to the new file). Guarded so a partially-built UI never blocks a load.
+function Reset-HexAnalysisViews {
+    if ($script:MapBmp) { try { $script:MapBmp.Dispose() } catch { } }
+    $script:MapBmp = $null; $script:MapData = $null
+    try { $lblMapInfo.Text = 'Whole file. Click a pixel to jump there.'; $pnlMapCanvas.Invalidate() } catch { }
+    try { $lvHexPe.Items.Clear(); $lvHexPeImp.Items.Clear(); $lblPeInfo.Text = '' } catch { }
+    try { $lvHexPat.Items.Clear() } catch { }
+    try { $lvHexFreq.Items.Clear(); $lblFreqInfo.Text = '' } catch { }
+}
+
 # --- Event handlers ---
 $btnHexBrowse.Add_Click({
     $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Filter = "All files (*.*)|*.*"
@@ -4656,6 +4677,7 @@ $btnHexLoad.Add_Click({
     $script:HexDiffPath = ''; $btnHexDiff.Text = 'Diff...'; $btnHexDiff.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
     $btnHexPe.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60); $btnHexHash.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60)
     $btnHexStrTog.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60); $pnlStrWrap.Visible = $false
+    Reset-HexAnalysisViews
     Load-GuiHex 0
     $lp = $txtHexPath.Text.Trim()
     if ($lp -and (Test-Path -LiteralPath $lp -PathType Leaf)) {
@@ -4919,20 +4941,29 @@ $lvHexBmk.Add_Click({
         Do-GuiHexInspect ([int64]$lvHexBmk.SelectedItems[0].Tag)
     }
 })
+# Read the current hex page for a copy action, guarding a file that was deleted or moved
+# after load (OpenRead would otherwise throw unhandled out of the click handler).
+function Read-HexCopyPage {
+    $p = $script:HexPath; if (-not $p) { return $null }
+    try {
+        $buf = New-Object 'byte[]' $script:HexPageSize
+        $fs = [IO.File]::OpenRead($p)
+        try { [void]$fs.Seek($script:HexOffset, 'Begin'); $n = $fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+        return @{ buf = $buf; n = $n }
+    } catch { $lblHex.Text = "copy failed: $(("$($_.Exception.Message)" -split "`n")[0])"; return $null }
+}
 # Context menu: copy as hex string
 $hexCtxCopyHex.Add_Click({
-    $p = $script:HexPath; if (-not $p) { return }
-    $buf = New-Object 'byte[]' $script:HexPageSize
-    $fs = [IO.File]::OpenRead($p); try { [void]$fs.Seek($script:HexOffset, 'Begin'); $n = $fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+    $d = Read-HexCopyPage; if (-not $d) { return }
+    $buf = $d.buf; $n = $d.n
     $sb = New-Object System.Text.StringBuilder ($n * 2)
     for ($i = 0; $i -lt $n; $i++) { [void]$sb.AppendFormat('{0:x2}', $buf[$i]) }
     [System.Windows.Forms.Clipboard]::SetText($sb.ToString()); $lblHex.Text = "$n bytes copied as hex string"
 })
 # Context menu: copy as C array
 $hexCtxCopyC.Add_Click({
-    $p = $script:HexPath; if (-not $p) { return }
-    $buf = New-Object 'byte[]' $script:HexPageSize
-    $fs = [IO.File]::OpenRead($p); try { [void]$fs.Seek($script:HexOffset, 'Begin'); $n = $fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+    $d = Read-HexCopyPage; if (-not $d) { return }
+    $buf = $d.buf; $n = $d.n
     $sb = New-Object System.Text.StringBuilder; [void]$sb.Append("unsigned char buf[$n] = {`r`n    ")
     for ($i = 0; $i -lt $n; $i++) {
         [void]$sb.AppendFormat('0x{0:x2}', $buf[$i])
@@ -4944,9 +4975,8 @@ $hexCtxCopyC.Add_Click({
 })
 # Context menu: copy as Python bytes
 $hexCtxCopyPy.Add_Click({
-    $p = $script:HexPath; if (-not $p) { return }
-    $buf = New-Object 'byte[]' $script:HexPageSize
-    $fs = [IO.File]::OpenRead($p); try { [void]$fs.Seek($script:HexOffset, 'Begin'); $n = $fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+    $d = Read-HexCopyPage; if (-not $d) { return }
+    $buf = $d.buf; $n = $d.n
     $sb = New-Object System.Text.StringBuilder; [void]$sb.Append("buf = b'")
     for ($i = 0; $i -lt $n; $i++) { [void]$sb.AppendFormat('\x{0:x2}', $buf[$i]) }
     [void]$sb.Append("'")
@@ -4954,9 +4984,8 @@ $hexCtxCopyPy.Add_Click({
 })
 # Context menu: copy as PS byte[]
 $hexCtxCopyPs.Add_Click({
-    $p = $script:HexPath; if (-not $p) { return }
-    $buf = New-Object 'byte[]' $script:HexPageSize
-    $fs = [IO.File]::OpenRead($p); try { [void]$fs.Seek($script:HexOffset, 'Begin'); $n = $fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
+    $d = Read-HexCopyPage; if (-not $d) { return }
+    $buf = $d.buf; $n = $d.n
     $sb = New-Object System.Text.StringBuilder; [void]$sb.Append('[byte[]]@(')
     for ($i = 0; $i -lt $n; $i++) {
         [void]$sb.AppendFormat('0x{0:x2}', $buf[$i])
@@ -4972,13 +5001,14 @@ $hexCtxBmk.Add_Click({
     $script:HexBookmarks.Add([pscustomobject]@{ Offset = $off; Note = "0x$([Convert]::ToString($off, 16))" })
     $it = New-Object System.Windows.Forms.ListViewItem("0x$([Convert]::ToString($off, 16))")
     [void]$it.SubItems.Add("0x$([Convert]::ToString($off, 16))"); $it.Tag = $off; [void]$lvHexBmk.Items.Add($it)
+    $lblBmkInfo.Text = "$($script:HexBookmarks.Count) bookmark$(if($script:HexBookmarks.Count -ne 1){'s'})"
     $lblHex.Text = "Bookmarked offset 0x$([Convert]::ToString($off, 16))"
 })
 
 # Wire the Asar "Hex view" button (created in the Asar top row) now that the Hex tab exists.
 $btnAsarHex.Add_Click({
     if (-not $script:AsarLastFull) { $lblAsar.Text = "Select a file first, then Hex view."; return }
-    $txtHexPath.Text = $script:AsarLastFull; $tabs.SelectedTab = $tabHex; Load-GuiHex 0
+    $txtHexPath.Text = $script:AsarLastFull; $tabs.SelectedTab = $tabHex; Reset-HexAnalysisViews; Load-GuiHex 0
 })
 
 # ================= TAB: DLL Decompiler (.NET assembly browser) =================
