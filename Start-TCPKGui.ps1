@@ -5089,12 +5089,13 @@ $decCodeBox = New-Object System.Windows.Forms.Panel; $decCodeBox.Dock = 'Fill'; 
 $decCodeBar = New-Object System.Windows.Forms.Panel; $decCodeBar.Dock = 'Top'; $decCodeBar.Height = 30
 $btnDecIl = New-Object System.Windows.Forms.Button; $btnDecIl.Text = 'IL'; $btnDecIl.Location = New-Object System.Drawing.Point(0, 2); $btnDecIl.Size = New-Object System.Drawing.Size(60, 24)
 $btnDecCs = New-Object System.Windows.Forms.Button; $btnDecCs.Text = 'Decompile C#'; $btnDecCs.Location = New-Object System.Drawing.Point(66, 2); $btnDecCs.Size = New-Object System.Drawing.Size(120, 24)
-$btnDecSearch = New-Object System.Windows.Forms.Button; $btnDecSearch.Text = 'Search Code'; $btnDecSearch.Location = New-Object System.Drawing.Point(192, 2); $btnDecSearch.Size = New-Object System.Drawing.Size(104, 24)
-$btnDecClear = New-Object System.Windows.Forms.Button; $btnDecClear.Text = 'Clear highlights'; $btnDecClear.Location = New-Object System.Drawing.Point(302, 2); $btnDecClear.Size = New-Object System.Drawing.Size(120, 24); $btnDecClear.Enabled = $false
-$btnDecHex = New-Object System.Windows.Forms.Button; $btnDecHex.Text = 'Open in Hex'; $btnDecHex.Location = New-Object System.Drawing.Point(428, 2); $btnDecHex.Size = New-Object System.Drawing.Size(104, 24); $btnDecHex.Enabled = $false
-$chkDecWrap = New-Object System.Windows.Forms.CheckBox; $chkDecWrap.Text = 'Wrap'; $chkDecWrap.Checked = $true; $chkDecWrap.Location = New-Object System.Drawing.Point(540, 5); $chkDecWrap.Size = New-Object System.Drawing.Size(60, 20)
-$lblDecCodeHint = New-Object System.Windows.Forms.Label; $lblDecCodeHint.Text = 'IL via Mono.Cecil; C# via bundled ILSpy engine (no install). Native PE shows analysis, not IL.'; $lblDecCodeHint.Location = New-Object System.Drawing.Point(606, 2); $lblDecCodeHint.Size = New-Object System.Drawing.Size(560, 24); $lblDecCodeHint.TextAlign = 'MiddleLeft'
-$decCodeBar.Controls.Add($btnDecIl); $decCodeBar.Controls.Add($btnDecCs); $decCodeBar.Controls.Add($btnDecSearch); $decCodeBar.Controls.Add($btnDecClear); $decCodeBar.Controls.Add($btnDecHex); $decCodeBar.Controls.Add($chkDecWrap); $decCodeBar.Controls.Add($lblDecCodeHint)
+$btnDecSearch = New-Object System.Windows.Forms.Button; $btnDecSearch.Text = 'Search'; $btnDecSearch.Location = New-Object System.Drawing.Point(192, 2); $btnDecSearch.Size = New-Object System.Drawing.Size(72, 24)
+$btnDecClear = New-Object System.Windows.Forms.Button; $btnDecClear.Text = 'Clear'; $btnDecClear.Location = New-Object System.Drawing.Point(270, 2); $btnDecClear.Size = New-Object System.Drawing.Size(64, 24); $btnDecClear.Enabled = $false
+$btnDecHex = New-Object System.Windows.Forms.Button; $btnDecHex.Text = 'Hex'; $btnDecHex.Location = New-Object System.Drawing.Point(340, 2); $btnDecHex.Size = New-Object System.Drawing.Size(56, 24); $btnDecHex.Enabled = $false
+$chkDecWrap = New-Object System.Windows.Forms.CheckBox; $chkDecWrap.Text = 'Wrap'; $chkDecWrap.Checked = $true; $chkDecWrap.Location = New-Object System.Drawing.Point(440, 5); $chkDecWrap.Size = New-Object System.Drawing.Size(56, 20)
+$ttDec = New-Object System.Windows.Forms.ToolTip; $ttDec.AutoPopDelay = 20000
+$ttDec.SetToolTip($btnDecClear, 'Clear highlights'); $ttDec.SetToolTip($btnDecHex, 'Open in Hex'); $ttDec.SetToolTip($btnDecSearch, 'Search decompiled code across all methods')
+$decCodeBar.Controls.Add($btnDecIl); $decCodeBar.Controls.Add($btnDecCs); $decCodeBar.Controls.Add($btnDecSearch); $decCodeBar.Controls.Add($btnDecClear); $decCodeBar.Controls.Add($btnDecHex); $decCodeBar.Controls.Add($chkDecWrap)
 # Staged by Load-DecAssembly when the selection turns out to be native, so the operator can
 # go straight to the bytes instead of retyping the path into the Hex tab.
 $btnDecHex.Add_Click({
@@ -5107,8 +5108,21 @@ $btnDecHex.Add_Click({
 })
 $txtDecCode = New-Object System.Windows.Forms.RichTextBox; $txtDecCode.Dock = 'Fill'; $txtDecCode.ReadOnly = $true; $txtDecCode.Font = New-Object System.Drawing.Font('Consolas', 9.5); $txtDecCode.WordWrap = $true
 $txtDecCode.Text = "Select a type on the left, then a method, to disassemble its IL here." + [Environment]::NewLine + "Click 'Decompile C#' to reconstruct the whole type as readable C# (bundled ILSpy engine, no install)."
+$ttDec.SetToolTip($txtDecCode, 'IL via Mono.Cecil; C# via bundled ILSpy engine (no install). Native PE shows analysis, not IL.')
 $decCodeBox.Controls.Add($txtDecCode); $decCodeBox.Controls.Add($decCodeBar)
 $decMain.Controls.Add($decCodeBox, 2, 0)
+# The code-panel toolbar lives in the 50%-width code column, so its fixed positions ran off
+# the right edge: Wrap clipped and the inline hint sat entirely off-screen. Right-align Wrap
+# to the bar so it stays visible at any width (the hint is now a tooltip on the code view).
+function Update-DecCodeBarLayout {
+    if (-not $decCodeBar) { return }
+    $w = $decCodeBar.ClientSize.Width
+    if ($w -lt 120) { return }
+    $x = [Math]::Max($btnDecHex.Right + 6, $w - $chkDecWrap.Width - 4)
+    $chkDecWrap.Location = New-Object System.Drawing.Point([int]$x, 5)
+}
+$decCodeBar.Add_SizeChanged({ Update-DecCodeBarLayout })
+Update-DecCodeBarLayout
 # Wrap toggle: long IL operand lines (fully-qualified type names) overflow otherwise.
 $chkDecWrap.Add_CheckedChanged({ $txtDecCode.WordWrap = $chkDecWrap.Checked; $txtDecCode.Refresh() })
 # Hover tooltips so cut-off Type / Method names are still fully readable.
@@ -8386,6 +8400,7 @@ function Apply-UiFont {
     Update-PcapLayout
     Update-RtLayout
     Update-HexTopLayout
+    Update-DecCodeBarLayout
 
     # Reflow the three "Filter:" rows. Those labels are AutoSize, so changing the font
     # changes their rendered width, while the textboxes beside them sit at a fixed x. At
