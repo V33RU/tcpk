@@ -1759,35 +1759,43 @@ function Start-HybridPcapJob {
     # 3-job cap, the 900s timeout) so there is no new event type and no separate job table. The
     # worker shells out to the operator's installed tshark via the TCPK pcap functions; it is
     # read-only (dissects a capture, launches nothing, needs no admin).
-    param($Context, [string]$Mode, [string]$Pcap, [string]$Query = '', [switch]$Regex)
+    param($Context, [string]$Mode, [string]$Pcap, [string]$Query = '', [switch]$Regex, [string]$KeylogFile = '', [string]$RsaKeyFile = '', [string]$Protocol = '')
     if (!$Context.EnrichModulePath) { throw 'the TCPK engine is not available' }
     if ($Context.AiReplies.Count -ge 3 -or $Context.EnrichParked.Count -ge 3) { throw 'Other requests are still running. Try again shortly.' }
     $ps = [PowerShell]::Create()
     try {
         [void]$ps.AddScript({
-            param($modulePath, $pcap, $mode, $query, $regex)
+            param($modulePath, $pcap, $mode, $query, $regex, $keylog, $rsa, $protocol)
             Import-Module $modulePath -ErrorAction Stop | Out-Null
             try {
                 if (-not (Test-Path -LiteralPath $pcap -PathType Leaf)) { return @{ ok = $false; text = 'Capture file not found.' } }
+                # TLS decryption keys apply to the review, conversations, TLS tree and search;
+                # the Bluetooth / Zigbee passes do not take them.
+                $dk = @{}
+                if ($keylog) { $dk['KeylogFile'] = $keylog }
+                if ($rsa) { $dk['RsaKeyFile'] = $rsa }
                 if ($mode -eq 'search') {
-                    $hits = if ($regex) { @(Search-TcpkPcapString -Path $pcap -Pattern $query -Regex) } else { @(Search-TcpkPcapString -Path $pcap -Pattern $query) }
+                    $sp = @{ Path = $pcap; Pattern = $query } + $dk
+                    if ($regex) { $sp['Regex'] = $true }
+                    if ($protocol) { $sp['Protocol'] = $protocol }
+                    $hits = @(Search-TcpkPcapString @sp)
                     $out = [ordered]@{ mode = 'search'; search = @($hits) }
                 } else {
                     # Bound the conversation list so a very large capture cannot produce an
                     # unbounded payload; findings / TLS / BT / Zigbee are naturally small.
-                    $convs = @(Get-TcpkPcapConversations -Path $pcap) | Select-Object -First 5000
+                    $convs = @(Get-TcpkPcapConversations -Path $pcap @dk) | Select-Object -First 5000
                     $out = [ordered]@{
                         mode          = 'analyze'
-                        findings      = @(Invoke-TcpkPcapReview -Path $pcap)
+                        findings      = @(Invoke-TcpkPcapReview -Path $pcap @dk)
                         conversations = @($convs)
-                        tls           = @(Get-TcpkPcapTlsTree -Path $pcap)
+                        tls           = @(Get-TcpkPcapTlsTree -Path $pcap @dk)
                         bt            = @(Get-TcpkPcapBtFindings -Path $pcap)
                         zigbee        = @(Get-TcpkPcapZigbeeFindings -Path $pcap)
                     }
                 }
                 @{ ok = $true; text = (ConvertTo-Json -InputObject $out -Depth 8 -Compress) }
             } catch { @{ ok = $false; text = [string]$_.Exception.Message } }
-        }).AddArgument($Context.EnrichModulePath).AddArgument($Pcap).AddArgument($Mode).AddArgument($Query).AddArgument([bool]$Regex)
+        }).AddArgument($Context.EnrichModulePath).AddArgument($Pcap).AddArgument($Mode).AddArgument($Query).AddArgument([bool]$Regex).AddArgument($KeylogFile).AddArgument($RsaKeyFile).AddArgument($Protocol)
         $async = $ps.BeginInvoke()
     } catch { $ps.Dispose(); throw 'Unable to start the request.' }
     $job = @{ Ticket = [guid]::NewGuid().ToString('N'); Start = [datetime]::UtcNow; PowerShell = $ps; Runspace = $null; Async = $async; Disposed = $false; Key = $null }
@@ -2885,12 +2893,22 @@ function Get-HybridHandlerTable {
     $h['pcapAnalyze'] = {
         param($a, $ctx)
         $p = Assert-HybridTargetPath $a['path']
-        return (Start-HybridPcapJob -Context $ctx -Mode 'analyze' -Pcap $p)
+        $kl = if ($a.ContainsKey('keylog') -and [string]$a['keylog']) { Assert-HybridTargetPath $a['keylog'] } else { '' }
+        $rk = if ($a.ContainsKey('rsa') -and [string]$a['rsa']) { Assert-HybridTargetPath $a['rsa'] } else { '' }
+        return (Start-HybridPcapJob -Context $ctx -Mode 'analyze' -Pcap $p -KeylogFile $kl -RsaKeyFile $rk)
     }
     $h['pcapSearch'] = {
         param($a, $ctx)
         $p = Assert-HybridTargetPath $a['path']
-        return (Start-HybridPcapJob -Context $ctx -Mode 'search' -Pcap $p -Query ([string]$a['query']) -Regex:([bool]$a['regex']))
+        $kl = if ($a.ContainsKey('keylog') -and [string]$a['keylog']) { Assert-HybridTargetPath $a['keylog'] } else { '' }
+        $rk = if ($a.ContainsKey('rsa') -and [string]$a['rsa']) { Assert-HybridTargetPath $a['rsa'] } else { '' }
+        $proto = ''
+        if ($a.ContainsKey('protocol') -and [string]$a['protocol']) {
+            $allowed = @('http', 'dns', 'tls', 'smtp', 'ftp', 'ssh', 'btle', 'btl2cap', 'zbee_nwk', 'wpan')
+            if ($allowed -notcontains [string]$a['protocol']) { throw 'unknown protocol filter' }
+            $proto = [string]$a['protocol']
+        }
+        return (Start-HybridPcapJob -Context $ctx -Mode 'search' -Pcap $p -Query ([string]$a['query']) -Regex:([bool]$a['regex']) -KeylogFile $kl -RsaKeyFile $rk -Protocol $proto)
     }
     $h['asarAnalyze'] = {
         param($a, $ctx)

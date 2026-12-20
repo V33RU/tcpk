@@ -2953,7 +2953,7 @@
     // Full capture analysis via the operator's installed tshark. The header-only preview above
     // stays client-side; this path sends the chosen file's PATH to the host, which runs the TCPK
     // pcap functions off the UI thread and answers on the aiReply channel (sendTicketed).
-    var pc = { path: '', data: null, req: 0, sreq: 0, tab: 'findings' };
+    var pc = { path: '', data: null, req: 0, sreq: 0, tab: 'findings', keylog: '', rsa: '' };
     var PC_TABS = ['findings', 'vuln', 'conv', 'tls', 'search', 'bt', 'graph'];
     var PC_SEV_VULN = { CRITICAL: 1, HIGH: 1, MEDIUM: 1 };
     function pcTab(name) {
@@ -3017,6 +3017,17 @@
         h('h3', {}, 'Conversations (' + cs.length + ')'),
         pcTable(['Source', 'Destination', 'Protocol', 'Packets', 'Bytes'], edgeRows));
     }
+    function pcPickKey(which) {
+      bridge.request('pickTarget', { kind: 'file' }).then(function (d) {
+        if (!d || typeof d.path !== 'string' || !d.path) { return; }
+        if (which === 'keylog') { pc.keylog = d.path; R.setText(byId('pc-keylog'), d.path); byId('pc-keylog-clear').hidden = false; }
+        else { pc.rsa = d.path; R.setText(byId('pc-rsa'), d.path); byId('pc-rsa-clear').hidden = false; }
+      }, function (err) { R.setText(byId('pc-status'), 'Could not choose. ' + errText(err)); });
+    }
+    function pcClearKey(which) {
+      if (which === 'keylog') { pc.keylog = ''; R.setText(byId('pc-keylog'), 'No keylog (decrypts all TLS, SSLKEYLOGFILE format).'); byId('pc-keylog-clear').hidden = true; }
+      else { pc.rsa = ''; R.setText(byId('pc-rsa'), 'No RSA key (decrypts RSA-kx TLS only).'); byId('pc-rsa-clear').hidden = true; }
+    }
     function pcBrowse() {
       bridge.request('pickTarget', { kind: 'file' }).then(function (d) {
         if (d && typeof d.path === 'string' && d.path) {
@@ -3032,7 +3043,7 @@
       if (!pc.path) { R.setText(byId('pc-status'), 'Choose a capture file first.'); return; }
       R.setText(byId('pc-status'), 'Analysing (tshark)...');
       var mine = ++pc.req;
-      sendTicketed('pcapAnalyze', { path: pc.path }, function (text) {
+      sendTicketed('pcapAnalyze', { path: pc.path, keylog: pc.keylog, rsa: pc.rsa }, function (text) {
         if (mine !== pc.req) { return; }
         if (/^Error:/.test(text)) { R.setText(byId('pc-status'), text); return; }
         var d; try { d = JSON.parse(text); } catch (e) { R.setText(byId('pc-status'), 'Could not parse analysis output.'); return; }
@@ -3051,7 +3062,7 @@
       R.setText(byId('pc-search-status'), 'Searching...');
       R.clear(byId('pc-search-out'));
       var mine = ++pc.sreq;
-      sendTicketed('pcapSearch', { path: pc.path, query: q, regex: byId('pc-rx').checked }, function (text) {
+      sendTicketed('pcapSearch', { path: pc.path, query: q, regex: byId('pc-rx').checked, protocol: byId('pc-proto').value, keylog: pc.keylog, rsa: pc.rsa }, function (text) {
         if (mine !== pc.sreq) { return; }
         if (/^Error:/.test(text)) { R.setText(byId('pc-search-status'), text); return; }
         var d; try { d = JSON.parse(text); } catch (e) { R.setText(byId('pc-search-status'), 'Could not parse results.'); return; }
@@ -3431,6 +3442,10 @@
     byId('pm-stop').addEventListener('click', function () { pmStop('Stopped.'); });
     byId('pm-copy').addEventListener('click', function () { copyText(byId('pm-out').textContent || '', byId('pm-status'), byId('pm-out')); });
     byId('pc-browse').addEventListener('click', pcBrowse);
+    byId('pc-keylog-btn').addEventListener('click', function () { pcPickKey('keylog'); });
+    byId('pc-keylog-clear').addEventListener('click', function () { pcClearKey('keylog'); });
+    byId('pc-rsa-btn').addEventListener('click', function () { pcPickKey('rsa'); });
+    byId('pc-rsa-clear').addEventListener('click', function () { pcClearKey('rsa'); });
     byId('pc-analyze').addEventListener('click', pcAnalyze);
     byId('pc-search-btn').addEventListener('click', pcSearch);
     byId('pc-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); pcSearch(); } });

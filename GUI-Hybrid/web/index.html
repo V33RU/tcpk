@@ -676,6 +676,16 @@
           <span class="muted wrap-any" id="pc-path">No file chosen.</span>
           <button type="button" class="btn primary" id="pc-analyze" disabled>Analyse capture</button>
         </div>
+        <div class="row">
+          <button type="button" class="btn" id="pc-keylog-btn">TLS keylog...</button>
+          <span class="muted wrap-any" id="pc-keylog">No keylog (decrypts all TLS, SSLKEYLOGFILE format).</span>
+          <button type="button" class="btn" id="pc-keylog-clear" hidden>Clear</button>
+        </div>
+        <div class="row">
+          <button type="button" class="btn" id="pc-rsa-btn">RSA key...</button>
+          <span class="muted wrap-any" id="pc-rsa">No RSA key (decrypts RSA-kx TLS only).</span>
+          <button type="button" class="btn" id="pc-rsa-clear" hidden>Clear</button>
+        </div>
         <p class="muted wrap-any" id="pc-status" role="status"></p>
         <div class="row" id="pc-tabs" role="tablist" aria-label="Analysis views" hidden>
           <button type="button" class="btn toggle" id="pc-tab-findings" data-pc="findings" aria-pressed="true">Findings</button>
@@ -695,6 +705,20 @@
             <label for="pc-q">Find bytes</label>
             <input type="text" id="pc-q" placeholder="string or regex">
             <label><input type="checkbox" id="pc-rx"> Regex</label>
+            <label for="pc-proto">Protocol</label>
+            <select id="pc-proto">
+              <option value="">All</option>
+              <option value="http">http</option>
+              <option value="dns">dns</option>
+              <option value="tls">tls</option>
+              <option value="smtp">smtp</option>
+              <option value="ftp">ftp</option>
+              <option value="ssh">ssh</option>
+              <option value="btle">btle</option>
+              <option value="btl2cap">btl2cap</option>
+              <option value="zbee_nwk">zbee_nwk</option>
+              <option value="wpan">wpan</option>
+            </select>
             <button type="button" class="btn" id="pc-search-btn" disabled>Search</button>
           </div>
           <p class="muted wrap-any" id="pc-search-status" role="status"></p>

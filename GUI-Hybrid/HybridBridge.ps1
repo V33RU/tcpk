@@ -225,12 +225,17 @@ function Get-HybridCommandSpec {
             modFilter = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) $v.Length -le 200 -and $v -notmatch '[\x00-\x1f]' }; Problem = 'invalid module filter' }
         }
         pcapAnalyze = @{
-            path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
+            path   = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
+            keylog = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) ($v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid key file path' }
+            rsa    = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) ($v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid key file path' }
         }
         pcapSearch = @{
-            path  = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
-            query = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Trim().Length -ge 1 -and $v.Length -le 400 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'query must be 1 to 400 characters' }
-            regex = @{ Type = 'bool'; Required = $false; Default = $false }
+            path     = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
+            query    = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Trim().Length -ge 1 -and $v.Length -le 400 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'query must be 1 to 400 characters' }
+            regex    = @{ Type = 'bool'; Required = $false; Default = $false }
+            protocol = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) $v -match '^[a-z_]{2,12}$' }; Problem = 'invalid protocol filter' }
+            keylog   = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) ($v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid key file path' }
+            rsa      = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) ($v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid key file path' }
         }
         asarAnalyze = @{
             path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
