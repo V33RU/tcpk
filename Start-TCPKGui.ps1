@@ -4057,7 +4057,7 @@ $cmbHexMode = New-Object System.Windows.Forms.ComboBox
 $cmbHexMode.Location = New-Object System.Drawing.Point(8, 4); $cmbHexMode.Size = New-Object System.Drawing.Size(140, 22)
 $cmbHexMode.DropDownStyle = 'DropDownList'; $cmbHexMode.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48)
 $cmbHexMode.ForeColor = [System.Drawing.Color]::FromArgb(200, 205, 210); $cmbHexMode.FlatStyle = 'Flat'
-@('Data Inspector', 'PE Map', 'XOR Decode', 'Byte Freq', 'Bookmarks', 'PE Detail', 'Byte Pattern', 'Byte Map') | ForEach-Object { [void]$cmbHexMode.Items.Add($_) }; $cmbHexMode.SelectedIndex = 0
+@('Data Inspector', 'PE Map', 'XOR Decode', 'Byte Freq', 'Bookmarks', 'PE Detail', 'Byte Pattern', 'Byte Map', 'Signatures', 'Decode') | ForEach-Object { [void]$cmbHexMode.Items.Add($_) }; $cmbHexMode.SelectedIndex = 0
 $hexInsHdr.Controls.Add($cmbHexMode)
 $hexInsPanel.Controls.Add($hexInsHdr)
 # Mode A: Data Inspector (default)
@@ -4383,6 +4383,64 @@ $pnlMapCanvas = New-Object System.Windows.Forms.Panel
 $pnlMapCanvas.Dock = 'Fill'; $pnlMapCanvas.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 18)
 $pnlMapMode.Controls.Add($pnlMapCanvas); $pnlMapCanvas.BringToFront()
 $hexInsPanel.Controls.Add($pnlMapMode)
+# Mode I: Signatures (embedded file-type magic scan)
+$pnlSigMode = New-Object System.Windows.Forms.Panel
+$pnlSigMode.Dock = 'Fill'; $pnlSigMode.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $pnlSigMode.Visible = $false
+$hexSigTop = New-Object System.Windows.Forms.Panel
+$hexSigTop.Dock = 'Top'; $hexSigTop.Height = 34; $hexSigTop.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
+$btnSigScan = New-Object System.Windows.Forms.Button
+$btnSigScan.Text = 'Scan file'; $btnSigScan.Location = New-Object System.Drawing.Point(8, 5); $btnSigScan.Size = New-Object System.Drawing.Size(96, 24)
+$btnSigScan.FlatStyle = 'Flat'; $btnSigScan.BackColor = [System.Drawing.Color]::FromArgb(40, 116, 166); $btnSigScan.ForeColor = [System.Drawing.Color]::White
+$hexSigTop.Controls.Add($btnSigScan)
+$lblSigInfo = New-Object System.Windows.Forms.Label
+$lblSigInfo.Text = 'Finds embedded file-type magics anywhere in the file.'; $lblSigInfo.Location = New-Object System.Drawing.Point(112, 9)
+$lblSigInfo.Size = New-Object System.Drawing.Size(320, 16); $lblSigInfo.ForeColor = [System.Drawing.Color]::FromArgb(150, 160, 172)
+$hexSigTop.Controls.Add($lblSigInfo)
+$pnlSigMode.Controls.Add($hexSigTop)
+$lvHexSig = New-Object System.Windows.Forms.ListView
+$lvHexSig.Dock = 'Fill'; $lvHexSig.View = 'Details'; $lvHexSig.FullRowSelect = $true; $lvHexSig.GridLines = $false; $lvHexSig.HeaderStyle = 'Nonclickable'; $lvHexSig.MultiSelect = $false
+$lvHexSig.BackColor = [System.Drawing.Color]::FromArgb(24, 24, 24); $lvHexSig.ForeColor = [System.Drawing.Color]::FromArgb(214, 220, 228); $lvHexSig.Font = New-Object System.Drawing.Font('Consolas', 9)
+[void]$lvHexSig.Columns.Add('Offset', 110); [void]$lvHexSig.Columns.Add('Type (click to jump)', 300)
+$pnlSigMode.Controls.Add($lvHexSig); $lvHexSig.BringToFront()
+$hexInsPanel.Controls.Add($pnlSigMode)
+# Mode J: Decode (CRC/hash + base64/gzip/zlib/hex/utf-8 of a byte range)
+$pnlDecMode = New-Object System.Windows.Forms.Panel
+$pnlDecMode.Dock = 'Fill'; $pnlDecMode.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30); $pnlDecMode.Visible = $false
+$hexDecTop = New-Object System.Windows.Forms.Panel
+$hexDecTop.Dock = 'Top'; $hexDecTop.Height = 94; $hexDecTop.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
+$lblDecOffL = New-Object System.Windows.Forms.Label
+$lblDecOffL.Text = 'offset (hex):'; $lblDecOffL.Location = New-Object System.Drawing.Point(8, 9); $lblDecOffL.Size = New-Object System.Drawing.Size(96, 16); $lblDecOffL.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
+$hexDecTop.Controls.Add($lblDecOffL)
+$txtDecOff = New-Object System.Windows.Forms.TextBox
+$txtDecOff.Location = New-Object System.Drawing.Point(104, 6); $txtDecOff.Size = New-Object System.Drawing.Size(90, 22); $txtDecOff.Font = New-Object System.Drawing.Font('Consolas', 9)
+$txtDecOff.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48); $txtDecOff.ForeColor = [System.Drawing.Color]::White; $txtDecOff.BorderStyle = 'FixedSingle'
+$hexDecTop.Controls.Add($txtDecOff)
+$btnDecCur = New-Object System.Windows.Forms.Button
+$btnDecCur.Text = 'From cursor'; $btnDecCur.Location = New-Object System.Drawing.Point(202, 5); $btnDecCur.Size = New-Object System.Drawing.Size(100, 24)
+$btnDecCur.FlatStyle = 'Flat'; $btnDecCur.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60); $btnDecCur.ForeColor = [System.Drawing.Color]::FromArgb(200, 205, 210)
+$hexDecTop.Controls.Add($btnDecCur)
+$lblDecLenL = New-Object System.Windows.Forms.Label
+$lblDecLenL.Text = 'length:'; $lblDecLenL.Location = New-Object System.Drawing.Point(8, 37); $lblDecLenL.Size = New-Object System.Drawing.Size(96, 16); $lblDecLenL.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
+$hexDecTop.Controls.Add($lblDecLenL)
+$txtDecLen = New-Object System.Windows.Forms.TextBox
+$txtDecLen.Text = '64'; $txtDecLen.Location = New-Object System.Drawing.Point(104, 34); $txtDecLen.Size = New-Object System.Drawing.Size(90, 22); $txtDecLen.Font = New-Object System.Drawing.Font('Consolas', 9)
+$txtDecLen.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48); $txtDecLen.ForeColor = [System.Drawing.Color]::White; $txtDecLen.BorderStyle = 'FixedSingle'
+$hexDecTop.Controls.Add($txtDecLen)
+$cmbDecOp = New-Object System.Windows.Forms.ComboBox
+$cmbDecOp.Location = New-Object System.Drawing.Point(8, 64); $cmbDecOp.Size = New-Object System.Drawing.Size(200, 22); $cmbDecOp.DropDownStyle = 'DropDownList'
+$cmbDecOp.BackColor = [System.Drawing.Color]::FromArgb(45, 45, 48); $cmbDecOp.ForeColor = [System.Drawing.Color]::FromArgb(200, 205, 210); $cmbDecOp.FlatStyle = 'Flat'
+@('CRC32 + hashes', 'Base64 decode', 'Base64 encode', 'Hex encode', 'Gzip decompress', 'Zlib/Deflate decompress', 'UTF-8 text') | ForEach-Object { [void]$cmbDecOp.Items.Add($_) }; $cmbDecOp.SelectedIndex = 0
+$hexDecTop.Controls.Add($cmbDecOp)
+$btnDecRun = New-Object System.Windows.Forms.Button
+$btnDecRun.Text = 'Run'; $btnDecRun.Location = New-Object System.Drawing.Point(216, 63); $btnDecRun.Size = New-Object System.Drawing.Size(86, 24)
+$btnDecRun.FlatStyle = 'Flat'; $btnDecRun.BackColor = [System.Drawing.Color]::FromArgb(40, 116, 166); $btnDecRun.ForeColor = [System.Drawing.Color]::White
+$hexDecTop.Controls.Add($btnDecRun)
+$pnlDecMode.Controls.Add($hexDecTop)
+$txtDecOut = New-Object System.Windows.Forms.TextBox
+$txtDecOut.Dock = 'Fill'; $txtDecOut.Multiline = $true; $txtDecOut.ReadOnly = $true; $txtDecOut.ScrollBars = 'Both'; $txtDecOut.WordWrap = $false
+$txtDecOut.Font = New-Object System.Drawing.Font('Consolas', 9); $txtDecOut.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 18); $txtDecOut.ForeColor = [System.Drawing.Color]::FromArgb(210, 210, 210); $txtDecOut.BorderStyle = 'None'
+$pnlDecMode.Controls.Add($txtDecOut); $txtDecOut.BringToFront()
+$hexInsPanel.Controls.Add($pnlDecMode)
 
 $script:MapData = $null
 $script:MapBmp = $null
@@ -4729,8 +4787,152 @@ function Reset-HexAnalysisViews {
     try { $lvHexPe.Items.Clear(); $lvHexPeImp.Items.Clear(); $lblPeInfo.Text = '' } catch { }
     try { $lvHexPat.Items.Clear() } catch { }
     try { $lvHexFreq.Items.Clear(); $lblFreqInfo.Text = '' } catch { }
+    try { $lvHexSig.Items.Clear(); $lblSigInfo.Text = 'Finds embedded file-type magics anywhere in the file.' } catch { }
+    try { $txtDecOut.Clear() } catch { }
 }
 
+# --- Signatures mode: scan the whole file for embedded file-type magic bytes ---
+function Find-TcpkFileSignatures([string]$path) {
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return @{ error = 'file not found' } }
+    $lat = [System.Text.Encoding]::GetEncoding(28591)
+    $sigs = @(
+        @{ T = 'PE/EXE (DOS stub)';            N = $lat.GetBytes('This program cannot be run in DOS mode') },
+        @{ T = 'PE header';                    N = [byte[]](0x50,0x45,0x00,0x00) },
+        @{ T = 'ELF';                          N = [byte[]](0x7F,0x45,0x4C,0x46) },
+        @{ T = 'ZIP / JAR / APK';              N = [byte[]](0x50,0x4B,0x03,0x04) },
+        @{ T = 'ZIP (end of central dir)';     N = [byte[]](0x50,0x4B,0x05,0x06) },
+        @{ T = 'gzip';                         N = [byte[]](0x1F,0x8B,0x08) },
+        @{ T = 'xz';                           N = [byte[]](0xFD,0x37,0x7A,0x58,0x5A,0x00) },
+        @{ T = 'bzip2';                        N = [byte[]](0x42,0x5A,0x68) },
+        @{ T = '7-zip';                        N = [byte[]](0x37,0x7A,0xBC,0xAF,0x27,0x1C) },
+        @{ T = 'RAR';                          N = [byte[]](0x52,0x61,0x72,0x21,0x1A,0x07) },
+        @{ T = 'PNG';                          N = [byte[]](0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A) },
+        @{ T = 'JPEG';                         N = [byte[]](0xFF,0xD8,0xFF) },
+        @{ T = 'GIF';                          N = [byte[]](0x47,0x49,0x46,0x38) },
+        @{ T = 'PDF';                          N = [byte[]](0x25,0x50,0x44,0x46,0x2D) },
+        @{ T = 'SQLite3 database';             N = $lat.GetBytes("SQLite format 3`0") },
+        @{ T = 'OLE / Compound (doc/xls/msi)'; N = [byte[]](0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1) },
+        @{ T = 'MS Cabinet';                   N = [byte[]](0x4D,0x53,0x43,0x46) },
+        @{ T = 'Android DEX';                  N = [byte[]](0x64,0x65,0x78,0x0A) },
+        @{ T = 'WASM';                         N = [byte[]](0x00,0x61,0x73,0x6D) }
+    )
+    foreach ($sg in $sigs) { $sg.Needle = $lat.GetString($sg.N) }
+    $maxLen = ($sigs | ForEach-Object { $_.N.Length } | Measure-Object -Maximum).Maximum
+    $hits = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    $chunk = 8MB; $ov = [int]$maxLen
+    $flen = 0
+    try { $flen = (Get-Item -LiteralPath $path -ErrorAction Stop).Length } catch { return @{ error = 'file not readable' } }
+    $fs = $null
+    try {
+        $fs = [System.IO.FileStream]::new($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+              ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        $buf = New-Object byte[] ($chunk + $ov)
+        $pos = [int64]0
+        while ($pos -lt $flen) {
+            $fs.Position = $pos
+            $want = [int][Math]::Min([int64]$buf.Length, $flen - $pos)
+            $got = 0
+            while ($got -lt $want) { $r = $fs.Read($buf, $got, $want - $got); if ($r -le 0) { break }; $got += $r }
+            if ($got -le 0) { break }
+            $text = $lat.GetString($buf, 0, $got)
+            foreach ($sg in $sigs) {
+                $idx = 0
+                while (($idx = $text.IndexOf($sg.Needle, $idx, [System.StringComparison]::Ordinal)) -ge 0) {
+                    $abs = $pos + $idx
+                    $key = "$abs/$($sg.T)"
+                    if (-not $seen.ContainsKey($key)) {
+                        $seen[$key] = $true
+                        $hits.Add([pscustomobject]@{ Offset = [int64]$abs; Type = $sg.T })
+                        if ($hits.Count -ge 2000) { break }
+                    }
+                    $idx += 1
+                }
+                if ($hits.Count -ge 2000) { break }
+            }
+            if ($hits.Count -ge 2000) { break }
+            if ($got -lt $want) { break }
+            $pos += $chunk
+        }
+    } catch { } finally { if ($fs) { $fs.Dispose() } }
+    return @{ items = @($hits | Sort-Object Offset); total = $hits.Count; capped = [bool]($hits.Count -ge 2000) }
+}
+# CRC32 (IEEE, poly 0xEDB88320). int64 + 32-bit mask avoids PowerShell unsigned sign issues.
+function Get-TcpkCrc32([byte[]]$bytes) {
+    if ($null -eq $script:Crc32Tab) {
+        $t = New-Object 'int64[]' 256
+        for ($i = 0; $i -lt 256; $i++) {
+            $c = [int64]$i
+            for ($k = 0; $k -lt 8; $k++) {
+                if ($c -band 1) { $c = (0xEDB88320L -bxor ($c -shr 1)) -band 0xFFFFFFFFL }
+                else { $c = ($c -shr 1) -band 0xFFFFFFFFL }
+            }
+            $t[$i] = $c
+        }
+        $script:Crc32Tab = $t
+    }
+    $crc = [int64]0xFFFFFFFFL
+    foreach ($b in $bytes) {
+        $crc = ($script:Crc32Tab[[int](($crc -bxor $b) -band 0xFF)] -bxor ($crc -shr 8)) -band 0xFFFFFFFFL
+    }
+    return ('{0:x8}' -f ([int64](($crc -bxor 0xFFFFFFFFL) -band 0xFFFFFFFFL)))
+}
+# Read a byte range from a file for the Decode mode.
+function Read-TcpkRangeBytes([string]$path, [int64]$offset, [int]$len) {
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    $flen = (Get-Item -LiteralPath $path).Length
+    if ($offset -lt 0) { $offset = 0 }
+    if ($offset -ge $flen) { return ,([byte[]]@()) }
+    if ($len -le 0) { $len = 256 }
+    $len = [int][Math]::Min([int64]$len, $flen - $offset)
+    $buf = New-Object byte[] $len
+    $fs = [IO.File]::OpenRead($path)
+    try { [void]$fs.Seek($offset, 'Begin'); $got = 0; while ($got -lt $len) { $r = $fs.Read($buf, $got, $len - $got); if ($r -le 0) { break }; $got += $r } }
+    finally { $fs.Dispose() }
+    if ($got -le 0) { return ,([byte[]]@()) }
+    if ($got -lt $len) { $buf = $buf[0..($got - 1)] }
+    return ,$buf
+}
+# Hex + ascii preview of up to 256 bytes, for Decode output.
+function Format-TcpkBytePreview([byte[]]$b) {
+    if ($null -eq $b -or $b.Length -eq 0) { return '(empty)' }
+    $sb = New-Object System.Text.StringBuilder
+    $n = [Math]::Min(256, $b.Length)
+    for ($i = 0; $i -lt $n; $i += 16) {
+        $m = [Math]::Min(16, $n - $i)
+        $hex = New-Object System.Text.StringBuilder
+        $asc = New-Object System.Text.StringBuilder
+        for ($j = 0; $j -lt 16; $j++) {
+            if ($j -lt $m) {
+                $bv = $b[$i + $j]
+                [void]$hex.AppendFormat('{0:x2} ', $bv)
+                if ($bv -ge 32 -and $bv -le 126) { [void]$asc.Append([char]$bv) } else { [void]$asc.Append('.') }
+            } else { [void]$hex.Append('   ') }
+        }
+        [void]$sb.AppendLine(('{0:x8}  {1} {2}' -f $i, $hex.ToString(), $asc.ToString()))
+    }
+    if ($b.Length -gt 256) { [void]$sb.AppendLine("... (+$($b.Length - 256) more bytes)") }
+    return $sb.ToString()
+}
+# Decompress a byte range as gzip or zlib/deflate, returning a preview string.
+function Expand-TcpkStream([byte[]]$bytes, [string]$kind) {
+    $inMs = $null; $zs = $null; $outMs = $null
+    try {
+        $src = $bytes
+        if ($kind -eq 'zlib' -and $src.Length -gt 2 -and $src[0] -eq 0x78) { $src = $src[2..($src.Length - 1)] }
+        $inMs = New-Object System.IO.MemoryStream (,$src)
+        if ($kind -eq 'gzip') { $zs = New-Object System.IO.Compression.GZipStream($inMs, [System.IO.Compression.CompressionMode]::Decompress) }
+        else { $zs = New-Object System.IO.Compression.DeflateStream($inMs, [System.IO.Compression.CompressionMode]::Decompress) }
+        $outMs = New-Object System.IO.MemoryStream
+        $zs.CopyTo($outMs)
+        $out = $outMs.ToArray()
+        return "$kind -> $($out.Length) bytes`r`n`r`n" + (Format-TcpkBytePreview $out)
+    } finally {
+        if ($zs) { $zs.Dispose() }
+        if ($inMs) { $inMs.Dispose() }
+        if ($outMs) { $outMs.Dispose() }
+    }
+}
 # --- Event handlers ---
 $btnHexBrowse.Add_Click({
     $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Filter = "All files (*.*)|*.*"
@@ -4784,14 +4986,68 @@ $cmbHexMode.Add_SelectedIndexChanged({
     $pnlInsMode.Visible = ($mi -eq 0); $pnlPeMode.Visible = ($mi -eq 1); $pnlXorMode.Visible = ($mi -eq 2)
     $pnlFreqMode.Visible = ($mi -eq 3); $pnlBmkMode.Visible = ($mi -eq 4); $pnlPdMode.Visible = ($mi -eq 5)
     $pnlPatMode.Visible = ($mi -eq 6); $pnlMapMode.Visible = ($mi -eq 7)
-    $modePnls = @($pnlInsMode, $pnlPeMode, $pnlXorMode, $pnlFreqMode, $pnlBmkMode, $pnlPdMode, $pnlPatMode, $pnlMapMode)
+    $pnlSigMode.Visible = ($mi -eq 8); $pnlDecMode.Visible = ($mi -eq 9)
+    $modePnls = @($pnlInsMode, $pnlPeMode, $pnlXorMode, $pnlFreqMode, $pnlBmkMode, $pnlPdMode, $pnlPatMode, $pnlMapMode, $pnlSigMode, $pnlDecMode)
     if ($mi -ge 0 -and $mi -lt $modePnls.Count) { $modePnls[$mi].BringToFront() }
-    # PE Detail needs more horizontal space for its multi-column ListViews
-    # PE Detail and Byte Pattern both carry multi-column tables; 300 would cut the
-    # Value column off entirely (the pattern columns total 394).
-    $script:HexInsMin = if ($mi -eq 5 -or $mi -eq 6 -or $mi -eq 7) { 440 } else { 300 }
+    if ($mi -eq 9 -and -not $txtDecOff.Text.Trim()) { $oc = if ($script:HexHl -ge 0) { $script:HexHl } else { $script:HexOffset }; $txtDecOff.Text = ('{0:x}' -f [int64]$oc) }
+    # Multi-column tables and the two-field Decode panel need more horizontal room than 300.
+    $script:HexInsMin = if ($mi -ge 5 -and $mi -le 9) { 440 } else { 300 }
     $splHexIns.MinSize = $script:HexInsMin
     Update-HexBodyLayout
+})
+$btnSigScan.Add_Click({
+    $p = $txtHexPath.Text.Trim(); if (-not $p) { $lblSigInfo.Text = 'load a file first'; return }
+    $lblSigInfo.Text = 'scanning...'; $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor; [System.Windows.Forms.Application]::DoEvents()
+    $r = Find-TcpkFileSignatures $p
+    $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    if ($r.error) { $lblSigInfo.Text = $r.error; return }
+    $lvHexSig.BeginUpdate(); $lvHexSig.Items.Clear()
+    foreach ($h in $r.items) {
+        $it = New-Object System.Windows.Forms.ListViewItem(('0x{0:x}' -f [int64]$h.Offset))
+        [void]$it.SubItems.Add($h.Type); $it.Tag = [int64]$h.Offset
+        [void]$lvHexSig.Items.Add($it)
+    }
+    $lvHexSig.EndUpdate()
+    $lblSigInfo.Text = "$($r.total) signature$(if ($r.total -eq 1) { '' } else { 's' })$(if ($r.capped) { ' (capped at 2000)' } else { '' })"
+})
+$lvHexSig.Add_Click({ if ($lvHexSig.SelectedItems.Count -and $null -ne $lvHexSig.SelectedItems[0].Tag) { Do-GuiHexInspect ([int64]$lvHexSig.SelectedItems[0].Tag) } })
+$btnDecCur.Add_Click({ $o = if ($script:HexHl -ge 0) { $script:HexHl } else { $script:HexOffset }; $txtDecOff.Text = ('{0:x}' -f [int64]$o) })
+$btnDecRun.Add_Click({
+    $p = $txtHexPath.Text.Trim(); if (-not $p) { $txtDecOut.Text = 'load a file first'; return }
+    $off = [int64]0
+    $ot = $txtDecOff.Text.Trim() -replace '^0x', ''
+    if ($ot) { try { $off = [Convert]::ToInt64($ot, 16) } catch { $txtDecOut.Text = 'bad hex offset'; return } }
+    $len = 0; [void][int]::TryParse($txtDecLen.Text.Trim(), [ref]$len); if ($len -le 0) { $len = 64 }
+    if ($len -gt 10485760) { $len = 10485760 }
+    $bytes = Read-TcpkRangeBytes $p $off $len
+    if ($null -eq $bytes -or $bytes.Length -eq 0) { $txtDecOut.Text = 'no bytes at that offset'; return }
+    $op = [string]$cmbDecOp.SelectedItem
+    try {
+        switch ($op) {
+            'CRC32 + hashes' {
+                $md5 = [Security.Cryptography.MD5]::Create(); $sha1 = [Security.Cryptography.SHA1]::Create(); $sha256 = [Security.Cryptography.SHA256]::Create()
+                $o = "range 0x$('{0:x}' -f $off) .. 0x$('{0:x}' -f ($off + $bytes.Length))   ($($bytes.Length) bytes)`r`n`r`n"
+                $o += "CRC32   $(Get-TcpkCrc32 $bytes)`r`n"
+                $o += "MD5     $((([BitConverter]::ToString($md5.ComputeHash($bytes))) -replace '-').ToLower())`r`n"
+                $o += "SHA1    $((([BitConverter]::ToString($sha1.ComputeHash($bytes))) -replace '-').ToLower())`r`n"
+                $o += "SHA256  $((([BitConverter]::ToString($sha256.ComputeHash($bytes))) -replace '-').ToLower())`r`n"
+                $md5.Dispose(); $sha1.Dispose(); $sha256.Dispose()
+                $txtDecOut.Text = $o
+            }
+            'Base64 decode' {
+                $lat = [System.Text.Encoding]::GetEncoding(28591)
+                $str = ($lat.GetString($bytes) -replace '\s', '')
+                $dec = [Convert]::FromBase64String($str)
+                $txtDecOut.Text = "base64 decode -> $($dec.Length) bytes`r`n`r`n" + (Format-TcpkBytePreview $dec)
+            }
+            'Base64 encode' { $txtDecOut.Text = [Convert]::ToBase64String($bytes) }
+            'Hex encode'    { $txtDecOut.Text = (([BitConverter]::ToString($bytes)) -replace '-').ToLower() }
+            'Gzip decompress' { $txtDecOut.Text = Expand-TcpkStream $bytes 'gzip' }
+            'Zlib/Deflate decompress' { $txtDecOut.Text = Expand-TcpkStream $bytes 'zlib' }
+            'UTF-8 text' { $txtDecOut.Text = [System.Text.Encoding]::UTF8.GetString($bytes) }
+            default { $txtDecOut.Text = 'pick an operation' }
+        }
+    } catch { $txtDecOut.Text = "error: $(("$($_.Exception.Message)" -split "`n")[0])" }
 })
 $btnPdAnalyze.Add_Click({
     $p = "$($txtHexPath.Text)".Trim()
