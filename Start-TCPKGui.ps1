@@ -7088,6 +7088,11 @@ $btnLeStop.Add_Click({
 })
 
 $btnGraphBuild.Add_Click({
+    # Reset the view first so a rebuild that fails or yields nothing never leaves the previous
+    # run's goals, diagram, or an enabled Copy button on screen as if they were current.
+    $lvGoals.Items.Clear()
+    $txtMermaid.Text = ''
+    $btnGraphCopy.Enabled = $false
     if (-not $script:CurrentOutDir) { $lblGraphStatus.Text = "No audit output -- run an audit first (Audit tab)."; return }
     $jsonPath = Join-Path $script:CurrentOutDir 'findings.json'
     if (-not (Test-Path -LiteralPath $jsonPath)) { $lblGraphStatus.Text = "findings.json not found -- run an audit first."; return }
