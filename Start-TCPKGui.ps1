@@ -4050,6 +4050,7 @@ $hexInsPanel = New-Object System.Windows.Forms.Panel
 $hexInsPanel.Dock = 'Right'; $hexInsPanel.Width = 300; $hexInsPanel.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 $script:HexInsMin = 300
 $script:HexContentPx = 0
+$script:HexInsManual = $false
 $hexInsHdr = New-Object System.Windows.Forms.Panel
 $hexInsHdr.Dock = 'Top'; $hexInsHdr.Height = 30; $hexInsHdr.BackColor = [System.Drawing.Color]::FromArgb(25, 25, 25)
 $cmbHexMode = New-Object System.Windows.Forms.ComboBox
@@ -4562,6 +4563,14 @@ $lvHexPat.Add_Click({
     }
 })
 $hexBody.Controls.Add($hexInsPanel)
+# Draggable divider so the analysis panel width can be set by hand. Auto-sizing applies until
+# the first drag; after that the chosen width is kept (clamped to a valid range on resize).
+$splHexIns = New-Object System.Windows.Forms.Splitter
+$splHexIns.Dock = 'Right'; $splHexIns.Width = 5
+$splHexIns.BackColor = [System.Drawing.Color]::FromArgb(55, 55, 55)
+$splHexIns.MinExtra = 520; $splHexIns.MinSize = 300
+$splHexIns.Add_SplitterMoved({ $script:HexInsManual = $true })
+$hexBody.Controls.Add($splHexIns)
 # --- Center column: entropy strip + hex view + strings panel ---
 $hexCenter = New-Object System.Windows.Forms.Panel
 $hexCenter.Dock = 'Fill'
@@ -4679,10 +4688,14 @@ function Update-HexBodyLayout {
     $avail = $hexBody.ClientSize.Width
     if ($avail -le 40) { return }
     $hexContent = if ($script:HexContentPx -and $script:HexContentPx -gt 0) { $script:HexContentPx } else { 600 }   # measured dump-line width
-    $w = $avail - 20 - $hexContent          # 20 = entropy strip on the left
-    if ($w -lt $script:HexInsMin) { $w = $script:HexInsMin }
-    $maxPanel = $avail - 20 - 520
+    $maxPanel = $avail - 20 - 520           # 20 = entropy strip; keep >= 520 px for the hex view
     if ($maxPanel -lt $script:HexInsMin) { $maxPanel = $script:HexInsMin }
+    if ($script:HexInsManual) {
+        $w = $hexInsPanel.Width             # honour a hand-dragged width, only clamping it
+    } else {
+        $w = $avail - 20 - $hexContent
+    }
+    if ($w -lt $script:HexInsMin) { $w = $script:HexInsMin }
     if ($w -gt $maxPanel) { $w = $maxPanel }
     if ([int]$w -ne $hexInsPanel.Width) { $hexInsPanel.Width = [int]$w }
 }
@@ -4769,6 +4782,7 @@ $cmbHexMode.Add_SelectedIndexChanged({
     # PE Detail and Byte Pattern both carry multi-column tables; 300 would cut the
     # Value column off entirely (the pattern columns total 394).
     $script:HexInsMin = if ($mi -eq 5 -or $mi -eq 6 -or $mi -eq 7) { 440 } else { 300 }
+    $splHexIns.MinSize = $script:HexInsMin
     Update-HexBodyLayout
 })
 $btnPdAnalyze.Add_Click({
