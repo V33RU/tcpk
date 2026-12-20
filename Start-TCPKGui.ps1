@@ -6905,11 +6905,19 @@ $btnDepBrowse.Add_Click({
 $btnDepScan.Add_Click({
     $base = "$($txtTarget.Text)".Trim()
     if (-not $base) { $lblDepStatus.Text = 'Set an audit target first (top toolbar).'; return }
-    $exes = @(Get-ChildItem -Path $base -Recurse -Include '*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 50)
+    # Fetch one past the cap so a truncated scan can say so instead of looking complete.
+    $cap = 50
+    $found = @(Get-ChildItem -Path $base -Recurse -Include '*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First ($cap + 1))
+    $truncated = $found.Count -gt $cap
+    $exes = @($found | Select-Object -First $cap)
     $cmbDepFile.BeginUpdate(); $cmbDepFile.Items.Clear()
     foreach ($f in $exes) { [void]$cmbDepFile.Items.Add($f.FullName) }
     $cmbDepFile.EndUpdate()
-    if ($cmbDepFile.Items.Count -gt 0) { $cmbDepFile.SelectedIndex = 0; $lblDepStatus.Text = "$($cmbDepFile.Items.Count) EXEs found. Select one and click Build Tree." }
+    if ($cmbDepFile.Items.Count -gt 0) {
+        $cmbDepFile.SelectedIndex = 0
+        $more = if ($truncated) { " (first $cap shown; more EXEs exist in the target)" } else { '' }
+        $lblDepStatus.Text = "$($cmbDepFile.Items.Count) EXEs found$more. Select one and click Build Tree."
+    }
     else { $lblDepStatus.Text = 'No EXE files found in the target directory.' }
 })
 $btnDepBuild.Add_Click({ Build-DepTree })
