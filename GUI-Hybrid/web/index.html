@@ -760,6 +760,13 @@
           <input id="dc-type-filter" type="text" spellcheck="false" class="mono dc-type-filter" placeholder="Filter types..." aria-label="Filter types">
           <button type="button" id="dc-run" class="btn">Decompile</button>
         </div>
+        <div class="row wrap dc-pathrow">
+          <label class="field">Method
+            <select id="dc-method-list" aria-label="Method to disassemble"><option value="">Pick a type first</option></select>
+          </label>
+          <button type="button" id="dc-il" class="btn" disabled>View IL</button>
+          <button type="button" id="dc-pe" class="btn" hidden>View as native PE</button>
+        </div>
         <p class="muted wrap-any" id="dc-status" role="status"></p>
         <div class="dc-searchbar row wrap" role="search">
           <input id="dc-query" type="text" spellcheck="false" class="mono" placeholder="Search all methods in this assembly" aria-label="Search code">

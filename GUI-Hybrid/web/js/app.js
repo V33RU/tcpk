@@ -1505,7 +1505,7 @@
     // Decompiler tab state. codeLines holds the C# currently in the view; hlPattern
     // is the persistent search highlight; the find.* fields drive the inline find bar.
     var dc = { results: [], history: [], codeLines: [], activeLine: 0, hlPattern: null,
-      searchRe: null, hlSpans: [], findOn: false, findIdx: 0, types: [] };
+      searchRe: null, hlSpans: [], findOn: false, findIdx: 0, types: [], methods: [] };
     var DC_TYPE_CAP = 2000;
     function dcDll(file) {
       var f = str(file).trim().replace(/:\d+(:\d+)?$/, '');
@@ -1518,6 +1518,8 @@
         if (d && typeof d.path === 'string' && d.path) {
           byId('dc-path').value = d.path;
           byId('dc-type-filter').value = '';
+          dcResetMethods();
+          byId('dc-pe').hidden = true;
           dcLoadTypes();
         }
       }, function (err) { R.setText(byId('dc-status'), errText(err)); });
@@ -1537,7 +1539,9 @@
       }, function (err) {
         dc.types = [];
         R.replace(byId('dc-type-list'), [h('option', { value: '' }, 'No types')]);
-        R.setText(byId('dc-status'), errText(err));
+        var msg = errText(err);
+        byId('dc-pe').hidden = !/native file with no \.NET metadata/i.test(msg);
+        R.setText(byId('dc-status'), msg + (/native file with no \.NET metadata/i.test(msg) ? ' Use View as native PE.' : ''));
       });
     }
     // Build the type dropdown: the whole assembly first, then the (optionally filtered)
@@ -1603,6 +1607,90 @@
       if (last < text.length) { out.push(text.slice(last)); }
       return out;
     }
+    // --- methods + IL + native PE ---------------------------------------------
+    function dcResetMethods() {
+      dc.methods = [];
+      R.replace(byId('dc-method-list'), [h('option', { value: '' }, 'Pick a type first')]);
+      setDisabled(byId('dc-il'), true);
+    }
+    // When a specific type is chosen, list its methods (with annotations). The whole-assembly
+    // option clears the method picker.
+    function dcLoadMethods() {
+      var path = byId('dc-path').value.trim();
+      var type = byId('dc-type-list').value;
+      if (!path || !type) { dcResetMethods(); return; }
+      R.replace(byId('dc-method-list'), [h('option', { value: '' }, 'Reading methods...')]);
+      setDisabled(byId('dc-il'), true);
+      bridge.request('decompileMethods', { path: path, type: type }).then(function (r) {
+        dc.methods = (r && Array.isArray(r.methods)) ? r.methods : [];
+        if (!dc.methods.length) { R.replace(byId('dc-method-list'), [h('option', { value: '' }, 'No methods')]); return; }
+        var opts = [h('option', { value: '' }, '(' + dc.methods.length + ' method' + (dc.methods.length === 1 ? '' : 's') + ')')];
+        dc.methods.forEach(function (m) {
+          var ann = str(m.visibility) + (m.static ? ', static' : '') + (m.abstract ? ', abstract' : '') + ', ' + str(m.instructions) + ' IL';
+          opts.push(h('option', { value: str(m.name) }, str(m.signature) + '  --  ' + ann));
+        });
+        R.replace(byId('dc-method-list'), opts);
+        setDisabled(byId('dc-il'), false);
+        R.setText(byId('dc-status'), type + ': ' + dc.methods.length + ' method' + (dc.methods.length === 1 ? '' : 's') + '. Pick one and click View IL.');
+      }, function (err) {
+        dc.methods = [];
+        R.replace(byId('dc-method-list'), [h('option', { value: '' }, 'No methods')]);
+        R.setText(byId('dc-status'), errText(err));
+      });
+    }
+    function dcViewIl() {
+      var path = byId('dc-path').value.trim();
+      var type = byId('dc-type-list').value;
+      var method = byId('dc-method-list').value;
+      if (!path || !type) { R.setText(byId('dc-status'), 'Pick a type first.'); return; }
+      if (!method) { R.setText(byId('dc-status'), 'Pick a method first.'); return; }
+      byId('dc-output').hidden = true;
+      R.setText(byId('dc-status'), 'Disassembling ' + method + '...');
+      setDisabled(byId('dc-il'), true);
+      bridge.request('decompileIl', { path: path, type: type, method: method }).then(function (r) {
+        setDisabled(byId('dc-il'), false);
+        R.setText(byId('dc-status'), '');
+        dc.hlPattern = null; dcCloseFind();
+        dcSetCode(str(r && r.il), 0);
+      }, function (err) { setDisabled(byId('dc-il'), false); R.setText(byId('dc-status'), errText(err)); });
+    }
+    // Native PE fallback: a file with no .NET metadata cannot be decompiled, so show its PE
+    // header, sections and a few exports as text in the same code view.
+    function dcViewPe() {
+      var path = byId('dc-path').value.trim();
+      if (!path) { R.setText(byId('dc-status'), 'Browse to a file first.'); return; }
+      byId('dc-output').hidden = true;
+      R.setText(byId('dc-status'), 'Reading PE headers...');
+      setDisabled(byId('dc-pe'), true);
+      bridge.request('decompilePe', { path: path }).then(function (r) {
+        setDisabled(byId('dc-pe'), false);
+        R.setText(byId('dc-status'), '');
+        dc.hlPattern = null; dcCloseFind();
+        dcSetCode(dcFormatPe(r), 0);
+      }, function (err) { setDisabled(byId('dc-pe'), false); R.setText(byId('dc-status'), errText(err)); });
+    }
+    function dcFormatPe(r) {
+      var pe = (r && r.pe && r.pe[0]) || null;
+      if (!pe) { return 'No PE information.'; }
+      var L = [];
+      L.push('// Native PE: ' + str(r.path));
+      ['Machine', 'Arch', 'Is64Bit', 'Subsystem', 'TimeDateStamp', 'Characteristics', 'DllCharacteristics', 'NumberOfSections', 'EntryPoint', 'ImageBase'].forEach(function (k) {
+        if (pe[k] !== undefined && pe[k] !== null && pe[k] !== '') { L.push('  ' + k + ': ' + str(pe[k])); }
+      });
+      var secs = pe.Sections || [];
+      if (secs.length) {
+        L.push(''); L.push('// Sections (' + secs.length + ')');
+        secs.forEach(function (se) { L.push('  ' + str(se.Name) + '  ' + str(se.Characteristics || '')); });
+      }
+      var imps = pe.Imports || pe.ImportedDlls || [];
+      if (imps.length) {
+        L.push(''); L.push('// Imports (' + imps.length + ')');
+        imps.slice(0, 60).forEach(function (im) { L.push('  ' + str(im.Dll || im.Name || im)); });
+        if (imps.length > 60) { L.push('  ... ' + (imps.length - 60) + ' more'); }
+      }
+      return L.join('\n');
+    }
+
     function dcSetCode(text, activeLine) {
       var t = str(text);
       dc.codeLines = t.length ? t.split(/\r?\n/) : [];
@@ -3472,6 +3560,9 @@
     byId('rt-runall').addEventListener('click', rtRunAll);
     byId('rt-copy').addEventListener('click', function () { copyText(byId('rt-out').textContent || '', byId('rt-status')); });
     byId('dc-type-filter').addEventListener('input', function () { dcFillTypes(byId('dc-type-filter').value); });
+    byId('dc-type-list').addEventListener('change', dcLoadMethods);
+    byId('dc-il').addEventListener('click', dcViewIl);
+    byId('dc-pe').addEventListener('click', dcViewPe);
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });
     byId('dc-regex').addEventListener('click', function () { dcToggle(byId('dc-regex')); });

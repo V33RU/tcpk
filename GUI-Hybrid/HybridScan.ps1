@@ -2949,6 +2949,86 @@ function Get-HybridHandlerTable {
         $d = if ($a.ContainsKey('depth')) { [int]$a['depth'] } else { 3 }
         return (Start-HybridAiReply -Context $ctx -CmdArgs $a -Command 'Get-TcpkDependencyTree' -Params @{ Path = $p; MaxDepth = $d } -AsJson -NoAi)
     }
+    $h['decompileMethods'] = {
+        param($a, $ctx)
+        # List one type's methods with annotations (visibility, static, return, IL size). Cecil
+        # is fast and the module holds it, so this runs in the host, not a background job.
+        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
+        $dll = Resolve-HybridAssemblyArg -Context $ctx -CmdArgs $a -RunTarget $t
+        $type = if ($a.ContainsKey('type')) { ([string]$a['type']).Trim() } else { '' }
+        if (-not $type) { throw 'choose a type first' }
+        $methods = @(& $ctx.Module {
+            param($dll, $type)
+            $asm = Get-TcpkCecilAssembly -DllPath $dll
+            if (-not $asm) { return @() }
+            $out = New-Object System.Collections.Generic.List[object]
+            foreach ($ty in $asm.MainModule.GetTypes()) {
+                if ([string]$ty.FullName -ne $type) { continue }
+                foreach ($m in $ty.Methods) {
+                    $sig = ($m.Parameters | ForEach-Object { $_.ParameterType.Name }) -join ', '
+                    $vis = if ($m.IsPublic) { 'public' } elseif ($m.IsFamily) { 'protected' } elseif ($m.IsAssembly) { 'internal' } elseif ($m.IsPrivate) { 'private' } else { 'other' }
+                    $out.Add([ordered]@{
+                        name         = [string]$m.Name
+                        signature    = ('{0}({1})' -f $m.Name, $sig)
+                        ret          = [string]$m.ReturnType.Name
+                        instructions = if ($m.HasBody) { $m.Body.Instructions.Count } else { 0 }
+                        static       = [bool]$m.IsStatic
+                        visibility   = $vis
+                        abstract     = [bool]$m.IsAbstract
+                    })
+                }
+                break
+            }
+            $out.ToArray()
+        } $dll $type)
+        return [ordered]@{ type = $type; count = @($methods).Count; methods = @($methods) }
+    }
+    $h['decompileIl'] = {
+        param($a, $ctx)
+        # Disassemble one method (all overloads of that name in the type) to IL text.
+        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
+        $dll = Resolve-HybridAssemblyArg -Context $ctx -CmdArgs $a -RunTarget $t
+        $type = if ($a.ContainsKey('type')) { ([string]$a['type']).Trim() } else { '' }
+        $method = if ($a.ContainsKey('method')) { ([string]$a['method']).Trim() } else { '' }
+        if (-not $type -or -not $method) { throw 'choose a type and a method' }
+        $il = & $ctx.Module {
+            param($dll, $type, $method)
+            $asm = Get-TcpkCecilAssembly -DllPath $dll
+            if (-not $asm) { return '' }
+            $sb = New-Object Text.StringBuilder
+            foreach ($ty in $asm.MainModule.GetTypes()) {
+                if ([string]$ty.FullName -ne $type) { continue }
+                foreach ($m in $ty.Methods) {
+                    if ([string]$m.Name -ne $method) { continue }
+                    $sig = ($m.Parameters | ForEach-Object { $_.ParameterType.Name }) -join ', '
+                    $n = if ($m.HasBody) { $m.Body.Instructions.Count } else { 0 }
+                    [void]$sb.AppendLine(('// {0}::{1}({2}) -- returns {3}, {4} instruction(s)' -f $ty.FullName, $m.Name, $sig, $m.ReturnType.Name, $n))
+                    if (-not $m.HasBody) { [void]$sb.AppendLine('  (no body: abstract, extern or interface method)'); [void]$sb.AppendLine(''); continue }
+                    foreach ($ins in $m.Body.Instructions) {
+                        $op = $ins.OpCode.Name
+                        $arg = if ($null -ne $ins.Operand) { ' ' + [string]$ins.Operand } else { '' }
+                        [void]$sb.AppendLine(('  IL_{0:x4}: {1,-11}{2}' -f $ins.Offset, $op, $arg))
+                        if ($sb.Length -gt 200000) { [void]$sb.AppendLine('  ... (truncated)'); break }
+                    }
+                    [void]$sb.AppendLine('')
+                    if ($sb.Length -gt 200000) { break }
+                }
+                break
+            }
+            $sb.ToString()
+        } $dll $type $method
+        if (-not $il) { throw 'no such method in that type, or it has no IL' }
+        return [ordered]@{ type = $type; method = $method; il = $il }
+    }
+    $h['decompilePe'] = {
+        param($a, $ctx)
+        # Native PE fallback: a file with no .NET metadata cannot be decompiled, so show its PE
+        # header, sections and exports instead.
+        $p = Assert-HybridTargetPath $a['path']
+        $pe = @(& $ctx.Module { param($x) Get-TcpkPeInfo -Path $x } $p)
+        if (-not $pe -or @($pe).Count -eq 0) { throw 'could not read PE headers from that file' }
+        return [ordered]@{ path = [IO.Path]::GetFileName($p); pe = @($pe) }
+    }
     $h['runtimeCatalog'] = {
         param($a, $ctx)
         $map = Get-HybridRuntimeMap

@@ -332,6 +332,22 @@ function Get-HybridCommandSpec {
             path  = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
         }
         listAssemblies = @{ run = $run }
+        decompileMethods = @{
+            run   = $run
+            index = @{ Type = 'int'; Required = $false; Min = 0 }
+            path  = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
+            type  = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 512 -and $v -match '^[A-Za-z0-9_.`+<>, \[\]`:]*$') }; Problem = 'type name has characters that are not allowed' }
+        }
+        decompileIl = @{
+            run    = $run
+            index  = @{ Type = 'int'; Required = $false; Min = 0 }
+            path   = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
+            type   = @{ Type = 'string'; Required = $false; Validator = { param($v) ($v.Length -le 512 -and $v -match '^[A-Za-z0-9_.`+<>, \[\]`:]*$') }; Problem = 'type name has characters that are not allowed' }
+            method = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 512 -and $v -match '^[A-Za-z0-9_.<>$]+$') }; Problem = 'method name has characters that are not allowed' }
+        }
+        decompilePe = @{
+            path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
+        }
         toolJwtDecode = @{
             token = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 8192 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'token must be 1 to 8192 characters' }
         }
