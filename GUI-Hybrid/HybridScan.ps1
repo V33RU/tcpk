@@ -1687,6 +1687,136 @@ function Start-HybridPcapJob {
     return @{ ticket = $job.Ticket }
 }
 
+function Format-HybridHexDump {
+    param([byte[]]$Bytes, [int]$Base = 0)
+    $sb = New-Object System.Text.StringBuilder
+    for ($i = 0; $i -lt $Bytes.Length; $i += 16) {
+        $hex = ''; $asc = ''
+        for ($j = 0; $j -lt 16; $j++) {
+            if ($i + $j -lt $Bytes.Length) {
+                $b = $Bytes[$i + $j]
+                $hex += ('{0:x2} ' -f $b)
+                $asc += $(if ($b -ge 32 -and $b -le 126) { [char]$b } else { '.' })
+            } else { $hex += '   ' }
+        }
+        [void]$sb.AppendLine(('{0:x8}  {1} {2}' -f ($Base + $i), $hex, $asc))
+    }
+    return $sb.ToString()
+}
+# Resolve a relative path inside a registered asar extract dir, fail closed on anything else.
+function Resolve-HybridAsarEntry {
+    param($Context, [string]$Dir, [string]$Rel)
+    if (-not $Context.AsarDirs.ContainsKey($Dir)) { throw 'unknown extract dir -- analyse the archive first' }
+    $sep = [IO.Path]::DirectorySeparatorChar
+    $root = ([IO.Path]::GetFullPath($Dir)).TrimEnd('\', '/')
+    $full = try { [IO.Path]::GetFullPath((Join-Path $Dir ($Rel -replace '/', [string]$sep))) } catch { throw 'bad path' }
+    if (-not $full.StartsWith($root + $sep, [StringComparison]::OrdinalIgnoreCase)) { throw 'path is outside the extract dir' }
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { throw 'file not found' }
+    return $full
+}
+function Get-HybridAsarFileText {
+    param($Context, [string]$Dir, [string]$Rel)
+    $full = Resolve-HybridAsarEntry -Context $Context -Dir $Dir -Rel $Rel
+    $max = 262144
+    $fi = Get-Item -LiteralPath $full
+    $len = [int64]$fi.Length
+    $take = [int][Math]::Min($len, $max)
+    $bytes = New-Object byte[] $take
+    $fs = [IO.File]::OpenRead($full)
+    try { [void]$fs.Read($bytes, 0, $take) } finally { $fs.Dispose() }
+    # Binary if a NUL byte appears in the sampled window.
+    $binary = $false
+    for ($i = 0; $i -lt $bytes.Length; $i++) { if ($bytes[$i] -eq 0) { $binary = $true; break } }
+    $text = if ($binary) { '' } else { [Text.Encoding]::UTF8.GetString($bytes) }
+    return [ordered]@{ rel = $Rel; bytes = $len; truncated = ($len -gt $take); binary = $binary; text = $text }
+}
+function Get-HybridAsarFileHex {
+    param($Context, [string]$Dir, [string]$Rel, [int]$Offset = 0, [int]$Length = 2048)
+    $full = Resolve-HybridAsarEntry -Context $Context -Dir $Dir -Rel $Rel
+    if ($Offset -lt 0) { $Offset = 0 }
+    if ($Length -lt 16) { $Length = 16 }
+    if ($Length -gt 8192) { $Length = 8192 }
+    $fi = Get-Item -LiteralPath $full
+    $total = [int64]$fi.Length
+    if ($Offset -ge $total) { return [ordered]@{ rel = $Rel; offset = $Offset; length = 0; total = $total; hex = '' } }
+    $take = [int][Math]::Min([int64]$Length, $total - $Offset)
+    $bytes = New-Object byte[] $take
+    $fs = [IO.File]::OpenRead($full)
+    try { [void]$fs.Seek($Offset, [IO.SeekOrigin]::Begin); [void]$fs.Read($bytes, 0, $take) } finally { $fs.Dispose() }
+    return [ordered]@{ rel = $Rel; offset = $Offset; length = $take; total = $total; hex = (Format-HybridHexDump -Bytes $bytes -Base $Offset) }
+}
+function Start-HybridAsarJob {
+    # Background worker for the heavier asar operations (extract + security scan, content search,
+    # npm/OSV audit). Reuses the aiReply ticket lifecycle, like Start-HybridPcapJob. For 'analyze'
+    # the caller pre-creates and registers the extract dir, so a later read/hex/search is bounded
+    # to a dir this host chose, never a client-supplied path.
+    param($Context, [string]$Mode, [string]$Path, [string]$OutDir = '', [string]$Query = '', [switch]$Regex)
+    if (!$Context.EnrichModulePath) { throw 'the TCPK engine is not available' }
+    if ($Context.AiReplies.Count -ge 3 -or $Context.EnrichParked.Count -ge 3) { throw 'Other requests are still running. Try again shortly.' }
+    $ps = [PowerShell]::Create()
+    try {
+        [void]$ps.AddScript({
+            param($modulePath, $mode, $path, $outDir, $query, $regex)
+            Import-Module $modulePath -ErrorAction Stop | Out-Null
+            try {
+                if ($mode -eq 'audit') {
+                    if (-not (Test-Path -LiteralPath $path)) { return @{ ok = $false; text = 'Path not found.' } }
+                    $audit = & (Get-Module TCPK) { param($p) Get-TcpkAsarNpmAudit -Path $p } $path
+                    return @{ ok = $true; text = (ConvertTo-Json -InputObject ([ordered]@{ mode = 'audit'; audit = $audit }) -Depth 8 -Compress) }
+                }
+                if ($mode -eq 'search') {
+                    if (-not (Test-Path -LiteralPath $outDir -PathType Container)) { return @{ ok = $false; text = 'Extract dir not found.' } }
+                    $hits = New-Object System.Collections.Generic.List[object]
+                    $textExt = '.js','.mjs','.cjs','.ts','.json','.html','.htm','.css','.txt','.md','.env','.map','.yml','.yaml','.xml','.svg','.ini','.cfg'
+                    $root = ([IO.Path]::GetFullPath($outDir)).TrimEnd('\','/')
+                    foreach ($f in (Get-ChildItem -LiteralPath $outDir -Recurse -File -ErrorAction SilentlyContinue)) {
+                        if ($hits.Count -ge 500) { break }
+                        if ($textExt -notcontains $f.Extension.ToLower()) { continue }
+                        if ($f.Length -gt 2097152) { continue }
+                        $content = try { [IO.File]::ReadAllText($f.FullName) } catch { '' }
+                        if (-not $content) { continue }
+                        $rel = $f.FullName.Substring($root.Length).TrimStart('\','/') -replace '\\','/'
+                        $lineNo = 0
+                        foreach ($line in ($content -split "`n")) {
+                            $lineNo++
+                            $match = if ($regex) { try { [regex]::IsMatch($line, $query, 'IgnoreCase') } catch { $false } } else { $line.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+                            if ($match) {
+                                $hits.Add([ordered]@{ rel = $rel; line = $lineNo; text = ($line.Trim().Substring(0, [Math]::Min(200, $line.Trim().Length))) })
+                                if ($hits.Count -ge 500) { break }
+                            }
+                        }
+                    }
+                    return @{ ok = $true; text = (ConvertTo-Json -InputObject ([ordered]@{ mode = 'search'; matches = @($hits.ToArray()); capped = ($hits.Count -ge 500) }) -Depth 8 -Compress) }
+                }
+                # analyze: extract (Expand-TcpkAsar also returns security findings) then index outDir
+                if (-not (Test-Path -LiteralPath $path)) { return @{ ok = $false; text = 'Path not found.' } }
+                $findings = @(& (Get-Module TCPK) { param($p, $o) Expand-TcpkAsar -Path $p -OutDir $o -WarningAction SilentlyContinue } $path $outDir)
+                $files = New-Object System.Collections.Generic.List[object]
+                $count = 0; $bytes = [int64]0; $trunc = $false
+                if (Test-Path -LiteralPath $outDir -PathType Container) {
+                    $root = ([IO.Path]::GetFullPath($outDir)).TrimEnd('\','/')
+                    foreach ($f in (Get-ChildItem -LiteralPath $outDir -Recurse -File -ErrorAction SilentlyContinue)) {
+                        $count++
+                        $bytes += [int64]$f.Length
+                        if ($files.Count -lt 20000) {
+                            $rel = $f.FullName.Substring($root.Length).TrimStart('\','/') -replace '\\','/'
+                            $files.Add([ordered]@{ rel = $rel; size = [int64]$f.Length })
+                        } else { $trunc = $true }
+                    }
+                }
+                $fOut = @($findings | Where-Object { $_ } | ForEach-Object { [ordered]@{ Severity = "$($_.Severity)"; RuleId = "$($_.RuleId)"; Title = "$($_.Title)"; Evidence = "$($_.Evidence)"; Fix = "$($_.Fix)" } })
+                $out = [ordered]@{ mode = 'analyze'; dir = $outDir; count = $count; bytes = $bytes; truncated = $trunc; files = @($files.ToArray()); findings = @($fOut) }
+                @{ ok = $true; text = (ConvertTo-Json -InputObject $out -Depth 8 -Compress) }
+            } catch { @{ ok = $false; text = [string]$_.Exception.Message } }
+        }).AddArgument($Context.EnrichModulePath).AddArgument($Mode).AddArgument($Path).AddArgument($OutDir).AddArgument($Query).AddArgument([bool]$Regex)
+        $async = $ps.BeginInvoke()
+    } catch { $ps.Dispose(); throw 'Unable to start the request.' }
+    $job = @{ Ticket = [guid]::NewGuid().ToString('N'); Start = [datetime]::UtcNow; PowerShell = $ps; Runspace = $null; Async = $async; Disposed = $false; Key = $null }
+    $Context.AiReplies.Add($job)
+    if ($Context.OnEnrichStarted -is [scriptblock]) { & $Context.OnEnrichStarted $job }
+    return @{ ticket = $job.Ticket }
+}
+
 function Stop-HybridAiReply {
     param($Context, [hashtable]$Job)
     [void]$Context.AiReplies.Remove($Job)
@@ -1897,6 +2027,7 @@ function New-HybridContext {
     $ctx['Preview'] = $null
     $ctx['Enrich'] = $null
     $ctx['EnrichParked'] = New-Object System.Collections.Generic.List[object]
+    $ctx['AsarDirs'] = @{}
     $ctx['OnEnrichStarted'] = $null
     $ctx['Log'] = $null
     return $ctx
@@ -2651,6 +2782,34 @@ function Get-HybridHandlerTable {
         param($a, $ctx)
         $p = Assert-HybridTargetPath $a['path']
         return (Start-HybridPcapJob -Context $ctx -Mode 'search' -Pcap $p -Query ([string]$a['query']) -Regex:([bool]$a['regex']))
+    }
+    $h['asarAnalyze'] = {
+        param($a, $ctx)
+        $p = Assert-HybridTargetPath $a['path']
+        $out = Join-Path ([string]$ctx.Root) ('asar-extract' + [IO.Path]::DirectorySeparatorChar + 'a-' + [guid]::NewGuid().ToString('N'))
+        $ctx.AsarDirs[$out] = $true
+        return (Start-HybridAsarJob -Context $ctx -Mode 'analyze' -Path $p -OutDir $out)
+    }
+    $h['asarReadFile'] = {
+        param($a, $ctx)
+        return (Get-HybridAsarFileText -Context $ctx -Dir ([string]$a['dir']) -Rel ([string]$a['rel']))
+    }
+    $h['asarHex'] = {
+        param($a, $ctx)
+        $off = if ($a.ContainsKey('offset')) { [int]$a['offset'] } else { 0 }
+        $len = if ($a.ContainsKey('length')) { [int]$a['length'] } else { 2048 }
+        return (Get-HybridAsarFileHex -Context $ctx -Dir ([string]$a['dir']) -Rel ([string]$a['rel']) -Offset $off -Length $len)
+    }
+    $h['asarSearch'] = {
+        param($a, $ctx)
+        $dir = [string]$a['dir']
+        if (-not $ctx.AsarDirs.ContainsKey($dir)) { throw 'unknown extract dir -- analyse the archive first' }
+        return (Start-HybridAsarJob -Context $ctx -Mode 'search' -OutDir $dir -Query ([string]$a['query']) -Regex:([bool]$a['regex']))
+    }
+    $h['asarNpmAudit'] = {
+        param($a, $ctx)
+        $p = Assert-HybridTargetPath $a['path']
+        return (Start-HybridAsarJob -Context $ctx -Mode 'audit' -Path $p)
     }
     return $h
 }

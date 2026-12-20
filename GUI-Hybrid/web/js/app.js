@@ -3062,6 +3062,131 @@
       });
     }
 
+    // ------------------------------------------------------------ asar archive
+    // Full archive analysis: extract (server-side, into the tool work folder), then browse / view
+    // / hex / search the extracted files and run an npm/OSV audit. Heavy ops (analyze, search,
+    // audit) answer on the aiReply ticket channel; readFile and hex are plain request/reply.
+    var as = { path: '', dir: '', data: null, files: [], curRel: '', tab: 'files', areq: 0, sreq: 0, aureq: 0 };
+    var AS_TABS = ['files', 'findings', 'search', 'audit'];
+    function asTab(name) {
+      as.tab = name;
+      AS_TABS.forEach(function (n) {
+        byId('as-tab-' + n).setAttribute('aria-pressed', n === name ? 'true' : 'false');
+        byId('as-' + n).hidden = n !== name;
+      });
+    }
+    function asKvTable(list) {
+      var keys = [];
+      list.forEach(function (o) { if (o && typeof o === 'object') { Object.keys(o).forEach(function (k) { if (keys.indexOf(k) < 0) { keys.push(k); } }); } });
+      if (!keys.length) { return h('p', { className: 'muted' }, 'None.'); }
+      return pcTable(keys, list.map(function (o) { return keys.map(function (k) { return str(o[k]); }); }));
+    }
+    function asBrowse(kind) {
+      bridge.request('pickTarget', { kind: kind }).then(function (d) {
+        if (d && typeof d.path === 'string' && d.path) {
+          as.path = d.path; R.setText(byId('as-path'), d.path);
+          setDisabled(byId('as-analyze'), false);
+          R.setText(byId('as-status'), 'Ready. Click Analyse.');
+        }
+      }, function (err) { R.setText(byId('as-status'), 'Could not choose. ' + errText(err)); });
+    }
+    function asAnalyze() {
+      if (!as.path) { R.setText(byId('as-status'), 'Choose an archive or folder first.'); return; }
+      R.setText(byId('as-status'), 'Extracting and analysing...');
+      var mine = ++as.areq;
+      sendTicketed('asarAnalyze', { path: as.path }, function (text) {
+        if (mine !== as.areq) { return; }
+        if (/^Error:/.test(text)) { R.setText(byId('as-status'), text); return; }
+        var d; try { d = JSON.parse(text); } catch (e) { R.setText(byId('as-status'), 'Could not parse analysis output.'); return; }
+        as.data = d; as.dir = str(d.dir); as.files = d.files || [];
+        var fnd = d.findings || [];
+        asFillList('');
+        R.replace(byId('as-findings'), h('p', { className: 'muted' }, fnd.length + ' finding' + (fnd.length === 1 ? '' : 's') + '.'), pcFindingTable(fnd));
+        R.clear(byId('as-content')); byId('as-content').hidden = true;
+        R.setText(byId('as-file-name'), ''); byId('as-hex').hidden = true; byId('as-text').hidden = true;
+        byId('as-tabs').hidden = false;
+        asTab('files');
+        R.setText(byId('as-status'), 'Extracted ' + d.count + ' file' + (d.count === 1 ? '' : 's') + (d.truncated ? ' (list capped)' : '') + ', ' + fnd.length + ' finding' + (fnd.length === 1 ? '' : 's') + '.');
+      });
+    }
+    function asFillList(filter) {
+      var q = String(filter || '').toLowerCase();
+      var shown = as.files.filter(function (f) { return !q || str(f.rel).toLowerCase().indexOf(q) >= 0; });
+      var cap = 500;
+      var rows = shown.slice(0, cap).map(function (f) {
+        var btn = h('button', { type: 'button', className: 'dc-result' },
+          h('span', { className: 'dc-sig' }, str(f.rel)),
+          h('span', { className: 'dc-line' }, str(f.size) + ' bytes'));
+        btn.addEventListener('click', function () { asOpenFile(str(f.rel)); });
+        return btn;
+      });
+      var box = byId('as-list');
+      if (!shown.length) { R.replace(box, h('p', { className: 'muted' }, as.files.length ? 'No files match.' : 'No files.')); return; }
+      R.replace.apply(R, [box].concat(rows));
+      if (shown.length > cap) { box.appendChild(h('p', { className: 'muted' }, '... ' + (shown.length - cap) + ' more (refine the filter)')); }
+    }
+    function asOpenFile(rel) {
+      as.curRel = rel;
+      R.setText(byId('as-file-name'), rel);
+      R.setText(byId('as-content'), 'Loading...'); byId('as-content').hidden = false;
+      byId('as-hex').hidden = false; byId('as-text').hidden = true;
+      bridge.request('asarReadFile', { dir: as.dir, rel: rel }).then(function (d) {
+        if (as.curRel !== rel) { return; }
+        if (d.binary) { R.setText(byId('as-content'), '(binary file -- ' + str(d.bytes) + ' bytes. Use Hex to inspect.)'); }
+        else { R.setText(byId('as-content'), str(d.text) + (d.truncated ? '\n... (truncated at 256 KB)' : '')); }
+      }, function (err) { if (as.curRel === rel) { R.setText(byId('as-content'), errText(err)); } });
+    }
+    function asHex() {
+      if (!as.curRel) { return; }
+      bridge.request('asarHex', { dir: as.dir, rel: as.curRel, offset: 0, length: 2048 }).then(function (d) {
+        R.setText(byId('as-content'), str(d.hex) + (d.total > d.length ? '\n... (' + (d.total - d.length) + ' more bytes not shown)' : ''));
+        byId('as-hex').hidden = true; byId('as-text').hidden = false;
+      }, function (err) { R.setText(byId('as-content'), errText(err)); });
+    }
+    function asTextView() { if (as.curRel) { asOpenFile(as.curRel); } }
+    function asSearch() {
+      if (!as.dir) { R.setText(byId('as-search-status'), 'Analyse an archive first.'); return; }
+      var q = byId('as-q').value.trim();
+      if (!q) { R.setText(byId('as-search-status'), 'Enter a string or regex.'); return; }
+      R.setText(byId('as-search-status'), 'Searching...'); R.clear(byId('as-search-out'));
+      var mine = ++as.sreq;
+      sendTicketed('asarSearch', { dir: as.dir, query: q, regex: byId('as-rx').checked }, function (text) {
+        if (mine !== as.sreq) { return; }
+        if (/^Error:/.test(text)) { R.setText(byId('as-search-status'), text); return; }
+        var d; try { d = JSON.parse(text); } catch (e) { R.setText(byId('as-search-status'), 'Could not parse results.'); return; }
+        var m = (d && d.matches) || [];
+        R.setText(byId('as-search-status'), m.length + ' match' + (m.length === 1 ? '' : 'es') + (d.capped ? ' (capped at 500)' : '') + '.');
+        if (!m.length) { return; }
+        var tbl = h('table', { className: 'pc-table' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'File'), h('th', {}, 'Line'), h('th', {}, 'Text'))),
+          h('tbody', {}, m.map(function (x) {
+            var open = h('button', { type: 'button', className: 'preview-link' }, str(x.rel));
+            open.addEventListener('click', function () { asTab('files'); asOpenFile(str(x.rel)); });
+            return h('tr', {}, h('td', {}, open), h('td', {}, str(x.line)), h('td', {}, str(x.text)));
+          })));
+        R.replace(byId('as-search-out'), tbl);
+      });
+    }
+    function asAudit() {
+      if (!as.path) { R.setText(byId('as-audit-status'), 'Choose an archive first.'); return; }
+      R.setText(byId('as-audit-status'), 'Auditing (OSV)...'); R.clear(byId('as-audit-out'));
+      var mine = ++as.aureq;
+      sendTicketed('asarNpmAudit', { path: as.path }, function (text) {
+        if (mine !== as.aureq) { return; }
+        if (/^Error:/.test(text)) { R.setText(byId('as-audit-status'), text); return; }
+        var d; try { d = JSON.parse(text); } catch (e) { R.setText(byId('as-audit-status'), 'Could not parse audit output.'); return; }
+        var a = (d && d.audit) || {};
+        var vulns = a.vulns || [], dep = a.deprecated || [];
+        R.setText(byId('as-audit-status'), str(a.packages) + ' package' + (a.packages === 1 ? '' : 's') + ', ' + vulns.length + ' vuln' + (vulns.length === 1 ? '' : 's') + ', ' + dep.length + ' deprecated.');
+        var kids = [];
+        if (a.note) { kids.push(h('p', { className: 'muted' }, str(a.note))); }
+        if (vulns.length) { kids.push(h('h3', {}, 'Vulnerabilities (' + vulns.length + ')')); kids.push(asKvTable(vulns)); }
+        if (dep.length) { kids.push(h('h3', {}, 'Deprecated (' + dep.length + ')')); kids.push(asKvTable(dep)); }
+        if (!kids.length) { kids.push(h('p', { className: 'muted' }, 'No packages or issues found.')); }
+        R.replace.apply(R, [byId('as-audit-out')].concat(kids));
+      });
+    }
+
     var localFiles = wireLocalFiles(doc, copyText);
     wireWorkspace();
     function onlineStatus() {
@@ -3142,6 +3267,16 @@
     byId('pc-search-btn').addEventListener('click', pcSearch);
     byId('pc-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); pcSearch(); } });
     PC_TABS.forEach(function (n) { byId('pc-tab-' + n).addEventListener('click', function () { pcTab(n); }); });
+    byId('as-browse-file').addEventListener('click', function () { asBrowse('file'); });
+    byId('as-browse-folder').addEventListener('click', function () { asBrowse('folder'); });
+    byId('as-analyze').addEventListener('click', asAnalyze);
+    byId('as-filter').addEventListener('input', function () { asFillList(byId('as-filter').value); });
+    byId('as-hex').addEventListener('click', asHex);
+    byId('as-text').addEventListener('click', asTextView);
+    byId('as-search-btn').addEventListener('click', asSearch);
+    byId('as-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); asSearch(); } });
+    byId('as-audit-btn').addEventListener('click', asAudit);
+    AS_TABS.forEach(function (n) { byId('as-tab-' + n).addEventListener('click', function () { asTab(n); }); });
     byId('dc-type-filter').addEventListener('input', function () { dcFillTypes(byId('dc-type-filter').value); });
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });

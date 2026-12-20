@@ -559,7 +559,7 @@
       </div>
     </section>
     <section id="view-asar" class="view" role="tabpanel" aria-labelledby="h-asar" hidden>
-      <h2 id="h-asar" tabindex="-1">ASAR file index</h2>
+      <h2 id="h-asar" tabindex="-1">ASAR archive</h2>
       <div class="panel">
         <label class="field">Open or drop an ASAR archive (index only)
           <input id="file-asar" type="file" accept=".asar">
@@ -568,6 +568,53 @@
         <pre id="output-asar" class="pre" hidden></pre>
         <button type="button" class="btn" id="copy-asar" hidden>Copy preview</button>
         <span role="status" id="copy-status-asar"></span>
+      </div>
+      <div class="panel">
+        <p class="muted">Full analysis extracts the archive to the tool work folder, then lets you browse, view and search the files and run an npm/OSV audit. Read-only.</p>
+        <div class="row">
+          <button type="button" class="btn" id="as-browse-file">Choose .asar...</button>
+          <button type="button" class="btn" id="as-browse-folder">Choose install folder...</button>
+          <span class="muted wrap-any" id="as-path">No archive chosen.</span>
+          <button type="button" class="btn primary" id="as-analyze" disabled>Analyse</button>
+        </div>
+        <p class="muted wrap-any" id="as-status" role="status"></p>
+        <div class="row" id="as-tabs" role="tablist" aria-label="Archive views" hidden>
+          <button type="button" class="btn toggle" id="as-tab-files" data-as="files" aria-pressed="true">Files</button>
+          <button type="button" class="btn toggle" id="as-tab-findings" data-as="findings" aria-pressed="false">Findings</button>
+          <button type="button" class="btn toggle" id="as-tab-search" data-as="search" aria-pressed="false">Search</button>
+          <button type="button" class="btn toggle" id="as-tab-audit" data-as="audit" aria-pressed="false">npm audit</button>
+        </div>
+        <div id="as-files" class="pc-pane">
+          <div class="row">
+            <label for="as-filter">Filter files</label>
+            <input type="text" id="as-filter" placeholder="path substring">
+          </div>
+          <div id="as-list" class="dc-results" role="list"></div>
+          <div class="row">
+            <span class="muted wrap-any" id="as-file-name"></span>
+            <button type="button" class="btn" id="as-hex" hidden>Hex</button>
+            <button type="button" class="btn" id="as-text" hidden>Text</button>
+          </div>
+          <pre id="as-content" class="pre" hidden></pre>
+        </div>
+        <div id="as-findings" class="pc-pane" hidden></div>
+        <div id="as-search" class="pc-pane" hidden>
+          <div class="row">
+            <label for="as-q">Find in contents</label>
+            <input type="text" id="as-q" placeholder="string or regex">
+            <label><input type="checkbox" id="as-rx"> Regex</label>
+            <button type="button" class="btn" id="as-search-btn">Search</button>
+          </div>
+          <p class="muted wrap-any" id="as-search-status" role="status"></p>
+          <div id="as-search-out"></div>
+        </div>
+        <div id="as-audit" class="pc-pane" hidden>
+          <div class="row">
+            <button type="button" class="btn" id="as-audit-btn">Run npm / OSV audit</button>
+          </div>
+          <p class="muted wrap-any" id="as-audit-status" role="status"></p>
+          <div id="as-audit-out"></div>
+        </div>
       </div>
     </section>
     <section id="view-pcap" class="view" role="tabpanel" aria-labelledby="h-pcap" hidden>

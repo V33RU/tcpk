@@ -232,6 +232,27 @@ function Get-HybridCommandSpec {
             query = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Trim().Length -ge 1 -and $v.Length -le 400 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'query must be 1 to 400 characters' }
             regex = @{ Type = 'bool'; Required = $false; Default = $false }
         }
+        asarAnalyze = @{
+            path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
+        }
+        asarReadFile = @{
+            dir = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid extract dir' }
+            rel = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid file path' }
+        }
+        asarHex = @{
+            dir = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid extract dir' }
+            rel = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid file path' }
+            offset = @{ Type = 'int'; Required = $false; Min = 0 }
+            length = @{ Type = 'int'; Required = $false; Min = 16 }
+        }
+        asarSearch = @{
+            dir   = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'invalid extract dir' }
+            query = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Trim().Length -ge 1 -and $v.Length -le 400 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'query must be 1 to 400 characters' }
+            regex = @{ Type = 'bool'; Required = $false; Default = $false }
+        }
+        asarNpmAudit = @{
+            path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
+        }
         getFindings = @{
             run = $run
         }
