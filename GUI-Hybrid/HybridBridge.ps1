@@ -217,7 +217,7 @@ function Get-HybridCommandSpec {
         cancelScan = @{}
         getRunData = @{
             run = @{ Type = 'string'; Required = $true; Validator = { param($v) Test-HybridRunArg $v }; Problem = 'invalid run name' }
-            section = @{ Type = 'enum'; Required = $true; Values = @('recon','sbom','hardening','signing','runtime','strings') }
+            section = @{ Type = 'enum'; Required = $true; Values = @('recon','sbom','hardening','signing','runtime','strings','exploits') }
         }
         getFindings = @{
             run = $run

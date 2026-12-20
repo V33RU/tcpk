@@ -1966,7 +1966,7 @@ function Get-HybridAuditNotes {
 
 function Read-HybridRunData {
     param([string]$Root, [string]$Run, [string]$Section)
-    $names = @{ recon='profile.json'; sbom='sbom.cdx.json'; signing='signing.json'; hardening='hardening.json'; runtime='coverage.json'; strings='strings.json' }
+    $names = @{ recon='profile.json'; sbom='sbom.cdx.json'; signing='signing.json'; hardening='hardening.json'; runtime='coverage.json'; strings='strings.json'; exploits='exploits.json' }
     if (-not $names.ContainsKey($Section)) { throw 'unknown section' }
     $dir = Resolve-HybridRunDir -Root $Root -Run $Run
     $path = [IO.Path]::Combine($dir, $names[$Section])

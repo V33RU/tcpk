@@ -69,6 +69,7 @@
       <button type="button" role="tab" id="nav-graph" aria-controls="view-graph" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v16h17M8 15v-4m5 4V6m5 9v-7"></path></svg>Graph</button>
       <button type="button" role="tab" id="nav-dependencies" aria-controls="view-dependencies" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 2h6v5H9zM12 7v5M5 17v-5h14v5M2 17h6v5H2zM16 17h6v5h-6z"></path></svg>Dependencies</button>
       <button type="button" role="tab" id="nav-outdated" aria-controls="view-outdated" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5M12 7v5l3 2"></path></svg>Outdated</button>
+      <button type="button" role="tab" id="nav-exploits" aria-controls="view-exploits" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v6m0 8v6M2 12h6m8 0h6M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0"></path></svg>Exploits</button>
       <div class="nav-label" role="presentation">Tools</div>
       <button type="button" role="tab" id="nav-hex" aria-controls="view-hex" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"></path></svg>Hex viewer</button>
       <button type="button" role="tab" id="nav-asar" aria-controls="view-asar" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9m-9 4h4"></path></svg>ASAR</button>
@@ -635,6 +636,15 @@
           <button type="button" id="dc-find-close" class="btn" aria-label="Close find">Close</button>
         </div>
         <div id="dc-output" class="code mono" tabindex="0" aria-label="Decompiled code" hidden></div>
+      </div>
+    </section>
+    <section id="view-exploits" class="view" role="tabpanel" aria-labelledby="h-exploits" hidden>
+      <h2 id="h-exploits" tabindex="-1">Exploit plan</h2>
+      <div class="panel">
+        <p class="muted">Actionable items derived from the loaded run. Read-only: the Hybrid generates no PoC and runs no module. Each item shows the exact command to run in an authorized console.</p>
+        <p class="muted wrap-any" id="ex-status" role="status"></p>
+        <div id="ex-list" class="dc-results" role="list" hidden></div>
+        <pre id="ex-detail" class="pre" hidden></pre>
       </div>
     </section>
     <section id="view-toolbox" class="view" role="tabpanel" aria-labelledby="h-toolbox" hidden>

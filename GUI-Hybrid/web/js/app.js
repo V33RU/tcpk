@@ -35,7 +35,7 @@
   var SEV_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
   var REPORT_VIEWS = ['recon', 'sbom', 'hardening', 'signing', 'runtime', 'graph', 'dependencies', 'outdated'];
   var SHORTCUTS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'];
-  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['hex', 'asar', 'pcap', 'edit', 'decompile', 'toolbox']);
+  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['exploits', 'hex', 'asar', 'pcap', 'edit', 'decompile', 'toolbox']);
   var PROFILES = ['Quick', 'Standard', 'Full'];
   var PROC_RE = /^[A-Za-z0-9._ -]{1,128}$/;
   var CTRL_RE = /[\u0000-\u001f\u007f]/;
@@ -960,6 +960,83 @@
       });
     }
 
+    // ------------------------------------------------------------ exploits
+    // Read-only exploit plan from the loaded run's exploits.json. The Hybrid runs no module;
+    // each item shows the exact command to run in an authorised console.
+    var exReq = 0;
+    var exPlan = [];
+    function renderExploits() {
+      var run = S.tri.run;
+      byId('ex-detail').hidden = true;
+      if (!run || !S.tri.complete) {
+        R.replace(byId('ex-list')); byId('ex-list').hidden = true;
+        R.setText(byId('ex-status'), 'Open a completed run from Target or Dashboard to see the exploit plan.');
+        return;
+      }
+      var token = ++exReq;
+      R.setText(byId('ex-status'), 'Loading ' + run + '...');
+      bridge.request('getRunData', { run: run, section: 'exploits' }).then(function (reply) {
+        if (token !== exReq) { return; }
+        var plan;
+        try { plan = JSON.parse(reply.text); } catch (e) { R.setText(byId('ex-status'), 'Cannot parse the exploit plan.'); return; }
+        exPlan = Array.isArray(plan) ? plan : [plan];
+        renderExList(run);
+      }, function (err) {
+        if (token !== exReq) { return; }
+        R.replace(byId('ex-list')); byId('ex-list').hidden = true;
+        byId('ex-detail').hidden = true;
+        R.setText(byId('ex-status'), errText(err));
+      });
+    }
+    function exRow(it, i) {
+      var sig = str(it.Kind) + '  [' + str(it.Severity) + ']  ' + str(it.Id);
+      var line = str(it.Module || it.Area) + '  --  ' + str(it.Status);
+      var btn = h('button', { type: 'button', className: 'dc-result' },
+        h('span', { className: 'dc-sig' }, sig),
+        h('span', { className: 'dc-line' }, line));
+      btn.addEventListener('click', function () { showExDetail(i); });
+      return btn;
+    }
+    function renderExList(run) {
+      var n = exPlan.length;
+      R.setText(byId('ex-status'), run + ': ' + n + ' actionable item' + (n === 1 ? '' : 's') + '. Read-only -- run the shown command in an authorised console.');
+      var rows = exPlan.map(exRow);
+      var box = byId('ex-list');
+      box.hidden = rows.length === 0;
+      R.replace.apply(R, [box].concat(rows));
+      byId('ex-detail').hidden = true;
+    }
+    function showExDetail(i) {
+      var it = exPlan[i];
+      if (!it) { return; }
+      var L = [];
+      L.push(str(it.Id) + '   [' + str(it.Severity) + ']   (' + str(it.Kind) + ')');
+      L.push(new Array(73).join('-'));
+      L.push('Title     : ' + str(it.Title));
+      L.push('Component : ' + str(it.Component));
+      L.push('Area      : ' + str(it.Area));
+      L.push('Status    : ' + str(it.Status));
+      if (it.Module) { L.push('Module    : ' + str(it.Module) + (it.ParamSpec ? '  (params: ' + str(it.ParamSpec) + ')' : '')); }
+      L.push('');
+      L.push('Technique:');
+      L.push('  ' + str(it.Technique));
+      L.push('');
+      L.push('Verification (what Generate PoC + Verify does in the classic GUI):');
+      L.push('  ' + str(it.Verify));
+      var refs = it.References;
+      if (refs && refs.length) {
+        L.push('');
+        L.push('References:');
+        (Array.isArray(refs) ? refs : [refs]).forEach(function (r) { L.push('  ' + str(r)); });
+      }
+      L.push('');
+      L.push('Run this in an authorised PowerShell console (nothing is sent anywhere):');
+      L.push('  Enable-TcpkExploit -Acknowledge');
+      if (it.Module) { L.push('  ' + str(it.Module) + (it.ParamSpec ? '   # ' + str(it.ParamSpec) : '')); }
+      else { L.push('  # version-presence verification -- see Technique and References above'); }
+      var el = byId('ex-detail'); el.hidden = false; R.setText(el, L.join('\n'));
+    }
+
     var suggested = null;
     var identityHint = 'Preview application details and suggest names before scanning.';
     function clearSuggestions() {
@@ -1130,6 +1207,7 @@
       }
       if (name === 'prove') { renderProveView(); }
       if (name === 'report') { renderReportView(); }
+      if (name === 'exploits') { renderExploits(); }
       var tab = byId('nav-' + name);
       if (tab.scrollIntoView) { tab.scrollIntoView({ block: 'nearest' }); }
       renderSavedView(name);

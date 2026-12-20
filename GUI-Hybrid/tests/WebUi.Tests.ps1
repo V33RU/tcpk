@@ -103,7 +103,7 @@ Describe 'index.html' {
 
     It 'has all views in nav order, each with a focusable heading' {
         $nav = @([regex]::Matches($script:IndexText, 'id="nav-([a-z]+)"') | ForEach-Object { $_.Groups[1].Value })
-        ($nav -join ',') | Should -Be 'dashboard,target,scan,triage,prove,report,logs,recon,sbom,hardening,signing,runtime,graph,dependencies,outdated,hex,asar,pcap,edit,decompile,toolbox'
+        ($nav -join ',') | Should -Be 'dashboard,target,scan,triage,prove,report,logs,recon,sbom,hardening,signing,runtime,graph,dependencies,outdated,exploits,hex,asar,pcap,edit,decompile,toolbox'
         foreach ($v in $nav) {
             $script:IndexText | Should -Match ('<section id="view-' + $v + '"')
             $script:IndexText | Should -Match ('<h2 id="h-' + $v + '" tabindex="-1">')
