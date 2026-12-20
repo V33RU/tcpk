@@ -253,6 +253,13 @@ function Get-HybridCommandSpec {
         asarNpmAudit = @{
             path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
         }
+        depScanDir = @{
+            path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
+        }
+        depTree = @{
+            path  = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
+            depth = @{ Type = 'int'; Required = $false; Default = 3; Min = 1; Validator = { param($v) ($v -ge 1 -and $v -le 6) }; Problem = 'depth must be 1 to 6' }
+        }
         getFindings = @{
             run = $run
         }

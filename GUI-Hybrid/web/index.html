@@ -439,6 +439,26 @@
     <section id="view-dependencies" class="view" role="tabpanel" aria-labelledby="h-dependencies" hidden>
       <h2 id="h-dependencies" tabindex="-1">Dependency relationships</h2>
       <div class="panel inventory" id="data-dependencies"></div>
+      <div class="panel">
+        <h3>DLL dependency tree (hijack analysis)</h3>
+        <p class="muted">Pick a PE file (EXE/DLL) or scan a folder for one, set the recursion depth, then build the import tree. Each import is resolved against the Windows loader search order and flagged for hijack risk. Red = HIGH (missing, or a writable application directory). Yellow = MEDIUM (resolved via application dir or PATH). Windows only.</p>
+        <div class="row">
+          <button type="button" class="btn" id="dep-browse">Choose EXE/DLL...</button>
+          <button type="button" class="btn" id="dep-scandir">Scan folder...</button>
+          <select id="dep-file" aria-label="PE files found in folder" hidden></select>
+          <label for="dep-depth">Depth</label>
+          <input type="number" id="dep-depth" min="1" max="6" value="3">
+          <button type="button" class="btn primary" id="dep-build" disabled>Build tree</button>
+        </div>
+        <p class="muted wrap-any" id="dep-path">No file chosen.</p>
+        <p class="muted wrap-any" id="dep-status" role="status"></p>
+        <div class="row" id="dep-filters" hidden>
+          <button type="button" class="btn toggle" id="dep-all" aria-pressed="true">Show all</button>
+          <button type="button" class="btn toggle" id="dep-risk" aria-pressed="false">Hijack risk only</button>
+          <span class="muted wrap-any" id="dep-summary"></span>
+        </div>
+        <div id="dep-out"></div>
+      </div>
     </section>
     <section id="view-outdated" class="view" role="tabpanel" aria-labelledby="h-outdated" hidden>
       <h2 id="h-outdated" tabindex="-1">Outdated packages</h2>

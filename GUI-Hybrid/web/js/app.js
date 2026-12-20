@@ -3187,6 +3187,88 @@
       });
     }
 
+    // ------------------------------------------------------------ DLL dependency walker
+    // Interactive, independent of any run: pick a PE (or scan a folder for one), build the
+    // recursive import tree via Get-TcpkDependencyTree, and flag hijack risk. Lives beside the
+    // SBOM dependency graph in this view. Windows only -- the loader search order and the
+    // writability check are a no-op elsewhere.
+    var dep = { path: '', filter: 'all', nodes: [], req: 0 };
+    function depSetPath(p) {
+      dep.path = p || '';
+      R.setText(byId('dep-path'), dep.path || 'No file chosen.');
+      setDisabled(byId('dep-build'), !dep.path);
+    }
+    function depBrowse() {
+      bridge.request('pickTarget', { kind: 'file' }).then(function (d) {
+        if (d && typeof d.path === 'string' && d.path) { byId('dep-file').hidden = true; depSetPath(d.path); R.setText(byId('dep-status'), 'Ready. Click Build tree.'); }
+      }, function (err) { R.setText(byId('dep-status'), 'Could not choose. ' + errText(err)); });
+    }
+    function depScanDir() {
+      bridge.request('pickTarget', { kind: 'folder' }).then(function (d) {
+        if (!d || !d.path) { return; }
+        R.setText(byId('dep-status'), 'Scanning folder for EXE/DLL files...');
+        bridge.request('depScanDir', { path: d.path }).then(function (r) {
+          var files = (r && r.files) || [];
+          var sel = byId('dep-file');
+          if (!files.length) { sel.hidden = true; R.setText(byId('dep-status'), 'No EXE/DLL files found in that folder.'); return; }
+          R.replace(sel, h('option', { value: '' }, 'Pick a file (' + files.length + (r.capped ? '+' : '') + ')'));
+          files.forEach(function (f) { sel.appendChild(h('option', { value: str(f.path) }, str(f.name))); });
+          sel.hidden = false;
+          depSetPath('');
+          R.setText(byId('dep-status'), 'Found ' + files.length + (r.capped ? '+ (capped)' : '') + ' file(s). Pick one, then Build tree.');
+        }, function (err) { R.setText(byId('dep-status'), errText(err)); });
+      }, function (err) { R.setText(byId('dep-status'), 'Could not choose. ' + errText(err)); });
+    }
+    function depBuild() {
+      if (!dep.path) { R.setText(byId('dep-status'), 'Choose a PE file first.'); return; }
+      var depth = Math.max(1, Math.min(6, parseInt(byId('dep-depth').value, 10) || 3));
+      R.setText(byId('dep-status'), 'Building dependency tree (depth ' + depth + ')...');
+      R.clear(byId('dep-out')); byId('dep-filters').hidden = true;
+      var mine = ++dep.req;
+      sendTicketed('depTree', { path: dep.path, depth: depth }, function (text) {
+        if (mine !== dep.req) { return; }
+        if (/^Error:/.test(text)) { R.setText(byId('dep-status'), text); return; }
+        var nodes; try { nodes = JSON.parse(text); } catch (e) { R.setText(byId('dep-status'), 'Could not parse the tree output.'); return; }
+        if (!Array.isArray(nodes)) { nodes = []; }
+        dep.nodes = nodes;
+        var miss = nodes.filter(function (n) { return str(n.Status) === 'MISSING'; }).length;
+        var hi = nodes.filter(function (n) { return str(n.HijackRisk) === 'HIGH'; }).length;
+        var med = nodes.filter(function (n) { return str(n.HijackRisk) === 'MEDIUM'; }).length;
+        R.setText(byId('dep-summary'), 'Total ' + nodes.length + '  |  MISSING ' + miss + '  |  HIGH ' + hi + '  |  MEDIUM ' + med);
+        R.setText(byId('dep-status'), nodes.length ? 'Done. ' + nodes.length + ' node(s) at depth ' + depth + '.' : 'No dependency nodes (Windows PE required).');
+        byId('dep-filters').hidden = !nodes.length;
+        depRender();
+      });
+    }
+    function depSetFilter(f) {
+      dep.filter = f;
+      byId('dep-all').setAttribute('aria-pressed', f === 'all' ? 'true' : 'false');
+      byId('dep-risk').setAttribute('aria-pressed', f === 'risk' ? 'true' : 'false');
+      depRender();
+    }
+    function depRender() {
+      var rows = dep.nodes.filter(function (n) { return dep.filter !== 'risk' || str(n.HijackRisk) === 'HIGH' || str(n.HijackRisk) === 'MEDIUM'; });
+      if (!rows.length) { R.replace(byId('dep-out'), h('p', { className: 'muted' }, dep.nodes.length ? 'No nodes match the filter.' : 'No nodes.')); return; }
+      var body = rows.map(function (n) {
+        var depth = parseInt(n.Depth, 10) || 0;
+        var pad = ''; for (var i = 1; i < depth; i++) { pad += '\u00a0\u00a0'; }
+        var risk = str(n.HijackRisk);
+        var cls = risk === 'HIGH' ? 'dep-high' : risk === 'MEDIUM' ? 'dep-med' : '';
+        return h('tr', cls ? { className: cls } : {},
+          h('td', {}, pad + str(n.DllName) + (n.Circular ? ' (circular)' : '')),
+          h('td', {}, str(n.ParentDll)),
+          h('td', {}, str(n.Depth)),
+          h('td', {}, str(n.Status)),
+          h('td', {}, risk),
+          h('td', {}, n.IsDelayLoad ? 'YES' : ''),
+          h('td', {}, str(n.ResolvedPath)));
+      });
+      var tbl = h('table', { className: 'pc-table' },
+        h('thead', {}, h('tr', {}, ['DLL', 'Parent', 'Depth', 'Status', 'Hijack', 'Delay', 'Resolved path'].map(function (c) { return h('th', {}, c); }))),
+        h('tbody', {}, body));
+      R.replace(byId('dep-out'), tbl);
+    }
+
     var localFiles = wireLocalFiles(doc, copyText);
     wireWorkspace();
     function onlineStatus() {
@@ -3277,6 +3359,12 @@
     byId('as-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); asSearch(); } });
     byId('as-audit-btn').addEventListener('click', asAudit);
     AS_TABS.forEach(function (n) { byId('as-tab-' + n).addEventListener('click', function () { asTab(n); }); });
+    byId('dep-browse').addEventListener('click', depBrowse);
+    byId('dep-scandir').addEventListener('click', depScanDir);
+    byId('dep-file').addEventListener('change', function () { depSetPath(byId('dep-file').value); });
+    byId('dep-build').addEventListener('click', depBuild);
+    byId('dep-all').addEventListener('click', function () { depSetFilter('all'); });
+    byId('dep-risk').addEventListener('click', function () { depSetFilter('risk'); });
     byId('dc-type-filter').addEventListener('input', function () { dcFillTypes(byId('dc-type-filter').value); });
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });

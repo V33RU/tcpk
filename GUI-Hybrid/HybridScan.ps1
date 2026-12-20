@@ -1602,6 +1602,34 @@ function Get-HybridAiFinding {
 
 # Runs one engine AI command off the WinForms thread with the page's AI settings.
 # Returns a ticket; the text follows in an 'aiReply' event.
+# Bounded breadth walk for PE files (.exe/.dll) under a folder, for the dependency walker.
+# Caps files and directories so a huge tree cannot stall the UI thread.
+function Get-HybridPeFiles {
+    param([string]$Dir)
+    $out = New-Object System.Collections.Generic.List[object]
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return [ordered]@{ files = @(); capped = $false; note = 'Not a folder.' } }
+    $q = New-Object System.Collections.Generic.Queue[string]
+    $q.Enqueue((([IO.Path]::GetFullPath($Dir)).TrimEnd('\', '/')))
+    $dirsSeen = 0; $capped = $false
+    while ($q.Count -gt 0) {
+        if ($out.Count -ge 500 -or $dirsSeen -ge 4000) { $capped = $true; break }
+        $cur = $q.Dequeue(); $dirsSeen++
+        try {
+            foreach ($f in [IO.Directory]::EnumerateFiles($cur)) {
+                $ext = [IO.Path]::GetExtension($f).ToLower()
+                if ($ext -eq '.exe' -or $ext -eq '.dll') {
+                    $out.Add([ordered]@{ path = $f; name = [IO.Path]::GetFileName($f) })
+                    if ($out.Count -ge 500) { $capped = $true; break }
+                }
+            }
+        } catch {}
+        if ($out.Count -ge 500) { $capped = $true; break }
+        try { foreach ($d in [IO.Directory]::EnumerateDirectories($cur)) { $q.Enqueue($d) } } catch {}
+    }
+    $sorted = @($out.ToArray() | Sort-Object { $_.name })
+    return [ordered]@{ files = $sorted; capped = $capped; note = '' }
+}
+
 function Start-HybridAiReply {
     param($Context, [hashtable]$CmdArgs, [string]$Command, [hashtable]$Params, [int]$MaxChars = 0, [switch]$AsJson, [switch]$NoAi)
     if (!$Context.EnrichModulePath) { throw 'the TCPK engine is not available' }
@@ -2810,6 +2838,17 @@ function Get-HybridHandlerTable {
         param($a, $ctx)
         $p = Assert-HybridTargetPath $a['path']
         return (Start-HybridAsarJob -Context $ctx -Mode 'audit' -Path $p)
+    }
+    $h['depScanDir'] = {
+        param($a, $ctx)
+        $p = Assert-HybridTargetPath $a['path']
+        return (Get-HybridPeFiles -Dir $p)
+    }
+    $h['depTree'] = {
+        param($a, $ctx)
+        $p = Assert-HybridTargetPath $a['path']
+        $d = if ($a.ContainsKey('depth')) { [int]$a['depth'] } else { 3 }
+        return (Start-HybridAiReply -Context $ctx -CmdArgs $a -Command 'Get-TcpkDependencyTree' -Params @{ Path = $p; MaxDepth = $d } -AsJson -NoAi)
     }
     return $h
 }
