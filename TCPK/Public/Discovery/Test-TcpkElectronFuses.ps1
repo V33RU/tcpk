@@ -17,7 +17,8 @@ function Test-TcpkElectronFuses {
       [2] EnableNodeOptionsEnvironmentVariable = on  -> NODE_OPTIONS=--require ./x.js LPE under signed identity
       [3] EnableNodeCliInspectArguments = on         -> --inspect debug port -> code execution
       [4] EnableEmbeddedAsarIntegrityValidation = off -> app.asar tamperable (no integrity)
-    A posture INFO finding lists the full wire for the remaining fuses.
+      [7] GrantFileProtocolExtraPrivileges = on       -> file:// pages keep extra privileges (conditional)
+    A posture INFO finding lists the full wire (all 8 FuseV1 fuses) for the rest.
 
 .PARAMETER Path
     File or directory.
@@ -86,7 +87,7 @@ function Test-TcpkElectronFuses {
         -Severity 'INFO' -Confidence 'Confirmed' `
         -Title "Electron fuse posture: $f" -File $wireExe.FullName `
         -Evidence "version=$($wire.Version) count=$($wire.Count) fuses=$f (in $($wireExe.Name))" -Cwe @('CWE-1188') `
-        -Description 'Parsed the Electron fuse wire from the app binary (1=on, 0=off, FuseV1 order: RunAsNode, EnableCookieEncryption, EnableNodeOptionsEnvironmentVariable, EnableNodeCliInspectArguments, EnableEmbeddedAsarIntegrityValidation, OnlyLoadAppFromAsar, ...). Fuses harden the app at a level no webPreference covers; review them against the Electron security checklist.' `
+        -Description 'Parsed the Electron fuse wire from the app binary (1=on, 0=off, FuseV1 order: RunAsNode, EnableCookieEncryption, EnableNodeOptionsEnvironmentVariable, EnableNodeCliInspectArguments, EnableEmbeddedAsarIntegrityValidation, OnlyLoadAppFromAsar, LoadBrowserProcessSpecificV8Snapshot, GrantFileProtocolExtraPrivileges). Fuses harden the app at a level no webPreference covers; review them against the Electron security checklist.' `
         -Fix 'Set fuses with @electron/fuses at build time: RunAsNode off, EnableCookieEncryption on, EnableNodeOptionsEnvironmentVariable off, EnableNodeCliInspectArguments off, EnableEmbeddedAsarIntegrityValidation on, OnlyLoadAppFromAsar on.'
 
     if ((& $at 1) -eq '0') {
@@ -135,5 +136,21 @@ function Test-TcpkElectronFuses {
             -Evidence "EnableEmbeddedAsarIntegrityValidation=0 (fuses=$f)" -Cwe @('CWE-353','CWE-494') `
             -Description 'The EnableEmbeddedAsarIntegrityValidation fuse is disabled, so the app does not verify the integrity of its bundled app.asar at load time. A local attacker (or malware) can modify the packaged JavaScript -- injecting a persistent payload -- without detection. This is the inadequate-integrity-verification weakness in the SK-Shieldus study.' `
             -Fix 'Enable the EnableEmbeddedAsarIntegrityValidation fuse (with OnlyLoadAppFromAsar) so tampered app code is rejected at startup.'
+    }
+    if ((& $at 7) -eq '1') {
+        New-TcpkFinding -Module 'static' -RuleId 'fuses.file-protocol-privileges' `
+            -Severity 'LOW' -Confidence 'Confirmed' `
+            -Title 'Electron GrantFileProtocolExtraPrivileges fuse is ON (file:// pages get extra privileges)' -File $wireExe.FullName `
+            -Evidence "GrantFileProtocolExtraPrivileges=1 (fuses=$f)" -Cwe @('CWE-272','CWE-668') `
+            -Description ('The GrantFileProtocolExtraPrivileges fuse is enabled (its default), so pages the ' +
+                'app loads over file:// keep privileges a normal browser denies local files: fetching ' +
+                'file:// subresources, registering service workers, and reaching across file:// frames and ' +
+                'origins. When the app renders any file:// content a local attacker can influence -- a ' +
+                'downloaded HTML file opened in the app, a packaged HTML page edited on disk, or a deep ' +
+                'link that points the window at a file:// path -- that page then reads other local files or ' +
+                'persists a service worker. Electron now recommends serving local files from a registered ' +
+                'custom protocol and turning this fuse off. The risk is conditional on the app loading ' +
+                'file:// pages, which is not measured here; the fuse state is a Confirmed binary fact.') `
+            -Fix 'Disable the GrantFileProtocolExtraPrivileges fuse and serve local files from a registered custom protocol (protocol.handle / registerSchemesAsPrivileged) instead of file://.'
     }
 }

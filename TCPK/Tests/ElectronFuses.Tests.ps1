@@ -15,8 +15,8 @@ BeforeAll {
         $body = [byte[]]@(1, $Wire.Length) + [Text.Encoding]::ASCII.GetBytes($Wire)
         [IO.File]::WriteAllBytes((Join-Path $Dir 'TheApp.exe'), [byte[]]($pre + $body))
     }
-    $script:vuln  = Join-Path $script:work 'vuln';  New-FuseApp $script:vuln  '101100011'   # run-as-node on, cookie off, inspect on, asar-integrity off
-    $script:clean = Join-Path $script:work 'clean'; New-FuseApp $script:clean '010011000'   # all secure
+    $script:vuln  = Join-Path $script:work 'vuln';  New-FuseApp $script:vuln  '101100011'   # run-as-node on, cookie off, node-options on, inspect on, asar-integrity off, grant-file-protocol on (idx7)
+    $script:clean = Join-Path $script:work 'clean'; New-FuseApp $script:clean '010011000'   # all secure (grant-file-protocol idx7 off)
     $script:plain = Join-Path $script:work 'plain'; New-Item -ItemType Directory -Path $script:plain -Force | Out-Null
     [IO.File]::WriteAllBytes((Join-Path $script:plain 'rand.exe'), [Text.Encoding]::ASCII.GetBytes("MZ no fuses here"))
 
@@ -38,6 +38,18 @@ Describe 'Electron fuses (insecure binary)' {
         @($script:v | Where-Object RuleId -eq 'fuses.run-as-node-enabled').Count     | Should -BeGreaterThan 0
         @($script:v | Where-Object RuleId -eq 'fuses.node-inspect-enabled').Count    | Should -BeGreaterThan 0
         @($script:v | Where-Object RuleId -eq 'fuses.asar-integrity-disabled').Count | Should -BeGreaterThan 0
+    }
+    It 'flags GrantFileProtocolExtraPrivileges (idx 7) ON as a LOW conditional weakness' {
+        $g = @($script:v | Where-Object RuleId -eq 'fuses.file-protocol-privileges')
+        @($g).Count      | Should -BeGreaterThan 0
+        $g[0].Severity   | Should -Be 'LOW'
+        $g[0].Confidence | Should -Be 'Confirmed'
+        $g[0].Evidence   | Should -Match 'GrantFileProtocolExtraPrivileges=1'
+    }
+    It 'names all 8 FuseV1 fuses in the posture description' {
+        $p = @($script:v | Where-Object RuleId -eq 'fuses.posture')[0]
+        $p.Description | Should -Match 'LoadBrowserProcessSpecificV8Snapshot'
+        $p.Description | Should -Match 'GrantFileProtocolExtraPrivileges'
     }
 }
 
