@@ -598,6 +598,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkElectron'            { Test-TcpkElectron            -Path $expanded }
     _RunCheck 'Test-TcpkElectronJs'          { Test-TcpkElectronJs          -Path $expanded }
     _RunCheck 'Test-TcpkElectronFuses'       { Test-TcpkElectronFuses       -Path $expanded }
+    _RunCheck 'Test-TcpkElectronV8Snapshot'  { Test-TcpkElectronV8Snapshot  -Path $expanded }
     _RunCheck 'Test-TcpkV8Bytecode'          { Test-TcpkV8Bytecode          -Path $expanded }
     _RunCheck 'Test-TcpkJavaNativeLoad'      { Test-TcpkJavaNativeLoad      -Path $expanded }
     _RunCheck 'Test-TcpkJavaLoadLibraryNames' { Test-TcpkJavaLoadLibraryNames -Path $expanded }

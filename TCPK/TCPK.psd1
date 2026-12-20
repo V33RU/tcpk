@@ -204,6 +204,7 @@
         'Test-TcpkElectronFuses',
         'Test-TcpkElectronJs',
         'Test-TcpkElectronUpdaterFeed',
+        'Test-TcpkElectronV8Snapshot',
         'Test-TcpkEmbeddedBlobs',
         'Test-TcpkEmbeddedScripts',
         'Test-TcpkEndpoints',

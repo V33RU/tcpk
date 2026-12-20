@@ -86,6 +86,42 @@ function Get-TcpkElectronHosts {
     return [pscustomobject]@{ File = $exes[0]; Identified = $false }
 }
 
+# The 'Electron/<major>.<minor>.<patch>' version the framework carries as plain text in the host
+# exe, as a [version], or $null when no such string is found (a build from before fuses, a packed
+# exe, or an exe that is not the host). The framework is linked into the host on Windows, so the
+# string sits in the same exe that holds the fuse wire.
+function Get-TcpkElectronVersion {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$HostExe)
+    $st = @{ Ver = $null; Stop = $false }
+    Invoke-TcpkOnFileText -Path $HostExe -State $st -Utf8Only -OnText {
+        param($Text, $Src, $S)
+        if ($S.Ver -or -not $Text) { return }
+        $m = [regex]::Match($Text, 'Electron/(\d{1,4}\.\d{1,4}\.\d{1,4})')
+        if ($m.Success) { $S.Ver = $m.Groups[1].Value; $S.Stop = $true }
+    }
+    if (-not $st.Ver) { return $null }
+    $v = $null
+    if ([version]::TryParse($st.Ver, [ref]$v)) { return $v }
+    return $null
+}
+
+# CVE-2025-55305: the V8 startup snapshot (v8_context_snapshot.bin and the browser-process-specific
+# one) is mapped and executed at start but is neither a PE nor inside app.asar, so the host's
+# Authenticode signature and the EnableEmbeddedAsarIntegrityValidation fuse both miss it. Fixed in
+# Electron 35.7.5 / 36.8.1 / 37.3.1 / 38.0.0-beta.6. Returns $true when a [version] is below the
+# fixed release on its major line, $false at or above it, $null when the version is unknown.
+function Test-TcpkV8SnapshotCveAffected {
+    [CmdletBinding()]
+    param([AllowNull()][version]$Version)
+    if (-not $Version) { return $null }
+    if ($Version.Major -le 34) { return $true }
+    if ($Version.Major -eq 35) { return ($Version -lt [version]'35.7.5') }
+    if ($Version.Major -eq 36) { return ($Version -lt [version]'36.8.1') }
+    if ($Version.Major -eq 37) { return ($Version -lt [version]'37.3.1') }
+    return $false   # 38.0.0 stable and later carry the fix
+}
+
 # State of the asar integrity fuse (fuse 4, EnableEmbeddedAsarIntegrityValidation) of one host:
 #   on, off   read from this exe's fuse wire by Test-TcpkElectronFuses
 #   absent    the exe has no fuse wire, or one from before this fuse existed: nothing is validated
