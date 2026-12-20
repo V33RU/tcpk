@@ -9680,9 +9680,14 @@ $txtOutTool.Text = "Toolbox -- standalone offline tools.`r`n`r`nJWT crack: paste
 $tabTool.Controls.Add($txtOutTool)
 $txtOutTool.BringToFront()
 $btnJwtCrackTool.Add_Click({
-    $p = @{}
-    if ($txtJwtTool.Text.Trim()) { $p.Token = $txtJwtTool.Text.Trim() }
-    Invoke-IcptTool $txtOutTool "JWT crack (offline)" { Invoke-TcpkJwtCrack @p }
+    $tok = $txtJwtTool.Text.Trim()
+    # Short-circuit an empty box with a GUI-appropriate hint. The CLI throws a message that
+    # mentions -Pcap, a parameter this tab does not expose, which only confuses a GUI user.
+    if (-not $tok) {
+        Write-IcptLine $txtOutTool "Paste a JWT token first.`r`n" ([System.Drawing.Color]::FromArgb(255, 200, 60))
+        return
+    }
+    Invoke-IcptTool $txtOutTool "JWT crack (offline)" { Invoke-TcpkJwtCrack -Token $tok }
 })
 
 # Controls that keep their colour regardless of theme (accent buttons, banners)
