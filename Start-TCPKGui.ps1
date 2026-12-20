@@ -9659,7 +9659,7 @@ $tabTool.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 [void]$tabs.TabPages.Add($tabTool)
 
 $ctlTool = New-Object System.Windows.Forms.Panel
-$ctlTool.Dock = 'Top'; $ctlTool.Height = 108; $ctlTool.BackColor = [System.Drawing.Color]::FromArgb(30,30,30)
+$ctlTool.Dock = 'Top'; $ctlTool.Height = 300; $ctlTool.AutoScroll = $true; $ctlTool.BackColor = [System.Drawing.Color]::FromArgb(30,30,30)
 
 $gbJwtCrack = New-Object System.Windows.Forms.GroupBox
 $gbJwtCrack.Text = "JWT crack (offline -- brute-forces a weak HMAC secret, sends nothing)"; $gbJwtCrack.ForeColor = [System.Drawing.Color]::White
@@ -9670,6 +9670,43 @@ $lblJwtTool = New-Object System.Windows.Forms.Label; $lblJwtTool.Text = "JWT tok
 $txtJwtTool = New-Object System.Windows.Forms.TextBox; $txtJwtTool.Location = New-Object System.Drawing.Point(96,27); $txtJwtTool.Size = New-Object System.Drawing.Size(938,24); $txtJwtTool.Font = New-Object System.Drawing.Font('Consolas', 9); $txtJwtTool.BackColor = [System.Drawing.Color]::FromArgb(45,45,48); $txtJwtTool.ForeColor = [System.Drawing.Color]::White; $txtJwtTool.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right); $gbJwtCrack.Controls.Add($txtJwtTool)
 $btnJwtCrackTool = New-Object System.Windows.Forms.Button; $btnJwtCrackTool.Text = "Crack"; $btnJwtCrackTool.Location = New-Object System.Drawing.Point(1042,26); $btnJwtCrackTool.Size = New-Object System.Drawing.Size(96,26); $btnJwtCrackTool.FlatStyle = 'Flat'; $btnJwtCrackTool.BackColor = [System.Drawing.Color]::FromArgb(0,90,120); $btnJwtCrackTool.ForeColor = [System.Drawing.Color]::White; $btnJwtCrackTool.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right); $gbJwtCrack.Controls.Add($btnJwtCrackTool)
 $lblJwtToolHint = New-Object System.Windows.Forms.Label; $lblJwtToolHint.Text = "Paste a JWT. No target, no network -- the HMAC secret is recovered locally if it is weak."; $lblJwtToolHint.ForeColor = [System.Drawing.Color]::FromArgb(140,140,140); $lblJwtToolHint.Location = New-Object System.Drawing.Point(12,58); $lblJwtToolHint.Size = New-Object System.Drawing.Size(900,18); $gbJwtCrack.Controls.Add($lblJwtToolHint)
+$tbAnchLR = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+$tbAnchTR = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
+# --- Tool 2: JWT decode / inspect ---
+$gbJwtDec = New-Object System.Windows.Forms.GroupBox
+$gbJwtDec.Text = "JWT decode / inspect (offline -- header, claims, alg, expiry; no cracking)"; $gbJwtDec.ForeColor = [System.Drawing.Color]::White
+$gbJwtDec.Location = New-Object System.Drawing.Point(10,100); $gbJwtDec.Size = New-Object System.Drawing.Size(1150,86); $gbJwtDec.Anchor = $tbAnchLR; $ctlTool.Controls.Add($gbJwtDec)
+$lblJwtDec = New-Object System.Windows.Forms.Label; $lblJwtDec.Text = "JWT token:"; $lblJwtDec.ForeColor=[System.Drawing.Color]::White; $lblJwtDec.Location=New-Object System.Drawing.Point(12,30); $lblJwtDec.Size=New-Object System.Drawing.Size(80,18); $gbJwtDec.Controls.Add($lblJwtDec)
+$txtJwtDec = New-Object System.Windows.Forms.TextBox; $txtJwtDec.Location=New-Object System.Drawing.Point(96,27); $txtJwtDec.Size=New-Object System.Drawing.Size(938,24); $txtJwtDec.Font=New-Object System.Drawing.Font('Consolas',9); $txtJwtDec.BackColor=[System.Drawing.Color]::FromArgb(45,45,48); $txtJwtDec.ForeColor=[System.Drawing.Color]::White; $txtJwtDec.Anchor=$tbAnchLR; $gbJwtDec.Controls.Add($txtJwtDec)
+$btnJwtDec = New-Object System.Windows.Forms.Button; $btnJwtDec.Text="Decode"; $btnJwtDec.Location=New-Object System.Drawing.Point(1042,26); $btnJwtDec.Size=New-Object System.Drawing.Size(96,26); $btnJwtDec.FlatStyle='Flat'; $btnJwtDec.BackColor=[System.Drawing.Color]::FromArgb(0,90,120); $btnJwtDec.ForeColor=[System.Drawing.Color]::White; $btnJwtDec.Anchor=$tbAnchTR; $gbJwtDec.Controls.Add($btnJwtDec)
+$lblJwtDecHint = New-Object System.Windows.Forms.Label; $lblJwtDecHint.Text="Shows the header and claims, decodes exp/iat/nbf, and flags alg=none, weak HMAC, or expiry."; $lblJwtDecHint.ForeColor=[System.Drawing.Color]::FromArgb(140,140,140); $lblJwtDecHint.Location=New-Object System.Drawing.Point(12,58); $lblJwtDecHint.Size=New-Object System.Drawing.Size(1000,18); $gbJwtDec.Controls.Add($lblJwtDecHint)
+# --- Tool 3: Hash & checksum ---
+$gbHash = New-Object System.Windows.Forms.GroupBox
+$gbHash.Text = "Hash & checksum (offline -- MD5 / SHA1 / SHA256 / CRC32)"; $gbHash.ForeColor = [System.Drawing.Color]::White
+$gbHash.Location = New-Object System.Drawing.Point(10,192); $gbHash.Size = New-Object System.Drawing.Size(1150,86); $gbHash.Anchor = $tbAnchLR; $ctlTool.Controls.Add($gbHash)
+$lblHash = New-Object System.Windows.Forms.Label; $lblHash.Text = "Text:"; $lblHash.ForeColor=[System.Drawing.Color]::White; $lblHash.Location=New-Object System.Drawing.Point(12,30); $lblHash.Size=New-Object System.Drawing.Size(80,18); $gbHash.Controls.Add($lblHash)
+$txtHashIn = New-Object System.Windows.Forms.TextBox; $txtHashIn.Location=New-Object System.Drawing.Point(96,27); $txtHashIn.Size=New-Object System.Drawing.Size(840,24); $txtHashIn.Font=New-Object System.Drawing.Font('Consolas',9); $txtHashIn.BackColor=[System.Drawing.Color]::FromArgb(45,45,48); $txtHashIn.ForeColor=[System.Drawing.Color]::White; $txtHashIn.Anchor=$tbAnchLR; $gbHash.Controls.Add($txtHashIn)
+$btnHashFile = New-Object System.Windows.Forms.Button; $btnHashFile.Text="File..."; $btnHashFile.Location=New-Object System.Drawing.Point(944,26); $btnHashFile.Size=New-Object System.Drawing.Size(90,26); $btnHashFile.FlatStyle='Flat'; $btnHashFile.BackColor=[System.Drawing.Color]::FromArgb(60,60,60); $btnHashFile.ForeColor=[System.Drawing.Color]::FromArgb(200,205,210); $btnHashFile.Anchor=$tbAnchTR; $gbHash.Controls.Add($btnHashFile)
+$btnHashText = New-Object System.Windows.Forms.Button; $btnHashText.Text="Hash text"; $btnHashText.Location=New-Object System.Drawing.Point(1042,26); $btnHashText.Size=New-Object System.Drawing.Size(96,26); $btnHashText.FlatStyle='Flat'; $btnHashText.BackColor=[System.Drawing.Color]::FromArgb(0,90,120); $btnHashText.ForeColor=[System.Drawing.Color]::White; $btnHashText.Anchor=$tbAnchTR; $gbHash.Controls.Add($btnHashText)
+$lblHashHint = New-Object System.Windows.Forms.Label; $lblHashHint.Text="Hash the pasted text, or click File to hash any file on disk."; $lblHashHint.ForeColor=[System.Drawing.Color]::FromArgb(140,140,140); $lblHashHint.Location=New-Object System.Drawing.Point(12,58); $lblHashHint.Size=New-Object System.Drawing.Size(900,18); $gbHash.Controls.Add($lblHashHint)
+# --- Tool 4: Encode / decode ---
+$gbEnc = New-Object System.Windows.Forms.GroupBox
+$gbEnc.Text = "Encode / decode (offline -- base64 / hex / URL / ROT13)"; $gbEnc.ForeColor = [System.Drawing.Color]::White
+$gbEnc.Location = New-Object System.Drawing.Point(10,284); $gbEnc.Size = New-Object System.Drawing.Size(1150,86); $gbEnc.Anchor = $tbAnchLR; $ctlTool.Controls.Add($gbEnc)
+$lblEnc = New-Object System.Windows.Forms.Label; $lblEnc.Text = "Input:"; $lblEnc.ForeColor=[System.Drawing.Color]::White; $lblEnc.Location=New-Object System.Drawing.Point(12,30); $lblEnc.Size=New-Object System.Drawing.Size(56,18); $gbEnc.Controls.Add($lblEnc)
+$txtEncIn = New-Object System.Windows.Forms.TextBox; $txtEncIn.Location=New-Object System.Drawing.Point(72,27); $txtEncIn.Size=New-Object System.Drawing.Size(760,24); $txtEncIn.Font=New-Object System.Drawing.Font('Consolas',9); $txtEncIn.BackColor=[System.Drawing.Color]::FromArgb(45,45,48); $txtEncIn.ForeColor=[System.Drawing.Color]::White; $txtEncIn.Anchor=$tbAnchLR; $gbEnc.Controls.Add($txtEncIn)
+$cmbEncOp = New-Object System.Windows.Forms.ComboBox; $cmbEncOp.Location=New-Object System.Drawing.Point(840,27); $cmbEncOp.Size=New-Object System.Drawing.Size(190,24); $cmbEncOp.DropDownStyle='DropDownList'; $cmbEncOp.BackColor=[System.Drawing.Color]::FromArgb(45,45,48); $cmbEncOp.ForeColor=[System.Drawing.Color]::White; $cmbEncOp.FlatStyle='Flat'; $cmbEncOp.Anchor=$tbAnchTR; @('Base64 decode','Base64 encode','Hex decode','Hex encode','URL decode','URL encode','ROT13') | ForEach-Object { [void]$cmbEncOp.Items.Add($_) }; $cmbEncOp.SelectedIndex=0; $gbEnc.Controls.Add($cmbEncOp)
+$btnEncRun = New-Object System.Windows.Forms.Button; $btnEncRun.Text="Run"; $btnEncRun.Location=New-Object System.Drawing.Point(1042,26); $btnEncRun.Size=New-Object System.Drawing.Size(96,26); $btnEncRun.FlatStyle='Flat'; $btnEncRun.BackColor=[System.Drawing.Color]::FromArgb(0,90,120); $btnEncRun.ForeColor=[System.Drawing.Color]::White; $btnEncRun.Anchor=$tbAnchTR; $gbEnc.Controls.Add($btnEncRun)
+$lblEncHint = New-Object System.Windows.Forms.Label; $lblEncHint.Text="Transform the pasted text with the chosen operation."; $lblEncHint.ForeColor=[System.Drawing.Color]::FromArgb(140,140,140); $lblEncHint.Location=New-Object System.Drawing.Point(12,58); $lblEncHint.Size=New-Object System.Drawing.Size(900,18); $gbEnc.Controls.Add($lblEncHint)
+# --- Tool 5: Certificate inspector ---
+$gbCert = New-Object System.Windows.Forms.GroupBox
+$gbCert.Text = "Certificate inspector (offline -- subject, validity, key, weak-hash flag)"; $gbCert.ForeColor = [System.Drawing.Color]::White
+$gbCert.Location = New-Object System.Drawing.Point(10,376); $gbCert.Size = New-Object System.Drawing.Size(1150,86); $gbCert.Anchor = $tbAnchLR; $ctlTool.Controls.Add($gbCert)
+$lblCert = New-Object System.Windows.Forms.Label; $lblCert.Text = "Cert file:"; $lblCert.ForeColor=[System.Drawing.Color]::White; $lblCert.Location=New-Object System.Drawing.Point(12,30); $lblCert.Size=New-Object System.Drawing.Size(80,18); $gbCert.Controls.Add($lblCert)
+$txtCertPath = New-Object System.Windows.Forms.TextBox; $txtCertPath.Location=New-Object System.Drawing.Point(96,27); $txtCertPath.Size=New-Object System.Drawing.Size(840,24); $txtCertPath.Font=New-Object System.Drawing.Font('Consolas',9); $txtCertPath.BackColor=[System.Drawing.Color]::FromArgb(45,45,48); $txtCertPath.ForeColor=[System.Drawing.Color]::White; $txtCertPath.Anchor=$tbAnchLR; $gbCert.Controls.Add($txtCertPath)
+$btnCertBrowse = New-Object System.Windows.Forms.Button; $btnCertBrowse.Text="Browse..."; $btnCertBrowse.Location=New-Object System.Drawing.Point(944,26); $btnCertBrowse.Size=New-Object System.Drawing.Size(90,26); $btnCertBrowse.FlatStyle='Flat'; $btnCertBrowse.BackColor=[System.Drawing.Color]::FromArgb(60,60,60); $btnCertBrowse.ForeColor=[System.Drawing.Color]::FromArgb(200,205,210); $btnCertBrowse.Anchor=$tbAnchTR; $gbCert.Controls.Add($btnCertBrowse)
+$btnCertInspect = New-Object System.Windows.Forms.Button; $btnCertInspect.Text="Inspect"; $btnCertInspect.Location=New-Object System.Drawing.Point(1042,26); $btnCertInspect.Size=New-Object System.Drawing.Size(96,26); $btnCertInspect.FlatStyle='Flat'; $btnCertInspect.BackColor=[System.Drawing.Color]::FromArgb(0,90,120); $btnCertInspect.ForeColor=[System.Drawing.Color]::White; $btnCertInspect.Anchor=$tbAnchTR; $gbCert.Controls.Add($btnCertInspect)
+$lblCertHint = New-Object System.Windows.Forms.Label; $lblCertHint.Text="Load a .pem/.crt/.cer/.der. Flags SHA1/MD5 signatures and expired or near-expiry certs."; $lblCertHint.ForeColor=[System.Drawing.Color]::FromArgb(140,140,140); $lblCertHint.Location=New-Object System.Drawing.Point(12,58); $lblCertHint.Size=New-Object System.Drawing.Size(1000,18); $gbCert.Controls.Add($lblCertHint)
 $tabTool.Controls.Add($ctlTool)
 
 $txtOutTool = New-Object System.Windows.Forms.RichTextBox
@@ -9688,6 +9725,128 @@ $btnJwtCrackTool.Add_Click({
         return
     }
     Invoke-IcptTool $txtOutTool "JWT crack (offline)" { Invoke-TcpkJwtCrack -Token $tok }
+})
+
+# --- Toolbox helpers (offline; pure .NET + the existing Get-TcpkCrc32) ---
+function Get-TcpkToolHashes([byte[]]$bytes) {
+    $md5 = [Security.Cryptography.MD5]::Create(); $s1 = [Security.Cryptography.SHA1]::Create(); $s256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $o  = "bytes   $($bytes.Length)`r`n"
+        $o += "CRC32   $(Get-TcpkCrc32 $bytes)`r`n"
+        $o += "MD5     $((([BitConverter]::ToString($md5.ComputeHash($bytes))) -replace '-').ToLower())`r`n"
+        $o += "SHA1    $((([BitConverter]::ToString($s1.ComputeHash($bytes))) -replace '-').ToLower())`r`n"
+        $o += "SHA256  $((([BitConverter]::ToString($s256.ComputeHash($bytes))) -replace '-').ToLower())"
+        return $o
+    } finally { $md5.Dispose(); $s1.Dispose(); $s256.Dispose() }
+}
+function Convert-TcpkToolText([string]$text, [string]$op) {
+    switch ($op) {
+        'Base64 decode' { $b = [Convert]::FromBase64String(($text -replace '\s', '')); return [Text.Encoding]::UTF8.GetString($b) }
+        'Base64 encode' { return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) }
+        'Hex decode'    { $clean = ($text -replace '[^0-9a-fA-F]', ''); if ($clean.Length % 2) { throw 'odd hex length' }; $b = New-Object byte[] ($clean.Length / 2); for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = [Convert]::ToByte($clean.Substring($i * 2, 2), 16) }; return [Text.Encoding]::UTF8.GetString($b) }
+        'Hex encode'    { return (([BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($text))) -replace '-').ToLower() }
+        'URL decode'    { return [Uri]::UnescapeDataString($text) }
+        'URL encode'    { return [Uri]::EscapeDataString($text) }
+        'ROT13'         { $sb = New-Object Text.StringBuilder; foreach ($ch in $text.ToCharArray()) { $c = [int][char]$ch; if ($c -ge 65 -and $c -le 90) { $c = (($c - 65 + 13) % 26) + 65 } elseif ($c -ge 97 -and $c -le 122) { $c = (($c - 97 + 13) % 26) + 97 }; [void]$sb.Append([char]$c) }; return $sb.ToString() }
+        default         { return '(pick an operation)' }
+    }
+}
+function Get-TcpkToolCertReport([string]$path) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return @{ Error = 'file not found' } }
+    $cert = $null
+    try {
+        $raw = [IO.File]::ReadAllText($path)
+        $m = [regex]::Match($raw, '(?s)-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----')
+        if ($m.Success) { $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String(($m.Groups[1].Value -replace '\s', ''))) }
+        else { $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($path) }
+    } catch { return @{ Error = "parse failed: $($_.Exception.Message)" } }
+    $keyDesc = ''
+    try {
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+        if ($rsa) { $bits = 0; try { $bits = ($rsa.ExportParameters($false).Modulus.Length) * 8 } catch { }; $keyDesc = "RSA $bits-bit"; $rsa.Dispose() }
+        else {
+            $ec = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($cert)
+            if ($ec) { $cv = ''; try { $cv = "$($ec.ExportParameters($false).Curve.Oid.FriendlyName)" } catch { }; $keyDesc = "ECDSA$(if ($cv) { " ($cv)" })"; $ec.Dispose() }
+            else { $keyDesc = "$($cert.PublicKey.Oid.FriendlyName)" }
+        }
+    } catch { $keyDesc = '(key parse failed)' }
+    $sig = "$($cert.SignatureAlgorithm.FriendlyName)"
+    $now = [DateTime]::Now; $flags = @()
+    if ($sig -match '(?i)sha1|md5|md2') { $flags += "weak signature algorithm: $sig (CWE-328)" }
+    if ($cert.NotAfter -lt $now) { $flags += "expired: valid until $($cert.NotAfter)" }
+    elseif ($cert.NotAfter -lt $now.AddDays(30)) { $flags += "expiring soon: $($cert.NotAfter)" }
+    if ($cert.NotBefore -gt $now) { $flags += "not yet valid: starts $($cert.NotBefore)" }
+    if ("$($cert.Subject)" -eq "$($cert.Issuer)") { $flags += "self-signed (Subject == Issuer)" }
+    $txt = "Subject   $($cert.Subject)`r`nIssuer    $($cert.Issuer)`r`nSerial    $($cert.SerialNumber)`r`nValid     $($cert.NotBefore) .. $($cert.NotAfter)`r`nSigAlg    $sig`r`nKey       $keyDesc`r`nThumb     $($cert.Thumbprint)"
+    return @{ Text = $txt; Flags = $flags }
+}
+
+$btnJwtDec.Add_Click({
+    $tok = $txtJwtDec.Text.Trim()
+    if (-not $tok) { Write-IcptLine $txtOutTool "Paste a JWT token first.`r`n" ([System.Drawing.Color]::FromArgb(255, 200, 60)); return }
+    $jmod = @(Get-Module TCPK)[0]
+    if (-not $jmod) { Write-IcptLine $txtOutTool "TCPK module not loaded.`r`n" ([System.Drawing.Color]::FromArgb(255, 90, 90)); return }
+    $jwt = & $jmod { param($t) ConvertFrom-TcpkJwt -Token $t } $tok
+    Write-IcptLine $txtOutTool "`r`n== JWT decode ==`r`n" ([System.Drawing.Color]::FromArgb(102, 217, 239))
+    if (-not $jwt.Alg -and -not $jwt.Header) { Write-IcptLine $txtOutTool "Not a 3-segment JWT (opaque or malformed token).`r`n" ([System.Drawing.Color]::FromArgb(255, 200, 60)); return }
+    Write-IcptLine $txtOutTool "alg: $($jwt.Alg)`r`n" ([System.Drawing.Color]::White)
+    try { Write-IcptLine $txtOutTool ("header:`r`n" + ($jwt.Header | ConvertTo-Json -Depth 6) + "`r`n") ([System.Drawing.Color]::FromArgb(200, 210, 210)) } catch { }
+    try { Write-IcptLine $txtOutTool ("payload:`r`n" + ($jwt.Payload | ConvertTo-Json -Depth 6) + "`r`n") ([System.Drawing.Color]::FromArgb(200, 210, 210)) } catch { }
+    foreach ($tc in 'exp', 'iat', 'nbf') {
+        if ($jwt.Payload -and $jwt.Payload.PSObject.Properties[$tc] -and $jwt.Payload.$tc) {
+            try { $dt = [DateTimeOffset]::FromUnixTimeSeconds([int64]$jwt.Payload.$tc).LocalDateTime; Write-IcptLine $txtOutTool "$tc = $dt`r`n" ([System.Drawing.Color]::FromArgb(150, 160, 172)) } catch { }
+        }
+    }
+    if ("$($jwt.Alg)" -match '^(?i)none$') { Write-IcptLine $txtOutTool "FLAG: alg=none -- signature is not verified; the token is forgeable (CWE-347).`r`n" ([System.Drawing.Color]::FromArgb(249, 38, 114)) }
+    elseif ("$($jwt.Alg)" -match '^(?i)HS(256|384|512)$') { Write-IcptLine $txtOutTool "FLAG: HMAC alg -- crackable if the secret is weak. Try the JWT crack tool above.`r`n" ([System.Drawing.Color]::FromArgb(255, 200, 60)) }
+    if ($jwt.Payload -and $jwt.Payload.PSObject.Properties['exp'] -and $jwt.Payload.exp) {
+        try { if ([DateTimeOffset]::FromUnixTimeSeconds([int64]$jwt.Payload.exp) -lt [DateTimeOffset]::Now) { Write-IcptLine $txtOutTool "FLAG: token is expired.`r`n" ([System.Drawing.Color]::FromArgb(255, 200, 60)) } } catch { }
+    }
+})
+$txtJwtDec.Add_KeyDown({ param($s, $e); if ($e.KeyCode -eq 'Return') { $btnJwtDec.PerformClick() } })
+
+$btnHashText.Add_Click({
+    $txt = $txtHashIn.Text
+    if ($null -eq $txt -or $txt.Length -eq 0) { Write-IcptLine $txtOutTool "Enter text to hash, or use File.`r`n" ([System.Drawing.Color]::FromArgb(255, 200, 60)); return }
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($txt)
+    Write-IcptLine $txtOutTool "`r`n== Hash (text, $($bytes.Length) bytes) ==`r`n" ([System.Drawing.Color]::FromArgb(102, 217, 239))
+    Write-IcptLine $txtOutTool ((Get-TcpkToolHashes $bytes) + "`r`n") ([System.Drawing.Color]::White)
+})
+$btnHashFile.Add_Click({
+    $ofd = New-Object System.Windows.Forms.OpenFileDialog; $ofd.Filter = 'All files (*.*)|*.*'
+    if ($ofd.ShowDialog() -eq 'OK') {
+        $fp = $ofd.FileName
+        try { $bytes = [IO.File]::ReadAllBytes($fp) } catch { Write-IcptLine $txtOutTool "read failed: $($_.Exception.Message)`r`n" ([System.Drawing.Color]::FromArgb(255, 90, 90)); $ofd.Dispose(); return }
+        Write-IcptLine $txtOutTool "`r`n== Hash ($([IO.Path]::GetFileName($fp)), $($bytes.Length) bytes) ==`r`n" ([System.Drawing.Color]::FromArgb(102, 217, 239))
+        Write-IcptLine $txtOutTool ((Get-TcpkToolHashes $bytes) + "`r`n") ([System.Drawing.Color]::White)
+    }
+    $ofd.Dispose()
+})
+
+$btnEncRun.Add_Click({
+    $txt = $txtEncIn.Text
+    $op = [string]$cmbEncOp.SelectedItem
+    if (-not $op) { Write-IcptLine $txtOutTool "Pick an operation.`r`n" ([System.Drawing.Color]::FromArgb(255, 200, 60)); return }
+    Write-IcptLine $txtOutTool "`r`n== $op ==`r`n" ([System.Drawing.Color]::FromArgb(102, 217, 239))
+    try { Write-IcptLine $txtOutTool ((Convert-TcpkToolText $txt $op) + "`r`n") ([System.Drawing.Color]::White) }
+    catch { Write-IcptLine $txtOutTool "error: $($_.Exception.Message)`r`n" ([System.Drawing.Color]::FromArgb(249, 38, 114)) }
+})
+$txtEncIn.Add_KeyDown({ param($s, $e); if ($e.KeyCode -eq 'Return') { $btnEncRun.PerformClick() } })
+
+$btnCertBrowse.Add_Click({
+    $ofd = New-Object System.Windows.Forms.OpenFileDialog; $ofd.Filter = 'Certificates (*.pem;*.crt;*.cer;*.der)|*.pem;*.crt;*.cer;*.der|All files (*.*)|*.*'
+    if ($ofd.ShowDialog() -eq 'OK') { $txtCertPath.Text = $ofd.FileName }
+    $ofd.Dispose()
+})
+$btnCertInspect.Add_Click({
+    $fp = $txtCertPath.Text.Trim()
+    if (-not $fp) { Write-IcptLine $txtOutTool "Browse to a certificate file first.`r`n" ([System.Drawing.Color]::FromArgb(255, 200, 60)); return }
+    $rep = Get-TcpkToolCertReport $fp
+    Write-IcptLine $txtOutTool "`r`n== Certificate ==`r`n" ([System.Drawing.Color]::FromArgb(102, 217, 239))
+    if ($rep.Error) { Write-IcptLine $txtOutTool ($rep.Error + "`r`n") ([System.Drawing.Color]::FromArgb(255, 90, 90)); return }
+    Write-IcptLine $txtOutTool ($rep.Text + "`r`n") ([System.Drawing.Color]::White)
+    if ($rep.Flags -and $rep.Flags.Count) { foreach ($fl in $rep.Flags) { Write-IcptLine $txtOutTool "FLAG: $fl`r`n" ([System.Drawing.Color]::FromArgb(249, 38, 114)) } }
+    else { Write-IcptLine $txtOutTool "No weak-hash or expiry flags.`r`n" ([System.Drawing.Color]::FromArgb(166, 226, 46)) }
 })
 
 # Controls that keep their colour regardless of theme (accent buttons, banners)
