@@ -612,6 +612,11 @@ tr.frow.selected { background: var(--row-selected); }
   color: inherit; font: inherit; cursor: pointer;
 }
 .dc-result:hover, .dc-result:focus { background: var(--row-hover); }
+.pc-pane { margin-top: 10px; }
+.pc-pane h3 { margin: 12px 0 4px; font-size: 0.95rem; }
+.pc-table { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 0.82rem; }
+.pc-table th, .pc-table td { border: 1px solid var(--border); padding: 4px 7px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.pc-table th { background: var(--input-bg); position: sticky; top: 0; }
 .dc-result .dc-sig { display: block; color: var(--accent-text); font-size: 0.8rem; }
 .dc-result .dc-line {
   display: block; margin-top: 2px; font-family: Consolas, "Cascadia Mono", monospace;

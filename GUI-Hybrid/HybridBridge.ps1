@@ -224,6 +224,14 @@ function Get-HybridCommandSpec {
             pid = @{ Type = 'int'; Required = $true; Min = 1 }
             modFilter = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) $v.Length -le 200 -and $v -notmatch '[\x00-\x1f]' }; Problem = 'invalid module filter' }
         }
+        pcapAnalyze = @{
+            path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
+        }
+        pcapSearch = @{
+            path  = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -ge 1 -and $v.Length -le 4096) }; Problem = 'path must be 1 to 4096 characters' }
+            query = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Trim().Length -ge 1 -and $v.Length -le 400 -and $v -notmatch '[\x00-\x1f]') }; Problem = 'query must be 1 to 400 characters' }
+            regex = @{ Type = 'bool'; Required = $false; Default = $false }
+        }
         getFindings = @{
             run = $run
         }

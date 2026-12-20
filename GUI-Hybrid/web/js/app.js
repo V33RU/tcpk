@@ -2948,6 +2948,120 @@
       }
     }
 
+    // ------------------------------------------------------------ pcap analysis
+    // Full capture analysis via the operator's installed tshark. The header-only preview above
+    // stays client-side; this path sends the chosen file's PATH to the host, which runs the TCPK
+    // pcap functions off the UI thread and answers on the aiReply channel (sendTicketed).
+    var pc = { path: '', data: null, req: 0, sreq: 0, tab: 'findings' };
+    var PC_TABS = ['findings', 'vuln', 'conv', 'tls', 'search', 'bt', 'graph'];
+    var PC_SEV_VULN = { CRITICAL: 1, HIGH: 1, MEDIUM: 1 };
+    function pcTab(name) {
+      pc.tab = name;
+      PC_TABS.forEach(function (n) {
+        byId('pc-tab-' + n).setAttribute('aria-pressed', n === name ? 'true' : 'false');
+        byId('pc-' + n).hidden = n !== name;
+      });
+    }
+    function pcTable(headers, rows) {
+      return h('table', { className: 'pc-table' },
+        h('thead', {}, h('tr', {}, headers.map(function (x) { return h('th', {}, x); }))),
+        h('tbody', {}, rows.map(function (r) { return h('tr', {}, r.map(function (c) { return h('td', {}, str(c)); })); })));
+    }
+    function pcFindingTable(list) {
+      if (!list.length) { return h('p', { className: 'muted' }, 'None.'); }
+      return pcTable(['Severity', 'Rule', 'Title', 'Evidence', 'Fix'],
+        list.map(function (f) { return [str(f.Severity), str(f.RuleId), str(f.Title), str(f.Evidence), str(f.Fix)]; }));
+    }
+    function pcRenderFindings() {
+      var list = (pc.data && pc.data.findings) || [];
+      R.replace(byId('pc-findings'), h('p', { className: 'muted' }, list.length + ' finding' + (list.length === 1 ? '' : 's') + '.'), pcFindingTable(list));
+    }
+    function pcRenderVuln() {
+      var v = ((pc.data && pc.data.findings) || []).filter(function (f) { return PC_SEV_VULN[String(f.Severity).toUpperCase()]; });
+      R.replace(byId('pc-vuln'), h('p', { className: 'muted' }, v.length + ' actionable (CRITICAL / HIGH / MEDIUM).'), pcFindingTable(v));
+    }
+    function pcRenderConv() {
+      var cs = (pc.data && pc.data.conversations) || [];
+      if (!cs.length) { R.replace(byId('pc-conv'), h('p', { className: 'muted' }, 'No conversations.')); return; }
+      var rows = cs.map(function (c) { return [str(c.Time), str(c.SrcIP) + ':' + str(c.SrcPort), str(c.DstIP) + ':' + str(c.DstPort), str(c.Protocol), str(c.Packets), str(c.Bytes), str(c.FirstInfo)]; });
+      R.replace(byId('pc-conv'), h('p', { className: 'muted' }, cs.length + ' conversation' + (cs.length === 1 ? '' : 's') + '.'), pcTable(['Time', 'Source', 'Destination', 'Protocol', 'Packets', 'Bytes', 'Info'], rows));
+    }
+    function pcRenderTls() {
+      var ts = ((pc.data && pc.data.tls) || []).filter(function (t) { return t && typeof t === 'object' && Object.keys(t).length; });
+      if (!ts.length) { R.replace(byId('pc-tls'), h('p', { className: 'muted' }, 'No TLS handshakes decoded.')); return; }
+      var lines = ts.map(function (t) { return Object.keys(t).map(function (k) { return k + ': ' + str(t[k]); }).join('   '); });
+      R.replace(byId('pc-tls'), h('p', { className: 'muted' }, ts.length + ' TLS record' + (ts.length === 1 ? '' : 's') + '.'), h('pre', { className: 'pre' }, lines.join('\n')));
+    }
+    function pcRenderBt() {
+      var list = ((pc.data && pc.data.bt) || []).concat((pc.data && pc.data.zigbee) || []);
+      if (!list.length) { R.replace(byId('pc-bt'), h('p', { className: 'muted' }, 'No Bluetooth or Zigbee findings.')); return; }
+      R.replace(byId('pc-bt'), pcFindingTable(list));
+    }
+    function pcRenderGraph() {
+      var cs = (pc.data && pc.data.conversations) || [];
+      if (!cs.length) { R.replace(byId('pc-graph'), h('p', { className: 'muted' }, 'No network activity to map.')); return; }
+      var ep = Object.create(null);
+      cs.forEach(function (c) {
+        var s = str(c.SrcIP), d = str(c.DstIP), pk = (+c.Packets || 0), by = (+c.Bytes || 0);
+        [s, d].forEach(function (ip) { if (ip && !ep[ip]) { ep[ip] = { pkts: 0, bytes: 0, peers: Object.create(null) }; } });
+        if (ep[s]) { ep[s].pkts += pk; ep[s].bytes += by; if (d) { ep[s].peers[d] = 1; } }
+        if (ep[d]) { ep[d].pkts += pk; ep[d].bytes += by; if (s) { ep[d].peers[s] = 1; } }
+      });
+      var ips = Object.keys(ep).sort();
+      var epRows = ips.map(function (ip) { return [ip, String(Object.keys(ep[ip].peers).length), String(ep[ip].pkts), String(ep[ip].bytes)]; });
+      var edgeRows = cs.map(function (c) { return [str(c.SrcIP), str(c.DstIP), str(c.Protocol), str(c.Packets), str(c.Bytes)]; });
+      R.replace(byId('pc-graph'),
+        h('h3', {}, 'Endpoints (' + ips.length + ')'),
+        pcTable(['Host', 'Peers', 'Packets', 'Bytes'], epRows),
+        h('h3', {}, 'Conversations (' + cs.length + ')'),
+        pcTable(['Source', 'Destination', 'Protocol', 'Packets', 'Bytes'], edgeRows));
+    }
+    function pcBrowse() {
+      bridge.request('pickTarget', { kind: 'file' }).then(function (d) {
+        if (d && typeof d.path === 'string' && d.path) {
+          pc.path = d.path;
+          R.setText(byId('pc-path'), d.path);
+          setDisabled(byId('pc-analyze'), false);
+          setDisabled(byId('pc-search-btn'), false);
+          R.setText(byId('pc-status'), 'Ready. Click Analyse capture.');
+        }
+      }, function (err) { R.setText(byId('pc-status'), 'Could not choose a file. ' + errText(err)); });
+    }
+    function pcAnalyze() {
+      if (!pc.path) { R.setText(byId('pc-status'), 'Choose a capture file first.'); return; }
+      R.setText(byId('pc-status'), 'Analysing (tshark)...');
+      var mine = ++pc.req;
+      sendTicketed('pcapAnalyze', { path: pc.path }, function (text) {
+        if (mine !== pc.req) { return; }
+        if (/^Error:/.test(text)) { R.setText(byId('pc-status'), text); return; }
+        var d; try { d = JSON.parse(text); } catch (e) { R.setText(byId('pc-status'), 'Could not parse analysis output.'); return; }
+        pc.data = d;
+        pcRenderFindings(); pcRenderVuln(); pcRenderConv(); pcRenderTls(); pcRenderBt(); pcRenderGraph();
+        byId('pc-tabs').hidden = false;
+        pcTab('findings');
+        var nf = (d.findings || []).length, nc = (d.conversations || []).length;
+        R.setText(byId('pc-status'), 'Done. ' + nf + ' finding' + (nf === 1 ? '' : 's') + ', ' + nc + ' conversation' + (nc === 1 ? '' : 's') + '.');
+      });
+    }
+    function pcSearch() {
+      if (!pc.path) { R.setText(byId('pc-search-status'), 'Choose a capture file first.'); return; }
+      var q = byId('pc-q').value.trim();
+      if (!q) { R.setText(byId('pc-search-status'), 'Enter a string or regex.'); return; }
+      R.setText(byId('pc-search-status'), 'Searching...');
+      R.clear(byId('pc-search-out'));
+      var mine = ++pc.sreq;
+      sendTicketed('pcapSearch', { path: pc.path, query: q, regex: byId('pc-rx').checked }, function (text) {
+        if (mine !== pc.sreq) { return; }
+        if (/^Error:/.test(text)) { R.setText(byId('pc-search-status'), text); return; }
+        var d; try { d = JSON.parse(text); } catch (e) { R.setText(byId('pc-search-status'), 'Could not parse results.'); return; }
+        var hits = (d && d.search) || [];
+        R.setText(byId('pc-search-status'), hits.length + ' match' + (hits.length === 1 ? '' : 'es') + (hits.length >= 500 ? ' (capped at 500)' : '') + '.');
+        if (!hits.length) { return; }
+        var rows = hits.map(function (x) { return [str(x['frame.number']), str(x['frame.time_relative']), str(x['ip.src']), str(x['ip.dst']), str(x['_ws.col.Protocol']), str(x['_ws.col.Info'])]; });
+        R.replace(byId('pc-search-out'), pcTable(['#', 'Time', 'Source', 'Dest', 'Protocol', 'Info'], rows));
+      });
+    }
+
     var localFiles = wireLocalFiles(doc, copyText);
     wireWorkspace();
     function onlineStatus() {
@@ -3023,6 +3137,11 @@
     byId('pm-start').addEventListener('click', pmStart);
     byId('pm-stop').addEventListener('click', function () { pmStop('Stopped.'); });
     byId('pm-copy').addEventListener('click', function () { copyText(byId('pm-out').textContent || '', byId('pm-status'), byId('pm-out')); });
+    byId('pc-browse').addEventListener('click', pcBrowse);
+    byId('pc-analyze').addEventListener('click', pcAnalyze);
+    byId('pc-search-btn').addEventListener('click', pcSearch);
+    byId('pc-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); pcSearch(); } });
+    PC_TABS.forEach(function (n) { byId('pc-tab-' + n).addEventListener('click', function () { pcTab(n); }); });
     byId('dc-type-filter').addEventListener('input', function () { dcFillTypes(byId('dc-type-filter').value); });
     byId('dc-search-btn').addEventListener('click', dcSearch);
     byId('dc-query').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); dcSearch(); } });

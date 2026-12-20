@@ -571,7 +571,7 @@
       </div>
     </section>
     <section id="view-pcap" class="view" role="tabpanel" aria-labelledby="h-pcap" hidden>
-      <h2 id="h-pcap" tabindex="-1">Capture file summary</h2>
+      <h2 id="h-pcap" tabindex="-1">Capture file analysis</h2>
       <div class="panel">
         <label class="field">Open or drop a PCAP or PCAPNG file (header only)
           <input id="file-pcap" type="file">
@@ -580,6 +580,40 @@
         <pre id="output-pcap" class="pre" hidden></pre>
         <button type="button" class="btn" id="copy-pcap" hidden>Copy preview</button>
         <span role="status" id="copy-status-pcap"></span>
+      </div>
+      <div class="panel">
+        <p class="muted">Full analysis runs your installed Wireshark (tshark) on the file path. Read-only: it dissects the capture, launches nothing and needs no admin.</p>
+        <div class="row">
+          <button type="button" class="btn" id="pc-browse">Choose file...</button>
+          <span class="muted wrap-any" id="pc-path">No file chosen.</span>
+          <button type="button" class="btn primary" id="pc-analyze" disabled>Analyse capture</button>
+        </div>
+        <p class="muted wrap-any" id="pc-status" role="status"></p>
+        <div class="row" id="pc-tabs" role="tablist" aria-label="Analysis views" hidden>
+          <button type="button" class="btn toggle" id="pc-tab-findings" data-pc="findings" aria-pressed="true">Findings</button>
+          <button type="button" class="btn toggle" id="pc-tab-vuln" data-pc="vuln" aria-pressed="false">Vulnerabilities</button>
+          <button type="button" class="btn toggle" id="pc-tab-conv" data-pc="conv" aria-pressed="false">Conversations</button>
+          <button type="button" class="btn toggle" id="pc-tab-tls" data-pc="tls" aria-pressed="false">TLS</button>
+          <button type="button" class="btn toggle" id="pc-tab-search" data-pc="search" aria-pressed="false">Search</button>
+          <button type="button" class="btn toggle" id="pc-tab-bt" data-pc="bt" aria-pressed="false">BT / Zigbee</button>
+          <button type="button" class="btn toggle" id="pc-tab-graph" data-pc="graph" aria-pressed="false">Network</button>
+        </div>
+        <div id="pc-findings" class="pc-pane"></div>
+        <div id="pc-vuln" class="pc-pane" hidden></div>
+        <div id="pc-conv" class="pc-pane" hidden></div>
+        <div id="pc-tls" class="pc-pane" hidden></div>
+        <div id="pc-search" class="pc-pane" hidden>
+          <div class="row">
+            <label for="pc-q">Find bytes</label>
+            <input type="text" id="pc-q" placeholder="string or regex">
+            <label><input type="checkbox" id="pc-rx"> Regex</label>
+            <button type="button" class="btn" id="pc-search-btn" disabled>Search</button>
+          </div>
+          <p class="muted wrap-any" id="pc-search-status" role="status"></p>
+          <div id="pc-search-out"></div>
+        </div>
+        <div id="pc-bt" class="pc-pane" hidden></div>
+        <div id="pc-graph" class="pc-pane" hidden></div>
       </div>
     </section>
     <section id="view-edit" class="view" role="tabpanel" aria-labelledby="h-edit" hidden>

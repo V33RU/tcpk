@@ -1644,6 +1644,49 @@ function Start-HybridAiReply {
     return @{ ticket = $job.Ticket }
 }
 
+function Start-HybridPcapJob {
+    # Runs a capture analysis (or string/regex search) off the UI thread and returns on the same
+    # aiReply channel the decompiler and AI use. Reuses the AiReplies lifecycle (Step/Stop, the
+    # 3-job cap, the 900s timeout) so there is no new event type and no separate job table. The
+    # worker shells out to the operator's installed tshark via the TCPK pcap functions; it is
+    # read-only (dissects a capture, launches nothing, needs no admin).
+    param($Context, [string]$Mode, [string]$Pcap, [string]$Query = '', [switch]$Regex)
+    if (!$Context.EnrichModulePath) { throw 'the TCPK engine is not available' }
+    if ($Context.AiReplies.Count -ge 3 -or $Context.EnrichParked.Count -ge 3) { throw 'Other requests are still running. Try again shortly.' }
+    $ps = [PowerShell]::Create()
+    try {
+        [void]$ps.AddScript({
+            param($modulePath, $pcap, $mode, $query, $regex)
+            Import-Module $modulePath -ErrorAction Stop | Out-Null
+            try {
+                if (-not (Test-Path -LiteralPath $pcap -PathType Leaf)) { return @{ ok = $false; text = 'Capture file not found.' } }
+                if ($mode -eq 'search') {
+                    $hits = if ($regex) { @(Search-TcpkPcapString -Path $pcap -Pattern $query -Regex) } else { @(Search-TcpkPcapString -Path $pcap -Pattern $query) }
+                    $out = [ordered]@{ mode = 'search'; search = @($hits) }
+                } else {
+                    # Bound the conversation list so a very large capture cannot produce an
+                    # unbounded payload; findings / TLS / BT / Zigbee are naturally small.
+                    $convs = @(Get-TcpkPcapConversations -Path $pcap) | Select-Object -First 5000
+                    $out = [ordered]@{
+                        mode          = 'analyze'
+                        findings      = @(Invoke-TcpkPcapReview -Path $pcap)
+                        conversations = @($convs)
+                        tls           = @(Get-TcpkPcapTlsTree -Path $pcap)
+                        bt            = @(Get-TcpkPcapBtFindings -Path $pcap)
+                        zigbee        = @(Get-TcpkPcapZigbeeFindings -Path $pcap)
+                    }
+                }
+                @{ ok = $true; text = (ConvertTo-Json -InputObject $out -Depth 8 -Compress) }
+            } catch { @{ ok = $false; text = [string]$_.Exception.Message } }
+        }).AddArgument($Context.EnrichModulePath).AddArgument($Pcap).AddArgument($Mode).AddArgument($Query).AddArgument([bool]$Regex)
+        $async = $ps.BeginInvoke()
+    } catch { $ps.Dispose(); throw 'Unable to start the request.' }
+    $job = @{ Ticket = [guid]::NewGuid().ToString('N'); Start = [datetime]::UtcNow; PowerShell = $ps; Runspace = $null; Async = $async; Disposed = $false; Key = $null }
+    $Context.AiReplies.Add($job)
+    if ($Context.OnEnrichStarted -is [scriptblock]) { & $Context.OnEnrichStarted $job }
+    return @{ ticket = $job.Ticket }
+}
+
 function Stop-HybridAiReply {
     param($Context, [hashtable]$Job)
     [void]$Context.AiReplies.Remove($Job)
@@ -2598,6 +2641,16 @@ function Get-HybridHandlerTable {
         $mf = ''
         if ($a.ContainsKey('modFilter')) { $mf = [string]$a['modFilter'] }
         return (Get-HybridProcSnapshot -ProcId ([int]$a['pid']) -ModFilter $mf)
+    }
+    $h['pcapAnalyze'] = {
+        param($a, $ctx)
+        $p = Assert-HybridTargetPath $a['path']
+        return (Start-HybridPcapJob -Context $ctx -Mode 'analyze' -Pcap $p)
+    }
+    $h['pcapSearch'] = {
+        param($a, $ctx)
+        $p = Assert-HybridTargetPath $a['path']
+        return (Start-HybridPcapJob -Context $ctx -Mode 'search' -Pcap $p -Query ([string]$a['query']) -Regex:([bool]$a['regex']))
     }
     return $h
 }
