@@ -579,6 +579,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkDotenvSecrets'       { Test-TcpkDotenvSecrets       -Path $expanded }
     _RunCheck 'Test-TcpkJsSourceMap'         { Test-TcpkJsSourceMap         -Path $expanded }
     _RunCheck 'Test-TcpkNugetConfigCreds'    { Test-TcpkNugetConfigCreds    -Path $expanded }
+    _RunCheck 'Test-TcpkMsBuildExec'         { Test-TcpkMsBuildExec         -Path $expanded }
     _RunCheck 'Test-TcpkPythonCallsites'     { Test-TcpkPythonCallsites     -Path $expanded }
     _RunCheck 'Test-TcpkPythonLoadPath'      { Test-TcpkPythonLoadPath      -Path $expanded }
     _RunCheck 'Test-TcpkPyInstallerExtract'  { Test-TcpkPyInstallerExtract  -Path $expanded }

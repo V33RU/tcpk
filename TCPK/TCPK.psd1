@@ -257,6 +257,7 @@
         'Test-TcpkMcpHostConfig',
         'Test-TcpkMemorySecrets',
         'Test-TcpkMqttSurface',
+        'Test-TcpkMsBuildExec',
         'Test-TcpkMsiCustomActions',
         'Test-TcpkMsiLaunchConditions',
         'Test-TcpkMsiRepairSurface',
