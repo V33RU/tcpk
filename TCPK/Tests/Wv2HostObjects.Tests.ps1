@@ -15,6 +15,7 @@ BeforeAll {
         Add-Type -TypeDefinition $src -OutputAssembly (Join-Path $script:work "$Name.dll") -OutputType Library
     }
     New-StrDll 'HostObj' 'frame.AddHostObjectToScript(name, obj)'
+    New-StrDll 'HostObjOrigins' 'frame.AddHostObjectToScriptWithOrigins(name, obj, origins)'
     New-StrDll 'SharedRw' 'core.PostSharedBufferToScript buf CoreWebView2SharedBufferAccess ReadWrite'
     New-StrDll 'SharedRo' 'frame.PostSharedBufferToScript shared buffer only'
     New-StrDll 'CleanWv2' 'nothing interesting here'
@@ -42,9 +43,25 @@ Describe 'PostSharedBufferToScript' {
 }
 
 Describe 'AddHostObjectToScript (unchanged)' {
-    It 'still flags host-object exposure as HIGH' {
+    It 'still flags plain host-object exposure as HIGH' {
         $r = @($script:all | Where-Object { $_.RuleId -eq 'webview2.add-host-object' -and (Split-Path $_.File -Leaf) -eq 'HostObj.dll' })
         @($r).Count    | Should -Be 1
         $r[0].Severity | Should -Be 'HIGH'
+    }
+    It 'does not report the plain rule on the origin-scoped variant' {
+        @($script:all | Where-Object { $_.RuleId -eq 'webview2.add-host-object' -and (Split-Path $_.File -Leaf) -eq 'HostObjOrigins.dll' }).Count | Should -Be 0
+    }
+}
+
+Describe 'AddHostObjectToScriptWithOrigins (origin-scoped bridge)' {
+    It 'reports the origin-scoped variant as its own HIGH finding' {
+        $r = @($script:all | Where-Object { $_.RuleId -eq 'webview2.host-object-origins' -and (Split-Path $_.File -Leaf) -eq 'HostObjOrigins.dll' })
+        @($r).Count    | Should -Be 1
+        $r[0].Severity | Should -Be 'HIGH'
+        $r[0].Cwe      | Should -Contain 'CWE-942'
+        $r[0].Description | Should -Match '"\*"'
+    }
+    It 'does not fire the origin-scoped rule on the plain variant' {
+        @($script:all | Where-Object { $_.RuleId -eq 'webview2.host-object-origins' -and (Split-Path $_.File -Leaf) -eq 'HostObj.dll' }).Count | Should -Be 0
     }
 }

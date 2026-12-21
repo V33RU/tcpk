@@ -28,7 +28,27 @@ function Test-TcpkWv2HostObjects {
         $text = Read-TcpkAllText -Path $pe.FullName
         if (-not $text) { continue }
 
-        if ($text.Contains('AddHostObjectToScript')) {
+        # AddHostObjectToScriptWithOrigins contains AddHostObjectToScript as a substring, so the
+        # origin-scoped variant is matched first and reported on its own. It is the sharper risk:
+        # the origins list, not the top-frame boundary, is what gates access, and "*" opens it to
+        # every origin (including a cross-origin iframe).
+        if ($text.Contains('AddHostObjectToScriptWithOrigins')) {
+            New-TcpkFinding -Module 'webview2' -RuleId 'webview2.host-object-origins' `
+                -Severity 'HIGH' -Confidence 'Confirmed' `
+                -Title 'WebView2 AddHostObjectToScriptWithOrigins usage' `
+                -File $pe.FullName -Evidence 'AddHostObjectToScriptWithOrigins' `
+                -Cwe @('CWE-749','CWE-1188','CWE-942') `
+                -Description ('Exposes a .NET host object to script via the origin-scoped bridge ' +
+                    '(AddHostObjectToScriptWithOrigins). Unlike the plain AddHostObjectToScript, which ' +
+                    'reaches the top document, this variant extends the host object to iframes whose ' +
+                    'origin matches the supplied list, so the origins array is the whole security ' +
+                    'boundary. An origins list of "*" lets every origin -- including a cross-origin or ' +
+                    'attacker-influenced iframe -- call the host object''s full public API. The list is ' +
+                    'chosen at the call site, which this static string match does not bind: confirm it ' +
+                    'is a pinned allow-list of trusted origins, not "*".') `
+                -Fix 'Pass a specific allow-list of trusted origins, never "*". Scope each host object to the single frame and origin that needs it, reduce the exposed object to the minimum methods required, and prefer the WebMessageReceived bridge for one-way data.'
+        }
+        elseif ($text.Contains('AddHostObjectToScript')) {
             New-TcpkFinding -Module 'webview2' -RuleId 'webview2.add-host-object' `
                 -Severity 'HIGH' -Confidence 'Confirmed' `
                 -Title 'WebView2 AddHostObjectToScript usage' `
