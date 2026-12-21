@@ -7233,9 +7233,23 @@ $form.Controls.Add($script:TabMarker)
 $script:TabMarker.BringToFront()
 
 function Update-TabMarker {
-    # The selected tab is now filled by the owner-draw handler, so the separate underline bar
-    # is no longer used. Kept as a no-op so existing callers stay valid.
-    try { if ($script:TabMarker) { $script:TabMarker.Visible = $false } } catch { }
+    try {
+        if (-not $tabs -or $tabs.TabCount -lt 1 -or $tabs.SelectedIndex -lt 0) {
+            $script:TabMarker.Visible = $false; return
+        }
+        $r = $tabs.GetTabRect($tabs.SelectedIndex)
+        # Windows draws the active tab a few px wider than GetTabRect reports, so pad the bar
+        # outwards on both sides to span the whole tab rather than just its inner cell.
+        $pad = 4
+        $script:TabMarker.Bounds = New-Object System.Drawing.Rectangle(
+            ($tabs.Left + $r.Left - $pad),
+            ($tabs.Top + $r.Bottom - $script:TabMarker.Height),
+            ($r.Width + ($pad * 2)),
+            $script:TabMarker.Height)
+        if ($script:Accent) { $script:TabMarker.BackColor = $script:Accent }
+        $script:TabMarker.Visible = $true
+        $script:TabMarker.BringToFront()
+    } catch { }
 }
 
 $tabs.Add_SelectedIndexChanged({ Update-TabMarker })
@@ -8795,13 +8809,12 @@ $script:TabDrawAttached = $false
 function Apply-ModernStyle {
     $pal = Get-UiPalette $script:DarkTheme
 
-    # Owner-drawn tabs: the selected tab is filled with the accent colour so it is obvious
-    # which one is active (the OS strip gives almost no selected-state contrast). The label
-    # is drawn with TextRenderer (GDI) so every name still shows; SizeMode stays Normal so
-    # each tab keeps its text width and nothing truncates.
+    # Standard tabs: the OS always renders the labels (visible names are
+    # non-negotiable). Owner-draw proved unreliable for text here, so we keep
+    # the rest of the modern styling (flat buttons/accent) but normal tabs.
     $tabs.SizeMode = 'Normal'
-    $tabs.DrawMode = 'OwnerDrawFixed'
-    if (-not $script:TabDrawAttached) {
+    $tabs.DrawMode = 'Normal'
+    if ($false) {
         $tabs.Add_DrawItem({
             param($s, $e)
             try {
@@ -8824,6 +8837,10 @@ function Apply-ModernStyle {
                 $pad = New-Object System.Drawing.Rectangle($r.X + 2, $r.Y + 3, $r.Width - 4, $r.Height - 5)
                 $sbBg = New-Object System.Drawing.SolidBrush($bg)
                 $g.FillRectangle($sbBg, $pad); $sbBg.Dispose()
+                if ($sel) {
+                    $sbBar = New-Object System.Drawing.SolidBrush($cAccentDim)
+                    $g.FillRectangle($sbBar, (New-Object System.Drawing.Rectangle($pad.X, $pad.Bottom - 3, $pad.Width, 3))); $sbBar.Dispose()
+                }
                 $flags = [System.Windows.Forms.TextFormatFlags]::HorizontalCenter `
                     -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter `
                     -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis
