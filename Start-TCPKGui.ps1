@@ -8081,6 +8081,162 @@ $script:AiButtons = @($btnAiExplain, $btnAiNarr, $btnAiRemed, $btnAiDeob, $btnAi
 $split.Panel2.Controls.Add($aiBtnPanel)
 $lvFindings.BringToFront()
 
+# --- Agent tab: interactive, tool-using agent over the loaded audit -------------------
+# The analyst chats; the agent calls TCPK analysis tools (decompile, taint, callers,
+# finding lookup) to answer, grounded in what those tools return. Read tools run on their
+# own. A tool that probes or launches the target is held for a Yes/No confirm before it
+# runs. Each turn runs off the UI thread in its own runspace, polled by a timer, mirroring
+# Start-TcpkAiJob. State (the opaque history blob) lives here and goes back each turn.
+$tabAgent = New-Object System.Windows.Forms.TabPage
+$tabAgent.Text = 'Agent'
+$tabAgent.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
+[void]$tabs.TabPages.Add($tabAgent)
+
+$script:AgentHistory = ''
+$script:AgentBusy = $false
+$script:AgJob = $null
+$agCyan  = [System.Drawing.Color]::FromArgb(130, 210, 240)
+$agGreen = [System.Drawing.Color]::FromArgb(130, 220, 160)
+$agGray  = [System.Drawing.Color]::FromArgb(150, 160, 175)
+$agWhite = [System.Drawing.Color]::FromArgb(220, 224, 230)
+$agRed   = [System.Drawing.Color]::FromArgb(255, 138, 128)
+
+$txtAgent = New-Object System.Windows.Forms.RichTextBox
+$txtAgent.Dock = 'Fill'; $txtAgent.ReadOnly = $true; $txtAgent.WordWrap = $true
+$txtAgent.BackColor = [System.Drawing.Color]::FromArgb(15, 15, 19)
+$txtAgent.ForeColor = $agWhite
+$txtAgent.Font = New-Object System.Drawing.Font('Cascadia Mono', 10)
+$txtAgent.BorderStyle = 'None'; $txtAgent.DetectUrls = $false
+
+$agBar = New-Object System.Windows.Forms.Panel
+$agBar.Dock = 'Bottom'; $agBar.Height = 104; $agBar.BackColor = [System.Drawing.Color]::FromArgb(22, 22, 30)
+
+$txtAgentIn = New-Object System.Windows.Forms.TextBox
+$txtAgentIn.Multiline = $true; $txtAgentIn.ScrollBars = 'Vertical'
+$txtAgentIn.Location = New-Object System.Drawing.Point(10, 9)
+$txtAgentIn.Size = New-Object System.Drawing.Size(660, 86)
+$txtAgentIn.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom)
+$txtAgentIn.BackColor = [System.Drawing.Color]::FromArgb(28, 28, 34); $txtAgentIn.ForeColor = $agWhite
+$txtAgentIn.Font = New-Object System.Drawing.Font('Consolas', 9); $txtAgentIn.BorderStyle = 'FixedSingle'
+
+$btnAgentSend = New-Object System.Windows.Forms.Button
+$btnAgentSend.Text = 'Send'; $btnAgentSend.Size = New-Object System.Drawing.Size(110, 36)
+$btnAgentSend.Location = New-Object System.Drawing.Point(680, 9)
+$btnAgentSend.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
+$btnAgentSend.FlatStyle = 'Flat'; $btnAgentSend.ForeColor = $agWhite
+
+$btnAgentClear = New-Object System.Windows.Forms.Button
+$btnAgentClear.Text = 'New chat'; $btnAgentClear.Size = New-Object System.Drawing.Size(110, 32)
+$btnAgentClear.Location = New-Object System.Drawing.Point(680, 52)
+$btnAgentClear.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
+$btnAgentClear.FlatStyle = 'Flat'; $btnAgentClear.ForeColor = $agWhite
+
+$agBar.Controls.Add($txtAgentIn); $agBar.Controls.Add($btnAgentSend); $agBar.Controls.Add($btnAgentClear)
+$tabAgent.Controls.Add($txtAgent)
+$tabAgent.Controls.Add($agBar)
+
+function Write-Agent([string]$Text, [System.Drawing.Color]$Color) {
+    $txtAgent.SelectionStart = $txtAgent.TextLength; $txtAgent.SelectionLength = 0
+    $txtAgent.SelectionColor = $Color; $txtAgent.AppendText($Text)
+    $txtAgent.SelectionStart = $txtAgent.TextLength; $txtAgent.ScrollToCaret()
+}
+
+# Runs one agent turn in a worker runspace; returns the result object as JSON text so it
+# crosses the runspace boundary cleanly.
+$script:AgWorker = {
+    param($psd1, $cfg, $cloud, $prm)
+    try {
+        Import-Module $psd1 -Force
+        $m = @(Get-Module TCPK)[0]
+        & $m { param($c, $cl) $script:TcpkLlmConfig = [pscustomobject]$c; $script:TcpkLlmCloudEnabled = [bool]$cl } $cfg $cloud
+        $r = Invoke-TcpkAgentConverse @prm
+        @{ ok = $true; text = ($r | ConvertTo-Json -Depth 8 -Compress) }
+    } catch { @{ ok = $false; text = "$($_.Exception.Message)" } }
+}
+
+function Start-AgentTurn([string]$Message, [string]$Confirm) {
+    if ($script:AgentBusy) { return }
+    $tgt = "$($txtTarget.Text)".Trim()
+    if (-not $tgt) { $tgt = "$script:CurrentOutDir" }
+    if (-not $tgt) { [System.Windows.Forms.MessageBox]::Show('Load a target in the top bar, or run an audit first.', 'TCPK Agent', 'OK', 'Information') | Out-Null; return }
+    if (-not (Set-AiConfigFromGui)) { [System.Windows.Forms.MessageBox]::Show('Pick an AI provider and model in the top bar first (then Test AI to confirm the key).', 'TCPK Agent', 'OK', 'Warning') | Out-Null; return }
+    $cfg = & (Get-Module TCPK) { Get-TcpkLlmConfig }
+    $cloud = & (Get-Module TCPK) { [bool]$script:TcpkLlmCloudEnabled }
+    $prm = @{ Target = $tgt; Message = $Message; History = "$script:AgentHistory" }
+    if ($script:CurrentOutDir) {
+        $fj = Join-Path $script:CurrentOutDir 'findings.json'
+        if (Test-Path -LiteralPath $fj) { $prm['FindingsPath'] = $fj }
+    }
+    $mdl = "$($cfg.model)".Trim()
+    if ($mdl) { $prm['Model'] = $mdl }
+    if ($Confirm) { $prm['ConfirmAction'] = $Confirm }
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript($script:AgWorker).AddArgument($tcpkPsd1).AddArgument($cfg).AddArgument($cloud).AddArgument($prm)
+    $h = $ps.BeginInvoke()
+    $script:AgJob = @{ PS = $ps; Handle = $h }
+    $script:AgentBusy = $true
+    $btnAgentSend.Enabled = $false
+    Update-Status 'Agent: thinking...'
+    $script:AgTimer.Start()
+}
+
+$script:AgTimer = New-Object System.Windows.Forms.Timer
+$script:AgTimer.Interval = 300
+$script:AgTimer.Add_Tick({
+    if (-not $script:AgJob -or -not $script:AgJob.Handle.IsCompleted) { return }
+    $script:AgTimer.Stop()
+    $job = $script:AgJob; $script:AgJob = $null
+    $res = $null
+    try { $res = @($job.PS.EndInvoke($job.Handle)) | Select-Object -Last 1 } catch { $res = @{ ok = $false; text = "$($_.Exception.Message)" } }
+    try { $job.PS.Dispose() } catch {}
+    $script:AgentBusy = $false
+    $btnAgentSend.Enabled = $true
+    if (-not $res -or -not $res.ok) {
+        Write-Agent ('Agent error: ' + $(if ($res) { "$($res.text)" } else { 'no response' }) + "`r`n`r`n") $agRed
+        Update-Status 'Agent: failed.'
+        return
+    }
+    $r = $null
+    try { $r = ConvertFrom-Json "$($res.text)" } catch { }
+    if (-not $r) { Write-Agent "Agent returned no usable reply.`r`n`r`n" $agRed; Update-Status 'Agent: no reply.'; return }
+    $script:AgentHistory = "$($r.History)"
+    if ("$($r.Reply)".Trim()) {
+        Write-Agent 'Agent: ' $agCyan
+        Write-Agent ("$($r.Reply)" + "`r`n") $agWhite
+    }
+    $steps = @($r.Steps)
+    if ($steps.Count) {
+        $names = (@($steps | ForEach-Object { "$($_.tool)" }) -join ', ')
+        Write-Agent ('  [' + $steps.Count + ' tool step' + $(if ($steps.Count -eq 1) { '' } else { 's' }) + ': ' + $names + "]`r`n") $agGray
+    }
+    Write-Agent "`r`n" $agWhite
+    Update-Status 'Agent: ready.'
+    if ($r.Pending) {
+        $p = $r.Pending
+        $msg = "The agent wants to run an action that touches the target:`r`n`r`n$($p.preview)`r`n`r`nThis probes or launches the target. Run it only in a lab you control. Run it now?"
+        $ans = [System.Windows.Forms.MessageBox]::Show($msg, 'TCPK Agent -- confirm action', 'YesNo', 'Warning', 'Button2')
+        if ($ans -eq 'Yes') {
+            Write-Agent ('[running ' + "$($p.tool)" + "]`r`n") $agGray
+            Start-AgentTurn ("I approve running $($p.tool). Continue.") ($p | ConvertTo-Json -Depth 8 -Compress)
+        } else {
+            Write-Agent "[action dismissed]`r`n`r`n" $agGray
+        }
+    }
+})
+
+function Send-AgentMessage {
+    if ($script:AgentBusy) { return }
+    $m = "$($txtAgentIn.Text)".Trim()
+    if (-not $m) { return }
+    $txtAgentIn.Clear()
+    Write-Agent 'You: ' $agGreen
+    Write-Agent ($m + "`r`n`r`n") $agWhite
+    Start-AgentTurn $m $null
+}
+$btnAgentSend.Add_Click({ Send-AgentMessage })
+$btnAgentClear.Add_Click({ $script:AgentHistory = ''; $txtAgent.Clear(); Update-Status 'Agent: new conversation.' })
+$txtAgentIn.Add_KeyDown({ param($s, $e) if ($e.Control -and $e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; Send-AgentMessage } })
+
 # --- Exploit tab: plan population, gate toggle, run dispatcher ---
 $script:ExploitPlan = @()
 $script:ExploitGateOn = $false
