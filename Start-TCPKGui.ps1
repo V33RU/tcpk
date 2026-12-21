@@ -9837,9 +9837,6 @@ $tabTool.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
 # Toolbox: a dark tab bar (flat buttons) + one body panel per tool, sharing the output below.
 # A WinForms TabControl paints its own strip light and ignores BackColor (owner-draw was
 # abandoned for the main tabs; see Apply-ModernStyle), so the tools use a button bar instead.
-$tbAnchLR = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
-$tbAnchTR = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
-
 $toolTop = New-Object System.Windows.Forms.Panel; $toolTop.Dock = 'Top'; $toolTop.Height = 116; $toolTop.BackColor = [System.Drawing.Color]::FromArgb(19,24,33)
 $toolBar = New-Object System.Windows.Forms.Panel; $toolBar.Dock = 'Top'; $toolBar.Height = 32; $toolBar.BackColor = [System.Drawing.Color]::FromArgb(13,16,22)
 $toolTop.Controls.Add($toolBar)
@@ -9857,46 +9854,72 @@ $tbBtnHash     = New-ToolTabButton 'Hash'            216 64
 $tbBtnEnc      = New-ToolTabButton 'Encode / decode' 284 134
 $tbBtnCert     = New-ToolTabButton 'Certificate'     422 100
 
-# Helper to populate one tool panel's input row (label + input + hint); returns the panel.
+# Each tool panel docks its parts instead of positioning them with Anchor. A TabPage is not
+# sized until it is first shown, so Anchor baselines against the panel's tiny initial width
+# and throws the right-side buttons off-screen and stretches the input -- the same bug the
+# Agent tab had. Docking recomputes from the parent on every layout, so it is correct at any
+# width. Layout per panel: a hint line docked Bottom, then a row docked Top holding a label
+# (Left), a fixed-width button column (Right), and the input (Fill).
 function New-ToolPanel { $p = New-Object System.Windows.Forms.Panel; $p.Dock = 'Fill'; $p.BackColor = [System.Drawing.Color]::FromArgb(19,24,33); $p.Visible = $false; $toolTop.Controls.Add($p); return $p }
+function New-ToolHint([string]$text) { $l = New-Object System.Windows.Forms.Label; $l.Text = $text; $l.Dock = 'Bottom'; $l.Height = 22; $l.TextAlign = 'MiddleLeft'; $l.Padding = New-Object System.Windows.Forms.Padding(12,0,12,0); return $l }
+function New-ToolRow { $r = New-Object System.Windows.Forms.Panel; $r.Dock = 'Top'; $r.Height = 40; $r.BackColor = [System.Drawing.Color]::FromArgb(19,24,33); $r.Padding = New-Object System.Windows.Forms.Padding(12,8,12,0); return $r }
+function New-ToolLabel([string]$text, [int]$w = 84) { $l = New-Object System.Windows.Forms.Label; $l.Text = $text; $l.Dock = 'Left'; $l.Width = $w; $l.TextAlign = 'MiddleLeft'; return $l }
+function New-ToolRight([int]$w) { $p = New-Object System.Windows.Forms.Panel; $p.Dock = 'Right'; $p.Width = $w; $p.BackColor = [System.Drawing.Color]::FromArgb(19,24,33); return $p }
+function New-ToolInput { $t = New-Object System.Windows.Forms.TextBox; $t.Dock = 'Fill'; $t.Font = New-Object System.Drawing.Font('Consolas',9); $t.BorderStyle = 'FixedSingle'; return $t }
+function New-ToolBtn([string]$text, [int]$x, [int]$w) { $b = New-Object System.Windows.Forms.Button; $b.Text = $text; $b.FlatStyle = 'Flat'; $b.Location = New-Object System.Drawing.Point($x,4); $b.Size = New-Object System.Drawing.Size($w,26); return $b }
 
 # --- Panel: JWT crack ---
 $pnlToolJwtCrack = New-ToolPanel
-$lblJwtTool = New-Object System.Windows.Forms.Label; $lblJwtTool.Text = 'JWT token:'; $lblJwtTool.Location=New-Object System.Drawing.Point(12,14); $lblJwtTool.Size=New-Object System.Drawing.Size(80,18); $pnlToolJwtCrack.Controls.Add($lblJwtTool)
-$txtJwtTool = New-Object System.Windows.Forms.TextBox; $txtJwtTool.Location=New-Object System.Drawing.Point(96,11); $txtJwtTool.Size=New-Object System.Drawing.Size(938,24); $txtJwtTool.Font=New-Object System.Drawing.Font('Consolas',9); $txtJwtTool.Anchor=$tbAnchLR; $pnlToolJwtCrack.Controls.Add($txtJwtTool)
-$btnJwtCrackTool = New-Object System.Windows.Forms.Button; $btnJwtCrackTool.Text='Crack'; $btnJwtCrackTool.Location=New-Object System.Drawing.Point(1042,10); $btnJwtCrackTool.Size=New-Object System.Drawing.Size(96,26); $btnJwtCrackTool.FlatStyle='Flat'; $btnJwtCrackTool.Anchor=$tbAnchTR; $pnlToolJwtCrack.Controls.Add($btnJwtCrackTool)
-$lblJwtToolHint = New-Object System.Windows.Forms.Label; $lblJwtToolHint.Text = 'Offline. Paste a JWT and click Crack; a built-in wordlist is run against the HMAC signature. Nothing is sent.'; $lblJwtToolHint.Location=New-Object System.Drawing.Point(12,44); $lblJwtToolHint.Size=New-Object System.Drawing.Size(1060,18); $pnlToolJwtCrack.Controls.Add($lblJwtToolHint)
+$pnlToolJwtCrack.Controls.Add((New-ToolHint 'Offline. Paste a JWT and click Crack; a built-in wordlist is run against the HMAC signature. Nothing is sent.'))
+$rowJwtCrack = New-ToolRow
+$rightJwtCrack = New-ToolRight 110
+$btnJwtCrackTool = New-ToolBtn 'Crack' 8 98; $rightJwtCrack.Controls.Add($btnJwtCrackTool)
+$txtJwtTool = New-ToolInput
+$rowJwtCrack.Controls.Add($rightJwtCrack); $rowJwtCrack.Controls.Add((New-ToolLabel 'JWT token:')); $rowJwtCrack.Controls.Add($txtJwtTool)
+$pnlToolJwtCrack.Controls.Add($rowJwtCrack)
 
 # --- Panel: JWT decode ---
 $pnlToolJwtDec = New-ToolPanel
-$lblJwtDec = New-Object System.Windows.Forms.Label; $lblJwtDec.Text = 'JWT token:'; $lblJwtDec.Location=New-Object System.Drawing.Point(12,14); $lblJwtDec.Size=New-Object System.Drawing.Size(80,18); $pnlToolJwtDec.Controls.Add($lblJwtDec)
-$txtJwtDec = New-Object System.Windows.Forms.TextBox; $txtJwtDec.Location=New-Object System.Drawing.Point(96,11); $txtJwtDec.Size=New-Object System.Drawing.Size(938,24); $txtJwtDec.Font=New-Object System.Drawing.Font('Consolas',9); $txtJwtDec.Anchor=$tbAnchLR; $pnlToolJwtDec.Controls.Add($txtJwtDec)
-$btnJwtDec = New-Object System.Windows.Forms.Button; $btnJwtDec.Text='Decode'; $btnJwtDec.Location=New-Object System.Drawing.Point(1042,10); $btnJwtDec.Size=New-Object System.Drawing.Size(96,26); $btnJwtDec.FlatStyle='Flat'; $btnJwtDec.Anchor=$tbAnchTR; $pnlToolJwtDec.Controls.Add($btnJwtDec)
-$lblJwtDecHint = New-Object System.Windows.Forms.Label; $lblJwtDecHint.Text = 'Offline. Header and claims, decodes exp/iat/nbf, and flags alg=none, weak HMAC, or expiry. No cracking.'; $lblJwtDecHint.Location=New-Object System.Drawing.Point(12,44); $lblJwtDecHint.Size=New-Object System.Drawing.Size(1060,18); $pnlToolJwtDec.Controls.Add($lblJwtDecHint)
+$pnlToolJwtDec.Controls.Add((New-ToolHint 'Offline. Header and claims, decodes exp/iat/nbf, and flags alg=none, weak HMAC, or expiry. No cracking.'))
+$rowJwtDec = New-ToolRow
+$rightJwtDec = New-ToolRight 110
+$btnJwtDec = New-ToolBtn 'Decode' 8 98; $rightJwtDec.Controls.Add($btnJwtDec)
+$txtJwtDec = New-ToolInput
+$rowJwtDec.Controls.Add($rightJwtDec); $rowJwtDec.Controls.Add((New-ToolLabel 'JWT token:')); $rowJwtDec.Controls.Add($txtJwtDec)
+$pnlToolJwtDec.Controls.Add($rowJwtDec)
 
 # --- Panel: Hash ---
 $pnlToolHash = New-ToolPanel
-$lblHash = New-Object System.Windows.Forms.Label; $lblHash.Text = 'Text:'; $lblHash.Location=New-Object System.Drawing.Point(12,14); $lblHash.Size=New-Object System.Drawing.Size(80,18); $pnlToolHash.Controls.Add($lblHash)
-$txtHashIn = New-Object System.Windows.Forms.TextBox; $txtHashIn.Location=New-Object System.Drawing.Point(96,11); $txtHashIn.Size=New-Object System.Drawing.Size(840,24); $txtHashIn.Font=New-Object System.Drawing.Font('Consolas',9); $txtHashIn.Anchor=$tbAnchLR; $pnlToolHash.Controls.Add($txtHashIn)
-$btnHashFile = New-Object System.Windows.Forms.Button; $btnHashFile.Text='File...'; $btnHashFile.Location=New-Object System.Drawing.Point(944,10); $btnHashFile.Size=New-Object System.Drawing.Size(90,26); $btnHashFile.FlatStyle='Flat'; $btnHashFile.Anchor=$tbAnchTR; $pnlToolHash.Controls.Add($btnHashFile)
-$btnHashText = New-Object System.Windows.Forms.Button; $btnHashText.Text='Hash text'; $btnHashText.Location=New-Object System.Drawing.Point(1042,10); $btnHashText.Size=New-Object System.Drawing.Size(96,26); $btnHashText.FlatStyle='Flat'; $btnHashText.Anchor=$tbAnchTR; $pnlToolHash.Controls.Add($btnHashText)
-$lblHashHint = New-Object System.Windows.Forms.Label; $lblHashHint.Text = 'Offline. MD5 / SHA1 / SHA256 / CRC32 of the pasted text, or click File to hash a file on disk.'; $lblHashHint.Location=New-Object System.Drawing.Point(12,44); $lblHashHint.Size=New-Object System.Drawing.Size(1060,18); $pnlToolHash.Controls.Add($lblHashHint)
+$pnlToolHash.Controls.Add((New-ToolHint 'Offline. MD5 / SHA1 / SHA256 / CRC32 of the pasted text, or click File to hash a file on disk.'))
+$rowHash = New-ToolRow
+$rightHash = New-ToolRight 196
+$btnHashFile = New-ToolBtn 'File...' 8 88; $rightHash.Controls.Add($btnHashFile)
+$btnHashText = New-ToolBtn 'Hash text' 100 92; $rightHash.Controls.Add($btnHashText)
+$txtHashIn = New-ToolInput
+$rowHash.Controls.Add($rightHash); $rowHash.Controls.Add((New-ToolLabel 'Text:')); $rowHash.Controls.Add($txtHashIn)
+$pnlToolHash.Controls.Add($rowHash)
 
 # --- Panel: Encode / decode ---
 $pnlToolEnc = New-ToolPanel
-$lblEnc = New-Object System.Windows.Forms.Label; $lblEnc.Text = 'Input:'; $lblEnc.Location=New-Object System.Drawing.Point(12,14); $lblEnc.Size=New-Object System.Drawing.Size(56,18); $pnlToolEnc.Controls.Add($lblEnc)
-$txtEncIn = New-Object System.Windows.Forms.TextBox; $txtEncIn.Location=New-Object System.Drawing.Point(72,11); $txtEncIn.Size=New-Object System.Drawing.Size(768,24); $txtEncIn.Font=New-Object System.Drawing.Font('Consolas',9); $txtEncIn.Anchor=$tbAnchLR; $pnlToolEnc.Controls.Add($txtEncIn)
-$cmbEncOp = New-Object System.Windows.Forms.ComboBox; $cmbEncOp.Location=New-Object System.Drawing.Point(848,11); $cmbEncOp.Size=New-Object System.Drawing.Size(190,24); $cmbEncOp.DropDownStyle='DropDownList'; $cmbEncOp.FlatStyle='Flat'; $cmbEncOp.Anchor=$tbAnchTR; @('Base64 decode','Base64 encode','Hex decode','Hex encode','URL decode','URL encode','ROT13') | ForEach-Object { [void]$cmbEncOp.Items.Add($_) }; $cmbEncOp.SelectedIndex=0; $pnlToolEnc.Controls.Add($cmbEncOp)
-$btnEncRun = New-Object System.Windows.Forms.Button; $btnEncRun.Text='Run'; $btnEncRun.Location=New-Object System.Drawing.Point(1042,10); $btnEncRun.Size=New-Object System.Drawing.Size(96,26); $btnEncRun.FlatStyle='Flat'; $btnEncRun.Anchor=$tbAnchTR; $pnlToolEnc.Controls.Add($btnEncRun)
-$lblEncHint = New-Object System.Windows.Forms.Label; $lblEncHint.Text = 'Offline. base64 / hex / URL / ROT13, both ways, on the pasted text.'; $lblEncHint.Location=New-Object System.Drawing.Point(12,44); $lblEncHint.Size=New-Object System.Drawing.Size(1060,18); $pnlToolEnc.Controls.Add($lblEncHint)
+$pnlToolEnc.Controls.Add((New-ToolHint 'Offline. base64 / hex / URL / ROT13, both ways, on the pasted text.'))
+$rowEnc = New-ToolRow
+$rightEnc = New-ToolRight 300
+$cmbEncOp = New-Object System.Windows.Forms.ComboBox; $cmbEncOp.Location=New-Object System.Drawing.Point(8,5); $cmbEncOp.Size=New-Object System.Drawing.Size(184,24); $cmbEncOp.DropDownStyle='DropDownList'; $cmbEncOp.FlatStyle='Flat'; @('Base64 decode','Base64 encode','Hex decode','Hex encode','URL decode','URL encode','ROT13') | ForEach-Object { [void]$cmbEncOp.Items.Add($_) }; $cmbEncOp.SelectedIndex=0; $rightEnc.Controls.Add($cmbEncOp)
+$btnEncRun = New-ToolBtn 'Run' 200 92; $rightEnc.Controls.Add($btnEncRun)
+$txtEncIn = New-ToolInput
+$rowEnc.Controls.Add($rightEnc); $rowEnc.Controls.Add((New-ToolLabel 'Input:' 56)); $rowEnc.Controls.Add($txtEncIn)
+$pnlToolEnc.Controls.Add($rowEnc)
 
 # --- Panel: Certificate ---
 $pnlToolCert = New-ToolPanel
-$lblCert = New-Object System.Windows.Forms.Label; $lblCert.Text = 'Cert file:'; $lblCert.Location=New-Object System.Drawing.Point(12,14); $lblCert.Size=New-Object System.Drawing.Size(80,18); $pnlToolCert.Controls.Add($lblCert)
-$txtCertPath = New-Object System.Windows.Forms.TextBox; $txtCertPath.Location=New-Object System.Drawing.Point(96,11); $txtCertPath.Size=New-Object System.Drawing.Size(840,24); $txtCertPath.Font=New-Object System.Drawing.Font('Consolas',9); $txtCertPath.Anchor=$tbAnchLR; $pnlToolCert.Controls.Add($txtCertPath)
-$btnCertBrowse = New-Object System.Windows.Forms.Button; $btnCertBrowse.Text='Browse...'; $btnCertBrowse.Location=New-Object System.Drawing.Point(944,10); $btnCertBrowse.Size=New-Object System.Drawing.Size(90,26); $btnCertBrowse.FlatStyle='Flat'; $btnCertBrowse.Anchor=$tbAnchTR; $pnlToolCert.Controls.Add($btnCertBrowse)
-$btnCertInspect = New-Object System.Windows.Forms.Button; $btnCertInspect.Text='Inspect'; $btnCertInspect.Location=New-Object System.Drawing.Point(1042,10); $btnCertInspect.Size=New-Object System.Drawing.Size(96,26); $btnCertInspect.FlatStyle='Flat'; $btnCertInspect.Anchor=$tbAnchTR; $pnlToolCert.Controls.Add($btnCertInspect)
-$lblCertHint = New-Object System.Windows.Forms.Label; $lblCertHint.Text = 'Offline. Load a .pem/.crt/.cer/.der; shows subject, validity, key, and flags weak hashes or expiry.'; $lblCertHint.Location=New-Object System.Drawing.Point(12,44); $lblCertHint.Size=New-Object System.Drawing.Size(1060,18); $pnlToolCert.Controls.Add($lblCertHint)
+$pnlToolCert.Controls.Add((New-ToolHint 'Offline. Load a .pem/.crt/.cer/.der; shows subject, validity, key, and flags weak hashes or expiry.'))
+$rowCert = New-ToolRow
+$rightCert = New-ToolRight 196
+$btnCertBrowse = New-ToolBtn 'Browse...' 8 88; $rightCert.Controls.Add($btnCertBrowse)
+$btnCertInspect = New-ToolBtn 'Inspect' 100 92; $rightCert.Controls.Add($btnCertInspect)
+$txtCertPath = New-ToolInput
+$rowCert.Controls.Add($rightCert); $rowCert.Controls.Add((New-ToolLabel 'Cert file:')); $rowCert.Controls.Add($txtCertPath)
+$pnlToolCert.Controls.Add($rowCert)
 
 # Tab switching: tag the bar buttons 'keep' so the theme pass leaves them to us; colour the
 # active one with the accent and re-assert on theme change (via Apply-UiTheme).
