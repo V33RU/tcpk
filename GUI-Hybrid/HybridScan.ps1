@@ -1531,16 +1531,31 @@ function Get-HybridAiConfig {
     param([hashtable]$Options, $Saved)
     $provider = @(Get-TcpkLlmProvider | Where-Object Provider -eq $Options.aiProvider)[0]
     if (!$provider) { throw 'Choose a supported AI provider.' }
-    if (!$Options.aiModel -or $Options.aiModel.Length -gt 200 -or $Options.aiModel -match '[\x00-\x1f]') { throw 'Enter a model name (up to 200 characters).' }
-    $url = [string]$Options.aiUrl
+    # Clean anything the user may have pasted (surrounding quotes, stray whitespace, a
+    # "Bearer " prefix, a URL missing its scheme) so a correct value is never rejected.
+    $clean = {
+        param([string]$v)
+        $v = "$v".Trim()
+        if ($v.Length -ge 2) {
+            $a = $v[0]; $b = $v[$v.Length - 1]
+            if (($a -eq '"' -and $b -eq '"') -or ($a -eq "'" -and $b -eq "'")) { $v = $v.Substring(1, $v.Length - 2).Trim() }
+        }
+        $v
+    }
+    $model = & $clean ([string]$Options.aiModel)
+    if (!$model -or $model.Length -gt 200 -or $model -match '[\x00-\x1f]') { throw 'Enter a model name (up to 200 characters).' }
+    $url = & $clean ([string]$Options.aiUrl)
     if (!$url) { $url = $provider.BaseUrl }
+    elseif ($url -notmatch '^(?i)https?://') { $url = 'https://' + $url }
     $uri = $null
     if (![uri]::TryCreate($url,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -notin 'http','https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) {
         throw 'Enter an HTTP or HTTPS base URL without credentials, query or fragment.'
     }
     $cloud = $provider.Cloud -or !$uri.IsLoopback
     if ($cloud -and !$Options.aiConsent) { throw 'Allow sending code to this AI service before continuing.' }
-    $key = [string]$Options.aiKey
+    $key = & $clean ([string]$Options.aiKey)
+    $key = $key -replace '^(?i)bearer\s+', ''   # a pasted "Bearer <key>" -> just the key
+    $key = $key -replace '\s', ''               # API keys never contain whitespace
     # A saved key goes only to the endpoint it was saved for.
     if (!$key -and $Saved -and $Saved.apiKey -and $Saved.provider -eq $provider.Provider) {
         $savedUrl = if ($Saved.baseUrl) { [string]$Saved.baseUrl } else { $provider.BaseUrl }
@@ -1549,7 +1564,7 @@ function Get-HybridAiConfig {
     if ($provider.NeedsKey -and !$key) { throw 'This AI provider requires an API key.' }
     if ($key -and $uri.Scheme -eq 'http' -and !$uri.IsLoopback) { throw 'Use an HTTPS URL when sending an API key.' }
     return @{
-        enabled=$true; provider=$provider.Provider; model=$Options.aiModel
+        enabled=$true; provider=$provider.Provider; model=$model
         baseUrl=$url.TrimEnd('/'); apiKey=$key; temperature=0.1
         timeoutSeconds=120; redactSecrets=$true; onlyEnrichSeverityAtLeast='MEDIUM'
         allowCloud=[bool]$cloud

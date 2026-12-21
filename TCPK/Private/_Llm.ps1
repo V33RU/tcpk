@@ -79,6 +79,19 @@ function Get-TcpkLlmConfig {
     return $script:TcpkLlmConfig
 }
 
+# Clean a value a human typed or pasted into a config box: strip surrounding whitespace and
+# one layer of matching quotes. Paste artifacts -- a trailing newline, or quotes copied along
+# with the value -- are a common reason a correct key or URL is rejected.
+function Format-TcpkLlmInput {
+    param([AllowEmptyString()][string]$Value)
+    $v = "$Value".Trim()
+    if ($v.Length -ge 2) {
+        $a = $v[0]; $b = $v[$v.Length - 1]
+        if (($a -eq '"' -and $b -eq '"') -or ($a -eq "'" -and $b -eq "'")) { $v = $v.Substring(1, $v.Length - 2).Trim() }
+    }
+    $v
+}
+
 # Write config (called by the GUI when the operator picks a backend / enters a key).
 function Set-TcpkLlmConfig {
     [CmdletBinding()]
@@ -87,6 +100,25 @@ function Set-TcpkLlmConfig {
         [bool]$Enabled, [double]$Temperature
     )
     $cfg = Get-TcpkLlmConfig
+
+    # Normalise anything a human may have typed or pasted so stray whitespace, quotes or a
+    # missing scheme never cause a spurious auth or connection failure.
+    if ($PSBoundParameters.ContainsKey('ApiKey')) {
+        $ApiKey = Format-TcpkLlmInput $ApiKey
+        $ApiKey = $ApiKey -replace '^(?i)bearer\s+', ''   # a pasted "Bearer <key>" -> just the key
+        $ApiKey = $ApiKey -replace '\s', ''               # API keys never contain whitespace
+    }
+    if ($PSBoundParameters.ContainsKey('Model')) {
+        $Model = Format-TcpkLlmInput $Model
+    }
+    if ($PSBoundParameters.ContainsKey('BaseUrl')) {
+        $BaseUrl = Format-TcpkLlmInput $BaseUrl
+        if ($BaseUrl) {
+            if ($BaseUrl -notmatch '^(?i)https?://') { $BaseUrl = 'https://' + $BaseUrl }
+            $BaseUrl = $BaseUrl.TrimEnd('/')
+        }
+    }
+
     # Switching provider drops the previous provider's baseUrl, key and model unless the
     # caller passes new ones. Both front ends save a provider without a baseUrl, and the
     # web UI leaves the key out when its box is blank, so without this the next request
@@ -155,7 +187,7 @@ function Resolve-TcpkLlmBackend {
     return @{
         Provider  = $providerName
         Dialect   = $preset.dialect
-        BaseUrl   = $baseUrl.TrimEnd('/')
+        BaseUrl   = if ($baseUrl) { "$baseUrl".TrimEnd('/') } else { '' }
         Model     = $model
         Headers   = $headers
         UserAgent = $userAgent
