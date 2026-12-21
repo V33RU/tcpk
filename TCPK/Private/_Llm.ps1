@@ -380,8 +380,21 @@ function Invoke-TcpkLlm {
             $ra = Get-TcpkLlmRestArgs -Backend $b
             $resp = Invoke-RestMethod -Uri $uri -Method Post -Headers $b.Headers -Body $json `
                 -TimeoutSec $cfg.timeoutSeconds -ErrorAction Stop @ra
-            $text = if ($b.Dialect -eq 'anthropic') { $resp.content[0].text } else { $resp.choices[0].message.content }
-            if (-not $AsJson) { return $text }
+            $text = if ($b.Dialect -eq 'anthropic') {
+                # Collect EVERY text block. Newer Claude models can return a non-text block
+                # (e.g. a thinking block) first, so content[0].text alone was sometimes null,
+                # which surfaced as an empty answer in the GUI. Joining all text blocks is
+                # robust to block order.
+                (@($resp.content) | Where-Object { $_.type -eq 'text' -and $_.text } | ForEach-Object { $_.text }) -join "`n"
+            } else { $resp.choices[0].message.content }
+            if (-not $AsJson) {
+                # An empty 200 is an error the operator should see, not a blank window.
+                if ([string]::IsNullOrWhiteSpace("$text")) {
+                    $stop = if ($b.Dialect -eq 'anthropic') { "$($resp.stop_reason)" } else { "$($resp.choices[0].finish_reason)" }
+                    throw "The model returned an empty response$(if ($stop) { " (stop reason: $stop)" } else { '' })."
+                }
+                return $text
+            }
 
             $clean = $text -replace '(?s)^\s*```(?:json)?\s*','' -replace '(?s)\s*```\s*$',''
             try { return ($clean | ConvertFrom-Json) }
