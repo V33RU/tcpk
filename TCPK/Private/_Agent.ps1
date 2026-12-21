@@ -253,12 +253,38 @@ function Get-TcpkAgentTaintTrace {
     return @{ method=$Method; verdict=$verdict; taintedSites=$tainted; siteCount=$sites.Count; sites=@($sites.ToArray()); note=$note }
 }
 
-# ---- transport: one chat turn over ollama /api/chat (JSON-action protocol) -----
+# ---- transport: one chat turn over the CONFIGURED provider (JSON-action protocol) --------
+# Routes through Resolve-TcpkLlmBackend so the agent uses whatever provider the operator picked
+# (claude / openai / ollama / any gateway), not a hard-wired ollama endpoint. The GUIs set the
+# LLM config in the agent runspace before calling, so the backend resolves correctly. -Model
+# overrides the configured model when supplied; -BaseUrl is accepted for call-site compatibility
+# but the backend's URL is authoritative.
 function Invoke-TcpkAgentChat {
-    [CmdletBinding()] param([array]$Messages, [string]$Model, [string]$BaseUrl='http://localhost:11434')
-    $body = @{ model=$Model; stream=$false; messages=$Messages; options=@{ temperature=0.1 } } | ConvertTo-Json -Depth 12
-    $r = Invoke-RestMethod "$BaseUrl/api/chat" -Method POST -Body $body -ContentType 'application/json' -TimeoutSec 120
-    return "$($r.message.content)"
+    [CmdletBinding()] param([array]$Messages, [string]$Model, [string]$BaseUrl)
+    $b = Resolve-TcpkLlmBackend
+    $cfg = Get-TcpkLlmConfig
+    $model = if ($Model) { $Model } else { $b.Model }
+    $timeout = if ($cfg.timeoutSeconds) { [int]$cfg.timeoutSeconds } else { 120 }
+    $ra = Get-TcpkLlmRestArgs -Backend $b
+
+    if ($b.Dialect -eq 'anthropic') {
+        # Anthropic takes the system prompt as a top-level field; messages are user/assistant only.
+        $sys  = (@($Messages | Where-Object { $_.role -eq 'system' } | ForEach-Object { "$($_.content)" }) -join "`n")
+        $msgs = @($Messages | Where-Object { $_.role -ne 'system' } | ForEach-Object { @{ role = "$($_.role)"; content = "$($_.content)" } })
+        $body = @{ model = $model; max_tokens = 1024; system = $sys; messages = $msgs } | ConvertTo-Json -Depth 12
+        $r = Invoke-RestMethod -Uri "$($b.BaseUrl)/v1/messages" -Method Post -Headers $b.Headers -Body $body -TimeoutSec $timeout -ErrorAction Stop @ra
+        # Join every text block: a model may emit a non-text block (thinking) before the text.
+        return ((@($r.content) | Where-Object { $_.type -eq 'text' -and $_.text } | ForEach-Object { $_.text }) -join "`n")
+    }
+
+    # openai dialect (ollama, openai, gemini, grok, deepseek, glm, copilot, opencode, custom).
+    $msgs = @($Messages | ForEach-Object { @{ role = "$($_.role)"; content = "$($_.content)" } })
+    $body = @{ model = $model; messages = $msgs }
+    # Only send temperature where the model accepts it (mirror Invoke-TcpkLlm's guard).
+    if ($model -notmatch '(?i)^(o\d|gpt-([5-9]|\d{2,}))' -and $model -notmatch '(?i)reasoner|^claude-') { $body.temperature = 0.1 }
+    $json = $body | ConvertTo-Json -Depth 12
+    $r = Invoke-RestMethod -Uri "$($b.BaseUrl)/chat/completions" -Method Post -Headers $b.Headers -Body $json -TimeoutSec $timeout -ErrorAction Stop @ra
+    return "$($r.choices[0].message.content)"
 }
 
 # Pull the first JSON object out of a model reply (strips ``` fences / surrounding prose).
