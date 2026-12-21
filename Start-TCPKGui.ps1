@@ -8110,35 +8110,44 @@ $txtAgent.BorderStyle = 'None'; $txtAgent.DetectUrls = $false
 $txtAgent.Text = "Agent ready. Load a run on the Audit tab, then ask about a finding or tell the agent how to test one. Read-only analysis runs on its own; an action that touches the target asks you first." + "`r`n`r`n"
 
 $agBar = New-Object System.Windows.Forms.Panel
-$agBar.Dock = 'Bottom'; $agBar.Height = 104; $agBar.BackColor = [System.Drawing.Color]::FromArgb(22, 22, 30)
+$agBar.Dock = 'Bottom'; $agBar.Height = 108; $agBar.BackColor = [System.Drawing.Color]::FromArgb(22, 22, 30)
+$agBar.Padding = New-Object System.Windows.Forms.Padding(8, 8, 8, 8)
+
+# Fixed-width button column on the right. Absolute positions inside a fixed-size docked panel
+# are stable; the earlier version put the buttons and input at absolute Location with Anchor
+# inside a panel sized AFTER its children, so the anchor math pushed the buttons off-screen
+# and stretched the input -- that is what hid the chat box controls.
+$agBtns = New-Object System.Windows.Forms.Panel
+$agBtns.Dock = 'Right'; $agBtns.Width = 126; $agBtns.BackColor = [System.Drawing.Color]::FromArgb(22, 22, 30)
+
+$btnAgentSend = New-Object System.Windows.Forms.Button
+$btnAgentSend.Text = 'Send'; $btnAgentSend.Size = New-Object System.Drawing.Size(112, 46)
+$btnAgentSend.Location = New-Object System.Drawing.Point(8, 4)
+$btnAgentSend.FlatStyle = 'Flat'; $btnAgentSend.ForeColor = $agWhite
+$btnAgentSend.BackColor = [System.Drawing.Color]::FromArgb(38, 92, 82); $btnAgentSend.Tag = 'keep'
+
+$btnAgentClear = New-Object System.Windows.Forms.Button
+$btnAgentClear.Text = 'New chat'; $btnAgentClear.Size = New-Object System.Drawing.Size(112, 34)
+$btnAgentClear.Location = New-Object System.Drawing.Point(8, 56)
+$btnAgentClear.FlatStyle = 'Flat'; $btnAgentClear.ForeColor = $agWhite
+
+$agBtns.Controls.Add($btnAgentSend); $agBtns.Controls.Add($btnAgentClear)
 
 $txtAgentIn = New-Object System.Windows.Forms.TextBox
 $txtAgentIn.Multiline = $true; $txtAgentIn.ScrollBars = 'Vertical'
-$txtAgentIn.Location = New-Object System.Drawing.Point(10, 9)
-$txtAgentIn.Size = New-Object System.Drawing.Size(660, 86)
-$txtAgentIn.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom)
-$txtAgentIn.BackColor = [System.Drawing.Color]::FromArgb(28, 28, 34); $txtAgentIn.ForeColor = $agWhite
-$txtAgentIn.Font = New-Object System.Drawing.Font('Consolas', 9); $txtAgentIn.BorderStyle = 'FixedSingle'
+$txtAgentIn.Dock = 'Fill'
+$txtAgentIn.BackColor = [System.Drawing.Color]::FromArgb(28, 35, 48); $txtAgentIn.ForeColor = $agWhite
+$txtAgentIn.Font = New-Object System.Drawing.Font('Consolas', 10); $txtAgentIn.BorderStyle = 'FixedSingle'
 
-$btnAgentSend = New-Object System.Windows.Forms.Button
-$btnAgentSend.Text = 'Send'; $btnAgentSend.Size = New-Object System.Drawing.Size(110, 36)
-$btnAgentSend.Location = New-Object System.Drawing.Point(680, 9)
-$btnAgentSend.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
-$btnAgentSend.FlatStyle = 'Flat'; $btnAgentSend.ForeColor = $agWhite
+# Right column first, the Fill input last.
+$agBar.Controls.Add($agBtns)
+$agBar.Controls.Add($txtAgentIn)
 
-$btnAgentClear = New-Object System.Windows.Forms.Button
-$btnAgentClear.Text = 'New chat'; $btnAgentClear.Size = New-Object System.Drawing.Size(110, 32)
-$btnAgentClear.Location = New-Object System.Drawing.Point(680, 52)
-$btnAgentClear.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
-$btnAgentClear.FlatStyle = 'Flat'; $btnAgentClear.ForeColor = $agWhite
-
-$agBar.Controls.Add($txtAgentIn); $agBar.Controls.Add($btnAgentSend); $agBar.Controls.Add($btnAgentClear)
 # Accent divider so the chat box is clearly a separate strip under the transcript.
 $agLine = New-Object System.Windows.Forms.Label
 $agLine.Text = ''; $agLine.Dock = 'Bottom'; $agLine.Height = 2
 $agLine.BackColor = [System.Drawing.Color]::FromArgb(78, 201, 176); $agLine.Tag = 'keep'
 # Edge-docked controls first, the Fill transcript last -- the order every working tab uses.
-# Added Fill-first, the bottom strip does not reserve its space on this WinForms build.
 $tabAgent.Controls.Add($agBar)
 $tabAgent.Controls.Add($agLine)
 $tabAgent.Controls.Add($txtAgent)
