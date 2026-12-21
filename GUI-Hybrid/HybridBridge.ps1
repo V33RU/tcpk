@@ -301,6 +301,12 @@ function Get-HybridCommandSpec {
         aiSummary = @{
             run = $run
         }
+        agentConverse = @{
+            message = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Trim().Length -ge 1 -and $v.Length -le 4000 -and $v -notmatch '[\x00-\x08\x0b\x0c\x0e-\x1f]') }; Problem = 'the message must be 1 to 4000 characters' }
+            history = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) $v.Length -le 200000 }; Problem = 'conversation history is too large' }
+            confirm = @{ Type = 'string'; Required = $false; Default = ''; Validator = { param($v) ($v.Length -le 8192 -and $v -notmatch '[\x00-\x08\x0b\x0c\x0e-\x1f]') }; Problem = 'the confirmed action is not valid' }
+            run     = $run
+        }
         openOutputFolder = @{
             run = $run
         }
@@ -366,7 +372,7 @@ function Get-HybridCommandSpec {
             path = @{ Type = 'string'; Required = $true; Validator = { param($v) ($v.Length -le 4096 -and $v.IndexOfAny([char[]]"`"<>|*?`t`r`n") -lt 0) }; Problem = 'path has characters that are not allowed' }
         }
     }
-    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary') {
+    foreach ($cmd in 'startScan', 'explainFinding', 'narrateFinding', 'deobfuscateFinding', 'remediateFinding', 'queryFindings', 'aiSummary', 'agentConverse') {
         foreach ($key in $ai.Keys) { $spec[$cmd][$key] = $ai[$key] }
     }
     return $spec

@@ -35,7 +35,7 @@
   var SEV_RANK = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
   var REPORT_VIEWS = ['recon', 'sbom', 'hardening', 'signing', 'runtime', 'graph', 'dependencies', 'outdated'];
   var SHORTCUTS = ['target', 'scan', 'triage', 'prove', 'report', 'dashboard', 'logs'];
-  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(REPORT_VIEWS, ['exploits', 'procmon', 'hex', 'asar', 'pcap', 'edit', 'decompile', 'toolbox']);
+  var VIEWS = ['dashboard', 'target', 'scan', 'triage', 'prove', 'report', 'logs'].concat(['agent'], REPORT_VIEWS, ['exploits', 'procmon', 'hex', 'asar', 'pcap', 'edit', 'decompile', 'toolbox']);
   var PROFILES = ['Quick', 'Standard', 'Full'];
   var PROC_RE = /^[A-Za-z0-9._ -]{1,128}$/;
   var CTRL_RE = /[\u0000-\u001f\u007f]/;
@@ -1210,6 +1210,7 @@
       if (name === 'exploits') { renderExploits(); }
       if (name === 'procmon') { renderProcmon(); }
       if (name === 'runtime') { rtInit(); }
+      if (name === 'agent') { agInit(); }
       var tab = byId('nav-' + name);
       if (tab.scrollIntoView) { tab.scrollIntoView({ block: 'nearest' }); }
       renderSavedView(name);
@@ -2821,6 +2822,110 @@
 
     // ------------------------------------------------------------ wiring
 
+    // ---------------------------------------------------------------- agent
+    // The interactive Agent tab. One turn = agentConverse off the UI thread on the aiReply
+    // ticket (via askAi, so the AI model settings are carried). The host returns a JSON array
+    // whose single object is the turn result: Reply, Steps, History, Pending. ag.view is the
+    // clean transcript the page shows; ag.history is the opaque context blob handed straight
+    // back as the next turn's history. Read tools run on their own; an action tool comes back
+    // as Pending for the analyst to confirm, and the confirmed action is re-sent in 'confirm'.
+    var ag = { view: [], history: '', busy: false, pending: null, inited: false };
+    function agRun() { return (S.scan && S.scan.run) ? S.scan.run : ''; }
+    function agInit() {
+      if (ag.inited) { return; }
+      ag.inited = true;
+      agRender();
+    }
+    function agBubble(role, text) {
+      return h('div', { className: 'ag-msg ag-' + (role === 'user' ? 'user' : 'bot') },
+        h('div', { className: 'ag-role' }, role === 'user' ? 'You' : 'Agent'),
+        h('div', { className: 'ag-text wrap-any' }, str(text)));
+    }
+    function agSteps(steps) {
+      if (!steps || !steps.length) { return null; }
+      var items = steps.map(function (s) {
+        var kids = [h('span', { className: 'ag-tool' }, str(s.tool) + (s.confirmed ? ' (ran, confirmed)' : ''))];
+        if (s.thought) { kids.push(h('span', { className: 'muted' }, '  ' + str(s.thought))); }
+        return h('li', {}, kids);
+      });
+      return h('details', { className: 'ag-stepbox' },
+        h('summary', {}, steps.length + ' tool step' + (steps.length === 1 ? '' : 's')),
+        h('ul', { className: 'ag-steplist' }, items));
+    }
+    function agRender() {
+      var box = byId('ag-transcript');
+      var kids = [];
+      if (!ag.view.length) {
+        kids.push(h('p', { className: 'muted' }, 'No messages yet. Load a run on the Triage tab, then ask about a finding.'));
+      }
+      ag.view.forEach(function (m) {
+        kids.push(agBubble(m.role, m.content));
+        if (m.role === 'bot' && m.steps) { var sl = agSteps(m.steps); if (sl) { kids.push(sl); } }
+      });
+      R.replace.apply(R, [box].concat(kids));
+      box.scrollTop = box.scrollHeight;
+    }
+    function agBusy(on) {
+      ag.busy = on;
+      setDisabled(byId('ag-send'), on);
+      setDisabled(byId('ag-input'), on);
+    }
+    function agResult(text) {
+      var arr; try { arr = JSON.parse(text); } catch (e) { return null; }
+      if (Object.prototype.toString.call(arr) === '[object Array]') { return arr.length ? arr[0] : null; }
+      return arr;
+    }
+    function agShowPending(p) {
+      ag.pending = p;
+      var bar = byId('ag-pending');
+      var run = h('button', { type: 'button', className: 'btn primary' }, 'Run this');
+      run.addEventListener('click', function () { var act = ag.pending; ag.pending = null; bar.hidden = true; agSend(act); });
+      var skip = h('button', { type: 'button', className: 'btn' }, 'Not now');
+      skip.addEventListener('click', function () { ag.pending = null; bar.hidden = true; R.setText(byId('ag-status'), 'Action dismissed.'); });
+      R.replace(bar,
+        h('p', {}, h('strong', {}, 'The agent wants to run an action that touches the target:')),
+        h('pre', { className: 'ag-cmd wrap-any' }, str(p.preview)),
+        h('p', { className: 'muted' }, 'This probes or launches the target. Run it only in a lab you control.'),
+        h('div', { className: 'row' }, run, skip));
+      bar.hidden = false;
+    }
+    function agSend(confirmAct) {
+      if (ag.busy) { return; }
+      var msg;
+      if (confirmAct) {
+        msg = 'I approve running ' + str(confirmAct.tool) + '. Continue.';
+      } else {
+        msg = byId('ag-input').value.trim();
+        if (!msg) { R.setText(byId('ag-status'), 'Type a message first.'); return; }
+        ag.view.push({ role: 'user', content: msg });
+        byId('ag-input').value = '';
+        agRender();
+      }
+      byId('ag-pending').hidden = true;
+      agBusy(true);
+      R.setText(byId('ag-status'), 'Thinking...');
+      var args = { message: msg, history: ag.history || '' };
+      var run = agRun(); if (run) { args.run = run; }
+      if (confirmAct) { args.confirm = JSON.stringify(confirmAct); }
+      askAi('agentConverse', args, function (text) {
+        agBusy(false);
+        if (str(text).indexOf('Error: ') === 0) { R.setText(byId('ag-status'), str(text)); return; }
+        var res = agResult(text);
+        if (!res) { R.setText(byId('ag-status'), 'The agent returned no usable reply.'); return; }
+        if (typeof res.History === 'string') { ag.history = res.History; }
+        if (res.Reply) { ag.view.push({ role: 'bot', content: res.Reply, steps: res.Steps || null }); agRender(); }
+        else if (res.Steps && res.Steps.length) { ag.view.push({ role: 'bot', content: '(worked through ' + res.Steps.length + ' step(s))', steps: res.Steps }); agRender(); }
+        if (res.Pending) { agShowPending(res.Pending); R.setText(byId('ag-status'), ''); }
+        else { ag.pending = null; R.setText(byId('ag-status'), ''); }
+      });
+    }
+    function agClear() {
+      ag.view = []; ag.history = ''; ag.pending = null;
+      byId('ag-pending').hidden = true;
+      R.setText(byId('ag-status'), '');
+      agRender();
+    }
+
     // ---------------------------------------------------------------- toolbox
     // Standalone offline utilities. Each sends one request and shows text in its own pre.
     function tbShow(outId, text) { var el = byId(outId); el.hidden = false; R.setText(el, str(text)); }
@@ -3516,6 +3621,9 @@
     bridge.on('aiReply', onAiReply);
     byId('dc-run').addEventListener('click', runDecompile);
     byId('dc-browse').addEventListener('click', dcBrowse);
+    byId('ag-send').addEventListener('click', function () { agSend(null); });
+    byId('ag-clear').addEventListener('click', agClear);
+    byId('ag-input').addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); agSend(null); } });
     byId('tb-crack-run').addEventListener('click', tbCrack);
     byId('tb-dec-run').addEventListener('click', tbDecode);
     byId('tb-hash-run').addEventListener('click', tbHashText);

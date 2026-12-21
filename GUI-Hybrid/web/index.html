@@ -61,6 +61,7 @@
       <button type="button" role="tab" id="nav-report" aria-controls="view-report" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11h4v10H3zM10 3h4v18h-4zM17 7h4v14h-4z"></path></svg>Reports<kbd aria-hidden="true">5</kbd></button>
       <button type="button" role="tab" id="nav-logs" aria-controls="view-logs" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM9 8h6M9 12h6m-6 4h4"></path></svg>Logs<kbd aria-hidden="true">7</kbd></button>
       <div class="nav-label" role="presentation">Analysis</div>
+      <button type="button" role="tab" id="nav-agent" aria-controls="view-agent" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z M8 9h8M8 12h5"></path></svg>Agent</button>
       <button type="button" role="tab" id="nav-recon" aria-controls="view-recon" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0"></path></svg>Recon</button>
       <button type="button" role="tab" id="nav-sbom" aria-controls="view-sbom" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10"></path></svg>SBOM</button>
       <button type="button" role="tab" id="nav-hardening" aria-controls="view-hardening" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12h6m-3-3v6"></path></svg>Hardening</button>
@@ -427,6 +428,22 @@
     <section id="view-signing" class="view" role="tabpanel" aria-labelledby="h-signing" hidden>
       <h2 id="h-signing" tabindex="-1">Digital signatures</h2>
       <div class="panel inventory" id="data-signing"></div>
+    </section>
+    <section id="view-agent" class="view" role="tabpanel" aria-labelledby="h-agent" hidden>
+      <h2 id="h-agent" tabindex="-1">Agent</h2>
+      <div class="panel">
+        <p class="muted">Ask about a finding, then tell the agent how to dig in. It reads the loaded run's findings and decompiles, traces taint, and maps callers on the scanned app to answer, grounded in what those tools return. Read-only tools run on their own. A tool that probes or launches the target is held for your confirmation first. Load a run on the Triage tab, and set a local model under the Target tab's AI settings.</p>
+        <div id="ag-transcript" class="ag-log" aria-live="polite"></div>
+        <div id="ag-pending" class="ag-pending panel" role="group" aria-label="Action awaiting confirmation" hidden></div>
+        <p class="muted wrap-any" id="ag-status" role="status"></p>
+        <div class="row">
+          <textarea id="ag-input" rows="2" placeholder="Ask about a finding, or tell the agent what to test..." aria-label="Message to the agent"></textarea>
+        </div>
+        <div class="row">
+          <button type="button" class="btn primary" id="ag-send">Send</button>
+          <button type="button" class="btn" id="ag-clear">New conversation</button>
+        </div>
+      </div>
     </section>
     <section id="view-runtime" class="view" role="tabpanel" aria-labelledby="h-runtime" hidden>
       <h2 id="h-runtime" tabindex="-1">Runtime and check coverage</h2>

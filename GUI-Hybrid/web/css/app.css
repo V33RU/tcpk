@@ -878,3 +878,17 @@ body:has(#main[data-expanded="true"]) :is(.nav, .topbar) { display: none; }
 @media (max-width: 800px) {
   #switch-view, #expand-view { font-size: .8rem; white-space: normal; }
 }
+
+/* agent chat tab */
+#ag-transcript { display: flex; flex-direction: column; gap: 10px; max-height: 52vh; overflow-y: auto; padding: 4px; margin-bottom: 10px; }
+.ag-msg { display: flex; flex-direction: column; gap: 3px; max-width: 85%; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+.ag-user { align-self: flex-end; background: var(--row-selected); }
+.ag-bot { align-self: flex-start; }
+.ag-role { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.ag-text { white-space: pre-wrap; }
+.ag-stepbox { align-self: flex-start; max-width: 85%; font-size: .84rem; color: var(--muted); margin: -4px 0 4px; }
+.ag-steplist { margin: 6px 0 0; padding-left: 18px; }
+.ag-tool { color: var(--accent-text); font-family: monospace; }
+.ag-pending { border-color: var(--sev-high); }
+.ag-cmd { white-space: pre-wrap; background: var(--input-bg); padding: 8px; border-radius: 6px; border: 1px solid var(--border); }
+#ag-input { width: 100%; resize: vertical; }

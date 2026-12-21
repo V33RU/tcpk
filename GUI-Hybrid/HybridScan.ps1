@@ -2694,6 +2694,25 @@ function Get-HybridHandlerTable {
         })
         return (Start-HybridAiReply $ctx $a 'Invoke-TcpkLlmSummary' @{ Findings = $rows })
     }
+    # One turn of the interactive Agent tab. Runs Invoke-TcpkAgentConverse off the UI thread on
+    # the aiReply channel (as JSON), so the analyst talks to a tool-using agent scoped to the
+    # loaded run. The agent reads findings.json for finding questions and the scanned install
+    # root for decompile/taint/caller analysis. Action-class tools are returned as a Pending
+    # action the page must confirm; the page re-sends the confirmed action in 'confirm'.
+    $h['agentConverse'] = {
+        param($a, $ctx)
+        $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
+        if ($null -eq $t) { throw 'no run is loaded -- scan a target first' }
+        $target = Get-HybridInstallRoot -Context $ctx -RunDir $t.Dir -Run $t.Run
+        if (-not $target) { $target = $t.Dir }
+        $params = @{ Target = $target; Message = [string]$a['message']; History = [string]$a['history'] }
+        $fj = [IO.Path]::Combine($t.Dir, 'findings.json')
+        if ([IO.File]::Exists($fj)) { $params['FindingsPath'] = $fj }
+        if ($a['confirm']) { $params['ConfirmAction'] = [string]$a['confirm'] }
+        if ($a['aiModel'])  { $params['Model'] = [string]$a['aiModel'] }
+        if ($a['aiUrl'])    { $params['BaseUrl'] = [string]$a['aiUrl'] }
+        return (Start-HybridAiReply $ctx $a 'Invoke-TcpkAgentConverse' $params -AsJson)
+    }
     $h['openOutputFolder'] = {
         param($a, $ctx)
         $t = Resolve-HybridRunTarget -Context $ctx -CmdArgs $a
