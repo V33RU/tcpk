@@ -973,6 +973,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkCrlOcsp'           { Test-TcpkCrlOcsp           -Path $expanded }
     _RunCheck 'Test-TcpkInsecureSchemes'   { Test-TcpkInsecureSchemes   -Path $expanded }
     _RunCheck 'Test-TcpkSelfHostedServer'  { Test-TcpkSelfHostedServer  -Path $expanded }
+    _RunCheck 'Test-TcpkWebSocketServer'   { Test-TcpkWebSocketServer   -Path $expanded }
     _RunCheck 'Test-TcpkAiInferenceServer' { Test-TcpkAiInferenceServer -Path $expanded }
     _RunCheck 'Test-TcpkRpcChannels'       { Test-TcpkRpcChannels       -Path $expanded }
     _RunCheck 'Test-TcpkGrpcSurface'      { Test-TcpkGrpcSurface       -Path $expanded }

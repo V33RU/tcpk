@@ -374,6 +374,7 @@
         'Test-TcpkUpdateFlow',
         'Test-TcpkV8Bytecode',
         'Test-TcpkWcfConfig',
+        'Test-TcpkWebSocketServer',
         'Test-TcpkWebViewCreds',
         'Test-TcpkWebViewNavTargets',
         'Test-TcpkWerExposure',
