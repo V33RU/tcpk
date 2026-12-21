@@ -7515,6 +7515,7 @@ $pbar.Size = New-Object System.Drawing.Size(150, 16)
 $pbar.Minimum = 0; $pbar.Maximum = 100; $pbar.Value = 0
 $pbar.Style = 'Continuous'   # solid fill (no chunk animation / value-set lag)
 $pbar.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left)
+$pbar.Visible = $false   # hidden while idle so the row has no empty box; shown on run start
 $topPanel.Controls.Add($pbar)
 
 $lblStatus = New-Object System.Windows.Forms.Label
@@ -7655,6 +7656,7 @@ function Reset-Progress([int]$total) {
     $script:ProgPct  = 0
     $script:ChkTotal = [Math]::Max(1, $total)
     $pbar.Value = 0
+    $pbar.Visible = $true   # revealed for the run; stays showing the last result afterwards
     [System.Windows.Forms.Application]::DoEvents()
 }
 
