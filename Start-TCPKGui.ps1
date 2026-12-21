@@ -8107,6 +8107,7 @@ $txtAgent.BackColor = [System.Drawing.Color]::FromArgb(15, 15, 19)
 $txtAgent.ForeColor = $agWhite
 $txtAgent.Font = New-Object System.Drawing.Font('Cascadia Mono', 10)
 $txtAgent.BorderStyle = 'None'; $txtAgent.DetectUrls = $false
+$txtAgent.Text = "Agent ready. Load a run on the Audit tab, then ask about a finding or tell the agent how to test one. Read-only analysis runs on its own; an action that touches the target asks you first." + "`r`n`r`n"
 
 $agBar = New-Object System.Windows.Forms.Panel
 $agBar.Dock = 'Bottom'; $agBar.Height = 104; $agBar.BackColor = [System.Drawing.Color]::FromArgb(22, 22, 30)
@@ -8132,8 +8133,15 @@ $btnAgentClear.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.W
 $btnAgentClear.FlatStyle = 'Flat'; $btnAgentClear.ForeColor = $agWhite
 
 $agBar.Controls.Add($txtAgentIn); $agBar.Controls.Add($btnAgentSend); $agBar.Controls.Add($btnAgentClear)
-$tabAgent.Controls.Add($txtAgent)
+# Accent divider so the chat box is clearly a separate strip under the transcript.
+$agLine = New-Object System.Windows.Forms.Label
+$agLine.Text = ''; $agLine.Dock = 'Bottom'; $agLine.Height = 2
+$agLine.BackColor = [System.Drawing.Color]::FromArgb(78, 201, 176); $agLine.Tag = 'keep'
+# Edge-docked controls first, the Fill transcript last -- the order every working tab uses.
+# Added Fill-first, the bottom strip does not reserve its space on this WinForms build.
 $tabAgent.Controls.Add($agBar)
+$tabAgent.Controls.Add($agLine)
+$tabAgent.Controls.Add($txtAgent)
 
 function Write-Agent([string]$Text, [System.Drawing.Color]$Color) {
     $txtAgent.SelectionStart = $txtAgent.TextLength; $txtAgent.SelectionLength = 0
