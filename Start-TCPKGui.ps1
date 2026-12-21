@@ -7220,6 +7220,39 @@ $btnGraphCopy.Add_Click({
 $form.Controls.Add($tabs)
 $tabs.BringToFront()
 
+# Selected-tab marker. Windows paints the tab strip and will not colour the active tab, so
+# which one is selected is hard to read. A thin accent bar is parked under whichever tab is
+# selected. The OS still draws every tab name (owner-draw forced a fixed tab width and
+# truncated the longer names, so it is not used). The bar is a sibling of the tab control on
+# the form, lifted above it, and repositioned whenever the selection or the window changes.
+$script:TabMarker = New-Object System.Windows.Forms.Panel
+$script:TabMarker.Height = 4
+$script:TabMarker.BackColor = [System.Drawing.Color]::FromArgb(78, 201, 176)
+$script:TabMarker.Tag = 'keep'   # survives the theme recolour pass
+$form.Controls.Add($script:TabMarker)
+$script:TabMarker.BringToFront()
+
+function Update-TabMarker {
+    try {
+        if (-not $tabs -or $tabs.TabCount -lt 1 -or $tabs.SelectedIndex -lt 0) {
+            $script:TabMarker.Visible = $false; return
+        }
+        $r = $tabs.GetTabRect($tabs.SelectedIndex)
+        $script:TabMarker.Bounds = New-Object System.Drawing.Rectangle(
+            ($tabs.Left + $r.Left),
+            ($tabs.Top + $r.Bottom - $script:TabMarker.Height),
+            $r.Width,
+            $script:TabMarker.Height)
+        if ($script:Accent) { $script:TabMarker.BackColor = $script:Accent }
+        $script:TabMarker.Visible = $true
+        $script:TabMarker.BringToFront()
+    } catch { }
+}
+
+$tabs.Add_SelectedIndexChanged({ Update-TabMarker })
+$form.Add_Resize({ Update-TabMarker })
+$form.Add_Shown({ Update-TabMarker })
+
 # Live log (left)
 $logLabel = New-Object System.Windows.Forms.Label
 $logLabel.Text = "Live progress (each check fires as it runs)"
@@ -8973,6 +9006,7 @@ function Apply-UiFont {
     Update-HexBodyLayout
     Update-HexStrCols
     Update-DecCodeBarLayout
+    Update-TabMarker   # font size changes the strip height, so re-seat the selected-tab bar
 
     # Reflow the three "Filter:" rows. Those labels are AutoSize, so changing the font
     # changes their rendered width, while the textboxes beside them sit at a fixed x. At
