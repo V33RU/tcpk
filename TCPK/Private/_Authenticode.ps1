@@ -53,3 +53,18 @@ function Get-TcpkSignatureFault {
     }
     [pscustomobject]@{ Kind = $kind; Code = $code }
 }
+
+# A code-signing certificate valid for only a few days. Cloud code-signing services issue such
+# ephemeral certificates and rely on a trusted RFC3161 timestamp to keep the signature valid after
+# the certificate expires (legitimate), but the short window also weakens revocation-based trust
+# and is the pattern campaigns abuse by rotating fresh short certs to stay ahead of revocation. The
+# validity window is a certificate fact; this only classifies it. Returns $false when either date
+# is missing or the window is not positive.
+function Test-TcpkCertEphemeral {
+    [CmdletBinding()]
+    param([AllowNull()][object]$NotBefore, [AllowNull()][object]$NotAfter, [int]$MaxDays = 10)
+    if ($null -eq $NotBefore -or $null -eq $NotAfter) { return $false }
+    $d = $null
+    try { $d = ([datetime]$NotAfter - [datetime]$NotBefore).TotalDays } catch { return $false }
+    return ($d -gt 0 -and $d -le $MaxDays)
+}

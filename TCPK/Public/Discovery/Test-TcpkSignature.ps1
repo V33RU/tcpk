@@ -105,6 +105,27 @@ function Test-TcpkSignature {
                 -Description 'The signing certificate is past its validity period, but the signature carries a trusted RFC3161 timestamp dated within that period, so it still establishes valid provenance. Informational only.' `
                 -Fix 'No immediate action. Re-sign at the next release to keep the chain current.'
         }
+        if (Test-TcpkCertEphemeral -NotBefore $cert.NotBefore -NotAfter $cert.NotAfter) {
+            $life   = [math]::Round(($cert.NotAfter - $cert.NotBefore).TotalDays, 1)
+            $tsNote = if ($sig.TimeStamperCertificate) { 'yes' } else { 'no' }
+            New-TcpkFinding -Module 'static' -RuleId 'authenticode.short-lived-cert' `
+                -Severity 'INFO' -Confidence 'Confirmed' `
+                -Title "$label signing certificate is valid for only $life days (ephemeral signing)" `
+                -File $file -Evidence "validityDays=$life; timestamped=$tsNote; $certFull" `
+                -Cwe @('CWE-347') `
+                -Description ("The signing certificate is valid for only $life days. Cloud code-signing " +
+                    'services issue such short-lived (ephemeral) certificates and rely on a trusted ' +
+                    'RFC3161 timestamp to keep the signature valid after the certificate expires, which ' +
+                    'is legitimate. It also weakens revocation-based trust: a certificate this short is ' +
+                    'usually expired before a revocation takes effect, and rotating fresh short ' +
+                    'certificates to stay ahead of revocation is a documented code-signing-abuse ' +
+                    'pattern. Treat a valid signature from an ephemeral certificate as weaker provenance ' +
+                    'than one from a long-lived certificate: confirm the publisher in the Issuer and ' +
+                    'Subject rather than relying on the presence of a signature alone.') `
+                -Fix ('No action if the ephemeral certificate comes from your own cloud signing ' +
+                    'pipeline. Otherwise confirm the publisher identity independently and pin trust to ' +
+                    'the specific publisher rather than to any signed binary.')
+        }
         $algo = ''
         try { $algo = "$($cert.SignatureAlgorithm.FriendlyName)" } catch { }
         if ($algo -match '(?i)sha1|md5') {

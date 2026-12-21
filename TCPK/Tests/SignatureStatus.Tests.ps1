@@ -92,6 +92,8 @@ BeforeAll {
     # Issued by a CA, like a real vendor signer. Whether Windows trusts that CA depends on the host.
     $script:caCert   = New-TestCert -NotBefore $now.AddDays(-2) -NotAfter $now.AddYears(2) -Subject 'CN=TCPK SigStatus Test CA' -Ca
     $script:leafCert = New-TestCert -NotBefore $now.AddDays(-1) -NotAfter $now.AddYears(1) -Subject 'CN=TCPK SigStatus Vendor' -Issuer $script:caCert
+    # Ephemeral signer: a 3-day validity window, as cloud code-signing services issue.
+    $script:shortCert = New-TestCert -NotBefore $now.AddDays(-1) -NotAfter $now.AddDays(2) -Subject 'CN=TCPK SigStatus Ephemeral'
 }
 
 AfterAll {
@@ -269,5 +271,44 @@ Describe 'S15#0 UnknownError signatures are reported, not skipped as clean' {
         $script:nextSig = New-TestSignature -Path $script:pe -HResult $script:Hr.TRUST_E_NOSIGNATURE
         $f = @(Test-TcpkSignature -Path $script:pe)
         @($f | ForEach-Object { $_.RuleId }) | Should -Be @('authenticode.pe-not-signed')
+    }
+
+    It 'a short-lived (ephemeral) signer on a Valid timestamped signature raises short-lived-cert (INFO)' {
+        $script:nextSig = New-TestSignature -Path $script:pe -HResult $script:Hr.NO_ERROR -Signer $script:shortCert -TimeStamper $script:liveCert
+        "$($script:nextSig.Status)" | Should -Be 'Valid'
+        $f = @(Test-TcpkSignature -Path $script:pe)
+        $slc = @($f | Where-Object { $_.RuleId -eq 'authenticode.short-lived-cert' })
+        $slc.Count         | Should -Be 1
+        $slc[0].Severity   | Should -Be 'INFO'
+        $slc[0].Confidence | Should -Be 'Confirmed'
+        $slc[0].Evidence   | Should -Match 'validityDays=3;'
+        # timestamped and not expired, so no no-timestamp / signer-expired noise alongside it
+        @($f | Where-Object { $_.RuleId -in @('authenticode.no-timestamp', 'authenticode.signer-expired') }).Count | Should -Be 0
+    }
+
+    It 'a long-lived signer does not raise short-lived-cert' {
+        $script:nextSig = New-TestSignature -Path $script:pe -HResult $script:Hr.NO_ERROR -Signer $script:liveCert -TimeStamper $script:liveCert
+        $f = @(Test-TcpkSignature -Path $script:pe)
+        @($f | Where-Object { $_.RuleId -eq 'authenticode.short-lived-cert' }).Count | Should -Be 0
+    }
+}
+
+Describe 'Test-TcpkCertEphemeral (validity-window classifier)' {
+    It '<days>-day window -> ephemeral=<want>' -ForEach @(
+        @{ days = 3;   want = $true  }
+        @{ days = 10;  want = $true  }
+        @{ days = 11;  want = $false }
+        @{ days = 365; want = $false }
+    ) {
+        $nb = Get-Date
+        $na = $nb.AddDays($days)
+        $r = InModuleScope TCPK -Parameters @{ a = $nb; b = $na } { param($a, $b) Test-TcpkCertEphemeral -NotBefore $a -NotAfter $b }
+        $r | Should -Be $want
+    }
+    It 'returns $false for a missing date or an inverted window' {
+        InModuleScope TCPK {
+            Test-TcpkCertEphemeral -NotBefore $null -NotAfter (Get-Date)            | Should -BeFalse
+            Test-TcpkCertEphemeral -NotBefore (Get-Date) -NotAfter (Get-Date).AddDays(-5) | Should -BeFalse
+        }
     }
 }
