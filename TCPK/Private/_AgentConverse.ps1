@@ -110,6 +110,174 @@ function Get-TcpkAgentActionTools {
                 try { return @(Invoke-TcpkParamTamper @p) } catch { return @{ error=$_.Exception.Message } }
             }
         }
+        @{
+            name='jwt_attack'; class='action'
+            desc='Forge and replay JWT attack variants (alg:none, alg-confusion, kid injection, jwk/jku/x5u, exp/nbf, claim escalation) against a live endpoint (Invoke-TcpkJwtAttack -ConfirmActive). args: {"target":"<host or URL to allow>","token":"<JWT>","attacks":["none","algconfusion"] (optional),"method":"GET" (optional),"allowMutating":true|false}. Active: sends REAL requests. target and token required.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkJwtAttack -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkJwtAttack not available' } }
+                if (-not $ToolArgs.target) { return @{ error='target (host or URL to allow) required' } }
+                if (-not $ToolArgs.token)  { return @{ error='token (a JWT) required' } }
+                $p = @{ ConfirmActive = $true; Target = "$($ToolArgs.target)"; Token = "$($ToolArgs.token)" }
+                if ($ToolArgs.attacks)       { $p.Attacks = @($ToolArgs.attacks | ForEach-Object { "$_" }) }
+                if ($ToolArgs.method)        { $p.Method = "$($ToolArgs.method)" }
+                if ($ToolArgs.allowMutating) { $p.AllowMutating = $true }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(Invoke-TcpkJwtAttack @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='auth_matrix'; class='action'
+            desc='Replay one captured request as each of several identities and flag where a lower-privileged role gets a higher role''s data (Invoke-TcpkAuthMatrix -ConfirmActive). args: {"request":"<raw HTTP>","target":"<host>","roles":[{"name":"admin","header":"Cookie: session=A"},{"name":"user","header":"Cookie: session=B"}]}. At least two roles, most privileged first. Active: one REAL request per role.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkAuthMatrix -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkAuthMatrix not available' } }
+                if (-not $ToolArgs.request) { return @{ error='request (raw HTTP) required' } }
+                if (-not $ToolArgs.roles -or @($ToolArgs.roles).Count -lt 2) { return @{ error='at least two roles required, most privileged first' } }
+                $roles = @()
+                foreach ($r in @($ToolArgs.roles)) {
+                    $h = @{}
+                    if ($r.name)   { $h.Name   = "$($r.name)" }
+                    if ($r.header) { $h.Header = "$($r.header)" }
+                    if ($r.cookie) { $h.Cookie = "$($r.cookie)" }
+                    $roles += $h
+                }
+                $p = @{ ConfirmActive = $true; RequestText = "$($ToolArgs.request)"; Role = [hashtable[]]$roles }
+                if ($ToolArgs.target) { $p.Target = "$($ToolArgs.target)" }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(Invoke-TcpkAuthMatrix @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='logout_probe'; class='action'
+            desc='Log the captured session out, then replay the original request to check whether the server really revoked it (Invoke-TcpkLogoutProbe -ConfirmActive). args: {"request":"<raw HTTP, authenticated>","logoutRequest":"<raw HTTP logout, optional>","target":"<host>","sessionModel":"ServerSide|Stateless|Unknown" (optional)}. Active: REALLY logs the session out and cannot undo it.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkLogoutProbe -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkLogoutProbe not available' } }
+                if (-not $ToolArgs.request) { return @{ error='request (raw HTTP) required' } }
+                $p = @{ ConfirmActive = $true; RequestText = "$($ToolArgs.request)" }
+                if ($ToolArgs.logoutRequest) { $p.LogoutRequestText = "$($ToolArgs.logoutRequest)" }
+                if ($ToolArgs.target)        { $p.Target = "$($ToolArgs.target)" }
+                if ($ToolArgs.sessionModel)  { $p.SessionModel = "$($ToolArgs.sessionModel)" }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(Invoke-TcpkLogoutProbe @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='expiry_probe'; class='action'
+            desc='Replay a captured request after its token should have expired, to check whether the server still honours it (Invoke-TcpkExpiryProbe -ConfirmActive). args: {"request":"<raw HTTP>","target":"<host>","graceSeconds":600 (optional)}. Active: sends REAL requests.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkExpiryProbe -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkExpiryProbe not available' } }
+                if (-not $ToolArgs.request) { return @{ error='request (raw HTTP) required' } }
+                $p = @{ ConfirmActive = $true; RequestText = "$($ToolArgs.request)" }
+                if ($ToolArgs.target)       { $p.Target = "$($ToolArgs.target)" }
+                if ($ToolArgs.graceSeconds) { $p.GraceSeconds = [int]$ToolArgs.graceSeconds }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(Invoke-TcpkExpiryProbe @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='tls_handshake'; class='action'
+            desc='Probe which TLS protocol versions an endpoint negotiates and flag weak ones (Test-TcpkTlsHandshake). Windows only. args: {"endpoint":"host:443" or ["host1:443","host2:8443"]}. Active: opens TLS connections to the endpoint(s).'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Test-TcpkTlsHandshake -ErrorAction SilentlyContinue)) { return @{ error='Test-TcpkTlsHandshake not available' } }
+                if (-not $ToolArgs.endpoint) { return @{ error='endpoint (host:port) required' } }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                $eps = @($ToolArgs.endpoint | ForEach-Object { "$_" })
+                try { return @(Test-TcpkTlsHandshake -Endpoint $eps) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='pipe_tamper'; class='action'
+            desc='Send one-field-at-a-time tampered messages to a named pipe and watch a file/process oracle for whether the server acted (Invoke-TcpkPipeTamper -ConfirmActive). Windows only. args: {"pipe":"<name or \\.\pipe\name>","seedJson":"<a valid JSON message the server accepts>","watchPath":"<file it may touch, optional>","watchProcess":"<process it may spawn, optional>"}. Supply watchPath or watchProcess. Active: writes to a live IPC endpoint.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkPipeTamper -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkPipeTamper not available' } }
+                if (-not $ToolArgs.pipe)     { return @{ error='pipe (pipe name) required' } }
+                if (-not $ToolArgs.seedJson) { return @{ error='seedJson (a valid JSON message) required' } }
+                if (-not $ToolArgs.watchPath -and -not $ToolArgs.watchProcess) { return @{ error='watchPath or watchProcess required (a side-effect oracle)' } }
+                $p = @{ ConfirmActive = $true; PipeName = "$($ToolArgs.pipe)"; SeedJson = "$($ToolArgs.seedJson)" }
+                if ($ToolArgs.watchPath)    { $p.WatchPath = "$($ToolArgs.watchPath)" }
+                if ($ToolArgs.watchProcess) { $p.WatchProcess = "$($ToolArgs.watchProcess)" }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(Invoke-TcpkPipeTamper @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='firmware_plant'; class='action'
+            desc='Launch the updater and trace whether it reads an attacker-plantable firmware file (Invoke-TcpkFirmwarePlantProbe -ConfirmActive). Windows + admin. args: {"firmwarePath":"<firmware image>","updaterPath":"<updater exe>","mode":"None|AppendMarker" (optional, None default)}. Active: LAUNCHES the updater on this machine.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkFirmwarePlantProbe -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkFirmwarePlantProbe not available' } }
+                if (-not $ToolArgs.firmwarePath) { return @{ error='firmwarePath required' } }
+                if (-not $ToolArgs.updaterPath)  { return @{ error='updaterPath required' } }
+                $p = @{ ConfirmActive = $true; FirmwarePath = "$($ToolArgs.firmwarePath)"; UpdaterPath = "$($ToolArgs.updaterPath)" }
+                if ($ToolArgs.mode) { $p.Mode = "$($ToolArgs.mode)" }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(Invoke-TcpkFirmwarePlantProbe @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='proxy_dll'; class='action'
+            desc='Generate a DLL-sideload proxy scaffold (forwards real exports, adds a lab-safe marker) for a hijackable DLL (New-TcpkProxyDll). Writes source + build.bat. args: {"path":"<legit DLL to proxy>","outDir":"<folder, optional>"}. Active: writes PoC files.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command New-TcpkProxyDll -ErrorAction SilentlyContinue)) { return @{ error='New-TcpkProxyDll not available' } }
+                if (-not $ToolArgs.path) { return @{ error='path (DLL to proxy) required' } }
+                $outDir = if ($ToolArgs.outDir) { "$($ToolArgs.outDir)" } else { Get-TcpkWorkDir -Kind out -Leaf 'agent-poc' }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(New-TcpkProxyDll -Path "$($ToolArgs.path)" -OutDir $outDir) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='com_hijack'; class='action'
+            desc='Generate a proxy-COM scaffold for a CLSID (New-TcpkComHijackTemplate). args: {"clsid":"<CLSID>","interfaceName":"IUnknown" (optional),"outDir":"<folder, optional>"}. Active: writes PoC files.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command New-TcpkComHijackTemplate -ErrorAction SilentlyContinue)) { return @{ error='New-TcpkComHijackTemplate not available' } }
+                if (-not $ToolArgs.clsid) { return @{ error='clsid required' } }
+                $outDir = if ($ToolArgs.outDir) { "$($ToolArgs.outDir)" } else { Get-TcpkWorkDir -Kind out -Leaf 'agent-poc' }
+                $p = @{ Clsid = "$($ToolArgs.clsid)"; OutDir = $outDir }
+                if ($ToolArgs.interfaceName) { $p.InterfaceName = "$($ToolArgs.interfaceName)" }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(New-TcpkComHijackTemplate @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='registry_hijack'; class='action'
+            desc='Generate a registry-persistence/hijack .reg template with a revert command (New-TcpkRegistryHijackTemplate). args: {"mode":"Ifeo|RunKey|AppInitDlls","targetExe":"<exe>","payloadPath":"<payload, optional>","outDir":"<folder, optional>"}. Active: writes PoC files.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command New-TcpkRegistryHijackTemplate -ErrorAction SilentlyContinue)) { return @{ error='New-TcpkRegistryHijackTemplate not available' } }
+                if (-not $ToolArgs.mode)      { return @{ error='mode (Ifeo|RunKey|AppInitDlls) required' } }
+                if (-not $ToolArgs.targetExe) { return @{ error='targetExe required' } }
+                $outDir = if ($ToolArgs.outDir) { "$($ToolArgs.outDir)" } else { Get-TcpkWorkDir -Kind out -Leaf 'agent-poc' }
+                $p = @{ Mode = "$($ToolArgs.mode)"; TargetExe = "$($ToolArgs.targetExe)"; OutDir = $outDir }
+                if ($ToolArgs.payloadPath) { $p.PayloadPath = "$($ToolArgs.payloadPath)" }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(New-TcpkRegistryHijackTemplate @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='il_patch'; class='action'
+            desc='Patch a managed assembly method to neutralise a check (ReturnTrue/ReturnFalse/ReturnNull/Nop/FlipBranch) or strip its strong name (StripSn), writing a .patched copy (New-TcpkIlPatch). args: {"dllPath":"<assembly>","mode":"ReturnTrue|ReturnFalse|ReturnNull|Nop|FlipBranch|StripSn","typeName":"Namespace.Type" (not for StripSn),"methodName":"Method" (not for StripSn),"outDir":"<folder, optional>"}. Active: writes a patched DLL.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command New-TcpkIlPatch -ErrorAction SilentlyContinue)) { return @{ error='New-TcpkIlPatch not available' } }
+                if (-not $ToolArgs.dllPath) { return @{ error='dllPath required' } }
+                if (-not $ToolArgs.mode)    { return @{ error='mode required (ReturnTrue|ReturnFalse|ReturnNull|Nop|FlipBranch|StripSn)' } }
+                $outDir = if ($ToolArgs.outDir) { "$($ToolArgs.outDir)" } else { Get-TcpkWorkDir -Kind out -Leaf 'agent-poc' }
+                $p = @{ DllPath = "$($ToolArgs.dllPath)"; Mode = "$($ToolArgs.mode)"; OutDir = $outDir }
+                if ($ToolArgs.typeName)   { $p.TypeName = "$($ToolArgs.typeName)" }
+                if ($ToolArgs.methodName) { $p.MethodName = "$($ToolArgs.methodName)" }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(New-TcpkIlPatch @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='poisoned_update'; class='action'
+            desc='Write an unsigned/poisoned update-manifest PoC template for a supply-chain write-up (New-TcpkPoisonedUpdateManifest). args: {"outFile":"<path, optional>","productName":"<name, optional>","operatorUrl":"<url, optional>"}. Active: writes a PoC file.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command New-TcpkPoisonedUpdateManifest -ErrorAction SilentlyContinue)) { return @{ error='New-TcpkPoisonedUpdateManifest not available' } }
+                $outFile = if ($ToolArgs.outFile) { "$($ToolArgs.outFile)" } else { Join-Path (Get-TcpkWorkDir -Kind out -Leaf 'agent-poc') 'poisoned-update.json' }
+                $p = @{ OutFile = $outFile }
+                if ($ToolArgs.productName) { $p.ProductName = "$($ToolArgs.productName)" }
+                if ($ToolArgs.operatorUrl) { $p.OperatorUrl = "$($ToolArgs.operatorUrl)" }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(New-TcpkPoisonedUpdateManifest @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
     )
 }
 
