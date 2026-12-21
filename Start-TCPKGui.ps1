@@ -142,15 +142,15 @@ $topPanel.Controls.Add($txtTarget)
 $btnBrowse = New-Object System.Windows.Forms.Button
 $btnBrowse.Text = "Browse..."
 $btnBrowse.Location = New-Object System.Drawing.Point(820, 8)
-$btnBrowse.Size = New-Object System.Drawing.Size(90, 24)
+$btnBrowse.Size = New-Object System.Drawing.Size(115, 24)
 $btnBrowse.FlatStyle = 'Flat'; $btnBrowse.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60); $btnBrowse.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
 $btnBrowse.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
 $topPanel.Controls.Add($btnBrowse)
 
 $btnAutoDetect = New-Object System.Windows.Forms.Button
 $btnAutoDetect.Text = "Auto-Detect"
-$btnAutoDetect.Location = New-Object System.Drawing.Point(914, 8)
-$btnAutoDetect.Size = New-Object System.Drawing.Size(106, 24)
+$btnAutoDetect.Location = New-Object System.Drawing.Point(941, 8)
+$btnAutoDetect.Size = New-Object System.Drawing.Size(115, 24)
 $btnAutoDetect.FlatStyle = 'Flat'; $btnAutoDetect.BackColor = [System.Drawing.Color]::FromArgb(60, 60, 60); $btnAutoDetect.ForeColor = [System.Drawing.Color]::FromArgb(180, 185, 190)
 $btnAutoDetect.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right)
 $topPanel.Controls.Add($btnAutoDetect)
