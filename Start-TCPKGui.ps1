@@ -9337,21 +9337,28 @@ $btnTestAi.Add_Click({
     try {
         $r = Test-TcpkLlm
         $modelNote = if ($modelCount) { "  ($modelCount models in dropdown)" } else { '' }
+        $fullErr = if ($r.PSObject.Properties['Error'] -and $r.Error) { "$($r.Error)" } else { '' }
         if ($r.ModelResponds) {
             $lblAiStatus.ForeColor = [System.Drawing.Color]::FromArgb(80, 200, 160)
             $lblAiStatus.Text = "OK: $($r.Provider)/$($r.Model) responded.$modelNote"
+            $ttAiStatus.SetToolTip($lblAiStatus, $lblAiStatus.Text)
         } else {
             $lblAiStatus.ForeColor = [System.Drawing.Color]::FromArgb(255, 85, 85)
             # Show the REASON. "Reachable=False" alone cannot distinguish a missing cloud
-            # consent from a dead proxy from an SSO-unauthorised token.
-            $why = if ($r.PSObject.Properties['Error'] -and $r.Error) { ": $(("$($r.Error)" -split "`n")[0])" } else { '' }
+            # consent from a dead proxy from an SSO-unauthorised token. The status label is
+            # narrow, so the one-line reason often truncates -- the FULL reason goes to the
+            # tooltip (hover the status text) so it is always readable.
+            $why = if ($fullErr) { ": $(($fullErr -split "`n")[0])" } else { '' }
             $lblAiStatus.Text = if ($r.Reachable) {
                 "Reachable, model didn't reply -- pick a valid model from the dropdown.$modelNote"
             } else { "Not reachable$why$modelNote" }
+            $tip = if ($fullErr) { "$($r.Provider)/$($r.Model): $fullErr" } else { $lblAiStatus.Text }
+            $ttAiStatus.SetToolTip($lblAiStatus, $tip)
         }
     } catch {
         $lblAiStatus.ForeColor = [System.Drawing.Color]::FromArgb(255, 85, 85)
         $lblAiStatus.Text = "FAILED: $($_.Exception.Message.Split([char]10)[0])"
+        $ttAiStatus.SetToolTip($lblAiStatus, "$($_.Exception.Message)")
     }
 })
 
