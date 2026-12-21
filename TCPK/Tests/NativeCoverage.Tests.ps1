@@ -44,6 +44,30 @@ Describe '/GS stack-cookie detection (Read-TcpkPe + Get-TcpkPeHardening)' {
     }
 }
 
+Describe 'XFG (eXtended Flow Guard) detection (Read-TcpkPe + Get-TcpkPeHardening)' {
+    It 'exposes GuardFlags from the load-config directory' {
+        $pe = & (Get-Module TCPK) { param($p) Read-TcpkPe -Path $p } (Join-Path $script:work 'Mgd.dll')
+        $pe.PSObject.Properties.Name | Should -Contain 'GuardFlags'
+        $pe.GuardFlags | Should -BeOfType [int]
+    }
+    It 'reports XFG=N/A for a managed assembly (no CFG, so XFG does not apply)' {
+        $h = & (Get-Module TCPK) { param($p) Get-TcpkPeHardening -Path $p } (Join-Path $script:work 'Mgd.dll')
+        $h.PSObject.Properties.Name | Should -Contain 'XFG'
+        $h.CFG | Should -Be 'NO'
+        $h.XFG | Should -Be 'N/A'
+    }
+    It 'surfaces an XFG column alongside CFG for a CFG-built system DLL' {
+        $k = Join-Path $script:sys 'kernel32.dll'
+        if (-not (Test-Path $k)) { Set-ItResult -Skipped -Because 'kernel32.dll not present'; return }
+        $dst = Join-Path $script:work 'kx.dll'; Copy-Item $k $dst -Force
+        $h = & (Get-Module TCPK) { param($p) Get-TcpkPeHardening -Path $p } $dst
+        $h.CFG | Should -Be 'YES'
+        # XFG is present atop CFG; whether it is on depends on the Windows build (it is not
+        # N/A once CFG is set), so assert it resolved to a concrete YES/NO.
+        $h.XFG | Should -BeIn @('YES', 'NO')
+    }
+}
+
 Describe 'Expanded unsafe-CRT detection (Test-TcpkUnsafeNativeApis)' {
     It 'flags A/W-decorated Win32 unbounded string helpers the old pattern missed' {
         # shlwapi.dll references StrCpyW / StrCatW / wvsprintfW. Copy under a neutral

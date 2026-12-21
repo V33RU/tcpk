@@ -1,7 +1,7 @@
 function Get-TcpkPeHardening {
 <#
 .SYNOPSIS
-    Per-DLL binary-hardening matrix (ASLR / DEP / CFG / HighEntropyVA / ...).
+    Per-DLL binary-hardening matrix (ASLR / DEP / CFG / XFG / HighEntropyVA / ...).
 
 .DESCRIPTION
     Reads the PE optional-header DllCharacteristics for every executable PE under
@@ -59,12 +59,18 @@ function Get-TcpkPeHardening {
 
         $safeSeh = if ($info.PSObject.Properties['SafeSeh']) { "$($info.SafeSeh)".ToUpper() } else { 'N/A' }
         $gs      = if ($info.PSObject.Properties['StackCookie']) { "$($info.StackCookie)".ToUpper() } else { 'N/A' }
+        # XFG (eXtended Flow Guard): the stronger type-hash CFG variant, read from the load-config
+        # GuardFlags (IMAGE_GUARD_XFG_ENABLED = 0x00800000), not DllCharacteristics. It only means
+        # anything on top of CFG, so N/A when CFG is off.
+        $gf  = if ($info.PSObject.Properties['GuardFlags']) { [int]$info.GuardFlags } else { 0 }
+        $xfg = if (-not $on['CFG']) { 'N/A' } elseif ($gf -band 0x00800000) { 'YES' } else { 'NO' }
         [pscustomobject]@{
             DLL            = $pe.Name
             Arch           = $arch
             ASLR           = if ($on['ASLR']) { 'YES' } else { 'NO' }
             DEP            = if ($on['DEP'])  { 'YES' } else { 'NO' }
             CFG            = if ($on['CFG'])  { 'YES' } else { 'NO' }
+            XFG            = $xfg
             HighEntropyVA  = if ($on['HighEntropyVA']) { 'YES' } else { 'NO' }
             SafeSEH        = $safeSeh
             GS             = $gs

@@ -1,6 +1,6 @@
 # Pure-PowerShell PE reader.
 # Returns: Path, IsPE32Plus, Machine, Subsystem, DllCharacteristics, DependentLoadFlags,
-# SizeOfCode, Imports[], DelayImports[], SectionNames[], Exports[], SafeSeh, StackCookie.
+# SizeOfCode, Imports[], DelayImports[], SectionNames[], Exports[], SafeSeh, StackCookie, GuardFlags.
 # Returns $null on any parse error (graceful - caller must check).
 # CONTRACT: Imports[] and DelayImports[] are arrays of lower-case DLL NAME STRINGS
 # ('kernel32.dll'). Read the element itself: there is no .DllName or .Module property.
@@ -65,7 +65,7 @@ function Read-TcpkPe {
                 Path=$Path; IsPE32Plus=$isPE32Plus; Machine=$machine; Subsystem=$subsystem
                 DllCharacteristics=$dllChar; DependentLoadFlags=0; SizeOfCode=$sizeOfCode; Imports=@()
                 DelayImports=@()
-                SectionNames=@(); Exports=@(); SafeSeh='N/A'; StackCookie='N/A'
+                SectionNames=@(); Exports=@(); SafeSeh='N/A'; StackCookie='N/A'; GuardFlags=0
             }
         }
         $fs.Position = $ddRva + 0   # Export Directory (data dir index 0)
@@ -253,8 +253,14 @@ function Read-TcpkPe {
         # /DEPENDENTLOADFLAG value: the LOAD_LIBRARY_SEARCH_* flags the loader applies when it
         # resolves this image's static imports. Read under the same Size guard as the cookie,
         # 0 when the load config is absent or too short to hold it.
+        # GuardFlags (IMAGE_LOAD_CONFIG_DIRECTORY.GuardFlags, a DWORD at 0x58 PE32 / 0x90 PE32+)
+        # carries the finer CFG state the DllCharacteristics GUARD_CF bit cannot: the
+        # IMAGE_GUARD_XFG_ENABLED bit (0x00800000) says the image was built with the stronger
+        # type-hash-checked eXtended Flow Guard, not plain CFG. Read under the same Size guard as
+        # the cookie; 0 when the load config is absent or too short to hold it.
         $stackCookie = 'No'
         $dependentLoadFlags = 0
+        $guardFlags = 0
         if ($loadCfgRva -ne 0) {
             $lcOff2 = _RvaToFile $loadCfgRva $secs
             if ($lcOff2 -ge 0 -and ($lcOff2 + 4) -le $fs.Length) {
@@ -279,6 +285,12 @@ function Read-TcpkPe {
                         if ($br.ReadUInt32() -ne 0) { $stackCookie = 'Yes' }
                     }
                 }
+                $gfOff = if ($isPE32Plus) { 0x90 } else { 0x58 }
+                $gfNeed = $gfOff + 4
+                if ($lcSize -ge $gfNeed -and ($lcOff2 + $gfNeed) -le $fs.Length) {
+                    $fs.Position = $lcOff2 + $gfOff
+                    $guardFlags = [int]$br.ReadUInt32()
+                }
             }
         }
 
@@ -296,6 +308,7 @@ function Read-TcpkPe {
             Exports            = $exports.ToArray()
             SafeSeh            = $safeSeh
             StackCookie        = $stackCookie
+            GuardFlags         = $guardFlags
         }
     } catch {
         return $null

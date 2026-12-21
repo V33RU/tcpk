@@ -110,7 +110,7 @@ function Export-TcpkReportExcel {
         # ---------- DLL Hardening sheet ----------
         $hwSorted = $Hardening | Sort-Object @{ E = { switch ($_.Status) { 'WEAK' {0} 'PARTIAL' {1} default {2} } } }, DLL
         $hwRows = foreach ($h in $hwSorted) {
-            ,@("$($h.DLL)", "$($h.Arch)", "$($h.ASLR)", "$($h.DEP)", "$($h.CFG)", "$($h.HighEntropyVA)", "$($h.SafeSEH)", "$($h.GS)", "$($h.ForceIntegrity)", "$($h.Status)", "$($h.Missing)", "$($h.DllCharacteristics)")
+            ,@("$($h.DLL)", "$($h.Arch)", "$($h.ASLR)", "$($h.DEP)", "$($h.CFG)", "$($h.XFG)", "$($h.HighEntropyVA)", "$($h.SafeSEH)", "$($h.GS)", "$($h.ForceIntegrity)", "$($h.Status)", "$($h.Missing)", "$($h.DllCharacteristics)")
         }
 
         # ---------- DLL Signing sheet (signed / not signed -- information only) ----------
@@ -131,7 +131,7 @@ function Export-TcpkReportExcel {
             [ordered]@{ Name = 'Summary'; Headers = @('Metric','Value'); Rows = $sumRows; Widths = @(26, 90) }
             [ordered]@{ Name = 'Findings'; Headers = @('Severity','Confidence','CVSS v4.0 vector','Module','Rule','Title','File','Evidence','CWE','ATT&CK','Security category','OWASP DA','Impact','Fix','Verify (manual)'); Rows = @($findRows) }
             [ordered]@{ Name = 'Checklist'; Headers = @('Test #','Test Name','Type','TCPK Coverage','Auto Status','Findings','Related Rule IDs','Result (PASS/FAIL)','Manual confirmation step'); Rows = @($clRows); Widths = @(8, 44, 14, 13, 13, 9, 40, 17, 64) }
-            [ordered]@{ Name = 'DLL Hardening'; Headers = @('DLL','Arch','ASLR','DEP','CFG','HighEntropyVA','SafeSEH','GS','ForceIntegrity','Status','Missing','Flags'); Rows = @($hwRows) }
+            [ordered]@{ Name = 'DLL Hardening'; Headers = @('DLL','Arch','ASLR','DEP','CFG','XFG','HighEntropyVA','SafeSEH','GS','ForceIntegrity','Status','Missing','Flags'); Rows = @($hwRows) }
             [ordered]@{ Name = 'DLL Signing'; Headers = @('DLL','Signed','Status','Signer','Issuer','Algorithm','Key bits','Valid From','Expires','Serial','Thumbprint','EKU','Type','Subject','Path'); Rows = @($sgRows); Widths = @(34, 9, 12, 40, 40, 16, 8, 12, 12, 30, 44, 22, 12, 60, 80) }
         )
 

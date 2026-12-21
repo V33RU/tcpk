@@ -577,14 +577,14 @@
       };
       return st;
     }
-    var ht = records(list, ['DLL','Arch','ASLR','DEP','CFG','GS','Status'], ['File','Arch','ASLR','DEP','CFG','GS','Status']);
+    var ht = records(list, ['DLL','Arch','ASLR','DEP','CFG','XFG','GS','Status'], ['File','Arch','ASLR','DEP','CFG','XFG','GS','Status']);
     ht.cellClass = function (val, col) {
-      if (col >= 2 && col <= 5) {
+      if (col >= 2 && col <= 6) {   // ASLR, DEP, CFG, XFG, GS
         if (val === 'YES') { return 'cell-pass'; }
         if (val === 'NO') { return 'cell-fail'; }
-        return 'cell-dim';
+        return 'cell-dim';          // N/A (e.g. XFG when CFG is off)
       }
-      if (col === 6) {
+      if (col === 7) {
         if (val === 'HARDENED') { return 'cell-pass'; }
         if (val === 'WEAK') { return 'cell-fail'; }
         if (val === 'PARTIAL') { return 'cell-warn'; }
