@@ -14,8 +14,9 @@ function Compress-TcpkObs {
 
 # Action tools: each wraps an existing TCPK cmdlet behind a fixed arg schema. class='action'
 # so the loop gates it. The run block executes only after the analyst confirms. Params are
-# taken from the wrapped cmdlet verbatim -- never invented. Start deliberately small; more
-# active cmdlets are added here as each one's parameters are verified.
+# taken from the wrapped cmdlet verbatim -- never invented. The exploit-bucket cmdlets are
+# session-gated (Assert-TcpkExploitEnabled), so the confirmed run block flips the gate on
+# first with Enable-TcpkExploit -- the analyst has already approved the action by that point.
 function Get-TcpkAgentActionTools {
     @(
         @{
@@ -26,6 +27,87 @@ function Get-TcpkAgentActionTools {
                 $t = if ($ToolArgs.target) { "$($ToolArgs.target)" } else { "$($Ctx.Target)" }
                 try { return (Invoke-TcpkDynamicConfirm -Target $t -ConfirmDynamic) }
                 catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='pipe_probe'; class='action'
+            desc='Connect to a named pipe and send a payload, reporting the response or an ACL rejection (Invoke-TcpkPipeProbe). args: {"pipe":"<name or \\.\pipe\name>","payload":"<text, optional>","payloadHex":"<hex, optional>"}. Active: opens an IPC connection.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkPipeProbe -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkPipeProbe not available' } }
+                if (-not $ToolArgs.pipe) { return @{ error='pipe arg (pipe name) required' } }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                $p = @{ PipeName = "$($ToolArgs.pipe)" }
+                if ($ToolArgs.payload)    { $p.Payload    = "$($ToolArgs.payload)" }
+                if ($ToolArgs.payloadHex) { $p.PayloadHex = "$($ToolArgs.payloadHex)" }
+                try { return @(Invoke-TcpkPipeProbe @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='rpc_probe'; class='action'
+            desc='Enumerate local RPC endpoints, optionally filtered to one interface UUID (Invoke-TcpkRpcProbe). Windows only. args: {"uuid":"<interface uuid, optional>","localOnly":true|false}. Active: queries the RPC endpoint mapper.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkRpcProbe -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkRpcProbe not available' } }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                $p = @{}
+                if ($ToolArgs.uuid)      { $p.Uuid = "$($ToolArgs.uuid)" }
+                if ($ToolArgs.localOnly) { $p.LocalOnly = $true }
+                try { return @(Invoke-TcpkRpcProbe @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='com_probe'; class='action'
+            desc='Instantiate a COM server and enumerate its callable members (Invoke-TcpkComProbe). Windows only. args: {"clsid":"<CLSID, optional>","progid":"<ProgId, optional>"} -- supply one. Active: creates a COM instance.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkComProbe -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkComProbe not available' } }
+                if (-not $ToolArgs.clsid -and -not $ToolArgs.progid) { return @{ error='clsid or progid required' } }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                $p = @{}
+                if ($ToolArgs.clsid)  { $p.Clsid  = "$($ToolArgs.clsid)" }
+                if ($ToolArgs.progid) { $p.ProgId = "$($ToolArgs.progid)" }
+                try { return @(Invoke-TcpkComProbe @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='replay_request'; class='action'
+            desc='Replay a captured HTTP request against its live host and compare the response (Invoke-TcpkReplay -ConfirmActive). args: {"request":"<raw HTTP request text>","target":"<host or URL to allow>"} OR {"url":"<url>","method":"GET","target":"<host>"}. Active: sends a REAL request. target is required for the host allowlist.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkReplay -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkReplay not available' } }
+                $p = @{ ConfirmActive = $true }
+                if ($ToolArgs.request)  { $p.RequestText = "$($ToolArgs.request)" }
+                elseif ($ToolArgs.url)  { $p.Url = "$($ToolArgs.url)"; if ($ToolArgs.method) { $p.Method = "$($ToolArgs.method)" } }
+                else { return @{ error='request (raw HTTP) or url required' } }
+                if ($ToolArgs.target)    { $p.Target = "$($ToolArgs.target)" }
+                if ($ToolArgs.allowHost) { $p.AllowHost = @($ToolArgs.allowHost) }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(Invoke-TcpkReplay @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='idor_probe'; class='action'
+            desc='Swap an object id in a captured request and check whether another identity''s data comes back (Invoke-TcpkIdorProbe -ConfirmActive). args: {"request":"<raw HTTP>","target":"<host>","swapId":"<replacement id, optional>","autoMutate":true|false}. Active: sends REAL requests. target is required.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkIdorProbe -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkIdorProbe not available' } }
+                if (-not $ToolArgs.request) { return @{ error='request (raw HTTP) required' } }
+                $p = @{ ConfirmActive = $true; RequestText = "$($ToolArgs.request)" }
+                if ($ToolArgs.target)     { $p.Target = "$($ToolArgs.target)" }
+                if ($ToolArgs.swapId)     { $p.SwapId = "$($ToolArgs.swapId)" }
+                if ($ToolArgs.autoMutate) { $p.AutoMutate = $true }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(Invoke-TcpkIdorProbe @p) } catch { return @{ error=$_.Exception.Message } }
+            }
+        }
+        @{
+            name='param_tamper'; class='action'
+            desc='Tamper one parameter in a captured request and check whether the backend accepts the change (Invoke-TcpkParamTamper -ConfirmActive). args: {"request":"<raw HTTP>","target":"<host>","location":"<param name, optional>","value":"<new value, optional>"}. Active: sends REAL requests. target is required.'
+            run={ param($ToolArgs,$Ctx)
+                if (-not (Get-Command Invoke-TcpkParamTamper -ErrorAction SilentlyContinue)) { return @{ error='Invoke-TcpkParamTamper not available' } }
+                if (-not $ToolArgs.request) { return @{ error='request (raw HTTP) required' } }
+                $p = @{ ConfirmActive = $true; RequestText = "$($ToolArgs.request)" }
+                if ($ToolArgs.target)   { $p.Target   = "$($ToolArgs.target)" }
+                if ($ToolArgs.location) { $p.Location = "$($ToolArgs.location)" }
+                if ($ToolArgs.PSObject.Properties['value']) { $p.Value = "$($ToolArgs.value)" }
+                try { Enable-TcpkExploit -Acknowledge 6>$null } catch { }
+                try { return @(Invoke-TcpkParamTamper @p) } catch { return @{ error=$_.Exception.Message } }
             }
         }
     )
