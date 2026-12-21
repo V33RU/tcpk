@@ -7238,10 +7238,13 @@ function Update-TabMarker {
             $script:TabMarker.Visible = $false; return
         }
         $r = $tabs.GetTabRect($tabs.SelectedIndex)
+        # Windows draws the active tab a few px wider than GetTabRect reports, so pad the bar
+        # outwards on both sides to span the whole tab rather than just its inner cell.
+        $pad = 4
         $script:TabMarker.Bounds = New-Object System.Drawing.Rectangle(
-            ($tabs.Left + $r.Left),
+            ($tabs.Left + $r.Left - $pad),
             ($tabs.Top + $r.Bottom - $script:TabMarker.Height),
-            $r.Width,
+            ($r.Width + ($pad * 2)),
             $script:TabMarker.Height)
         if ($script:Accent) { $script:TabMarker.BackColor = $script:Accent }
         $script:TabMarker.Visible = $true
