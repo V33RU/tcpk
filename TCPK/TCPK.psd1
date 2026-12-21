@@ -75,6 +75,7 @@
         'Get-TcpkCategoryMap',
         'Invoke-TcpkActivityTrace',
         'Invoke-TcpkAgentAudit',
+        'Invoke-TcpkAgentConverse',
         'Invoke-TcpkAgentRun',
         'Invoke-TcpkApiTrace',
         'Invoke-TcpkAudit',
