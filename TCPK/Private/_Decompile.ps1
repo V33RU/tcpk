@@ -1765,6 +1765,13 @@ function Get-TcpkCallsiteSinkMap {
         'nosql-command-construction' = @{ Inj = $true;  Sinks = @(@{T='MongoCollection'},@{T='IMongoCollection'},@{T='BsonJavaScript'},@{T='FilterDefinition'},@{T='LiteCollection'}) }
         'ldap-query'                 = @{ Inj = $true;  Sinks = @(@{T='System.DirectoryServices.DirectorySearcher'},@{T='System.DirectoryServices.DirectoryEntry'}) }
         'xaml-objectdataprovider-rce'= @{ Inj = $true;  Sinks = @(@{T='XamlReader'},@{T='XamlServices'},@{T='ObjectDataProvider'}) }
+        # Server-side template injection: a template-engine render/compile whose template text is
+        # attacker-controlled. Third-party engines, so matched by their own type names.
+        'template-injection'         = @{ Inj = $true;  Sinks = @(@{T='RazorEngine'},@{T='RazorLight'},@{T='Scriban.Template'},@{T='HandlebarsDotNet'},@{T='DotLiquid.Template'},@{T='Fluid.FluidParser'},@{T='Fluid.FluidTemplate'},@{T='Nustache'},@{T='NVelocity'}) }
+        # Expression / dynamic-code evaluation: an expression or script evaluator fed a
+        # non-constant string. NCalc / Dynamic LINQ are expression injection; Roslyn scripting is
+        # full code execution.
+        'expression-injection'       = @{ Inj = $true;  Sinks = @(@{T='NCalc.Expression'},@{T='DynamicExpressionParser'},@{T='System.Linq.Dynamic'},@{T='Microsoft.CodeAnalysis.CSharp.Scripting.CSharpScript'},@{T='Microsoft.CodeAnalysis.Scripting'}) }
         'path-traversal-build'       = @{ Inj = $true;  Sinks = @(@{T='System.IO.Path';M='Combine'},@{T='System.IO.Path';M='GetFullPath'},@{T='ZipFile'}) }
         # The same load calls Get-TcpkManagedLoadSites follows to a path ($script:TcpkIlLoadSinkMap),
         # plus Assembly.Load and AppDomain.Load, which take bytes or a name and no path.

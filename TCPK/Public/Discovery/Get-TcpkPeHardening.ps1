@@ -64,6 +64,11 @@ function Get-TcpkPeHardening {
         # anything on top of CFG, so N/A when CFG is off.
         $gf  = if ($info.PSObject.Properties['GuardFlags']) { [int]$info.GuardFlags } else { 0 }
         $xfg = if (-not $on['CFG']) { 'N/A' } elseif ($gf -band 0x00800000) { 'YES' } else { 'NO' }
+        # CET (Intel CET shadow stack): IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT, read from the
+        # debug directory by the PE reader. A modern hardware exploit mitigation; reported as a
+        # matrix column (informational) rather than a missing-mitigation finding, because CET is
+        # new enough that its absence is still the common case for shipping thick clients.
+        $cet = if ($info.PSObject.Properties['CetCompat']) { "$($info.CetCompat)".ToUpper() } else { 'N/A' }
         [pscustomobject]@{
             DLL            = $pe.Name
             Arch           = $arch
@@ -71,6 +76,7 @@ function Get-TcpkPeHardening {
             DEP            = if ($on['DEP'])  { 'YES' } else { 'NO' }
             CFG            = if ($on['CFG'])  { 'YES' } else { 'NO' }
             XFG            = $xfg
+            CET            = $cet
             HighEntropyVA  = if ($on['HighEntropyVA']) { 'YES' } else { 'NO' }
             SafeSEH        = $safeSeh
             GS             = $gs

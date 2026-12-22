@@ -184,6 +184,7 @@
         'Test-TcpkCwdDllHijack',
         'Test-TcpkDebugFlags',
         'Test-TcpkDependencyConfusion',
+        'Test-TcpkDependencyPinning',
         'Test-TcpkDeserBinder',
         'Test-TcpkDeserialization',
         'Test-TcpkDotLocalRedirection',

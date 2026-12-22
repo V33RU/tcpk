@@ -629,6 +629,67 @@ function Get-TcpkPcapFindings {
             -Fix 'Tunnel VNC over SSH (ssh -L 5900:localhost:5900) or use VNC over TLS. Never expose the VNC port directly on a network.'))
     }
 
+    # 22a. Technology / version banners leaked in cleartext HTTP responses. A Server header with a
+    # version, or X-Powered-By / X-AspNet(Mvc)-Version / X-Generator / X-Runtime, tells an on-path
+    # observer the exact server stack and version to target. Dedup by host + banner set.
+    $us = [char]0x1F
+    $bannerSeen = @{}
+    foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'http.response and !tls' `
+                        -Fields @('ip.src','http.host','http.server','http.response.line') `
+                        -Occurrence 'a' -Aggregator "$us" -Max 300)) {
+        $h = if ($r.'http.host') { (("$($r.'http.host')") -split $us)[0] } else { "$($r.'ip.src')" }
+        if (-not $h) { continue }
+        $server = (("$($r.'http.server')") -split $us)[0]
+        $hits = New-Object System.Collections.Generic.List[string]
+        if ($server -and $server -match '\d') { [void]$hits.Add("Server: $server") }
+        foreach ($ln in ("$($r.'http.response.line')" -split $us)) {
+            $t = "$ln".TrimEnd("`r", "`n")
+            if ($t -imatch '^\s*(X-Powered-By|X-AspNet-Version|X-AspNetMvc-Version|X-Generator|X-Runtime|X-Drupal-Dynamic-Cache)\s*:\s*\S') { [void]$hits.Add($t.Trim()) }
+        }
+        if ($hits.Count -eq 0) { continue }
+        $key = "$h|" + ($hits -join '|')
+        if ($bannerSeen.ContainsKey($key)) { continue }
+        $bannerSeen[$key] = $true
+        $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.response-tech-banner' -Severity 'LOW' `
+            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-200','CWE-497') `
+            -Title "HTTP response exposes server technology/version in cleartext from $h" `
+            -Evidence (($hits | Select-Object -First 4) -join ' ; ') `
+            -Description 'The cleartext HTTP response advertises the server software and version (Server / X-Powered-By / X-AspNet(Mvc)-Version / X-Generator / X-Runtime). This hands an on-path observer the exact stack and version to match against known CVEs, with no need to probe.' `
+            -Fix 'Suppress version banners: remove or blank the Server header and strip X-Powered-By / X-AspNet-Version / X-AspNetMvc-Version / X-Generator (IIS: Rewrite outbound rule or URLScan; ASP.NET: enableVersionHeader=false and a custom header module). Serve over HTTPS.'))
+    }
+
+    # 22b. Verbose error pages / stack traces returned in cleartext HTTP response bodies. A stack
+    # trace leaks internal paths, class names and framework internals. Signature match on the
+    # decoded response body; dedup by host.
+    $errSeen = @{}
+    foreach ($r in @(Invoke-TcpkTsharkQuery @q -Filter 'http.response and !tls and http.file_data' `
+                        -Fields @('ip.src','http.host','http.file_data') -Max 150)) {
+        $hexd = (("$($r.'http.file_data')") -split $us)[0]
+        if (-not $hexd) { continue }
+        $bytes = ConvertFrom-TcpkHexString $hexd
+        if (-not $bytes -or $bytes.Length -eq 0) { continue }
+        $take = [Math]::Min($bytes.Length, 65536)
+        $body = [System.Text.Encoding]::ASCII.GetString($bytes, 0, $take)
+        # Order matters: a Java frame ("at pkg.C.m(File.java:NN)") also matches the broader .NET
+        # shape and contains "...Exception", so test the distinctive Java/Python forms first.
+        $sig = $null
+        if     ($body -match '\bat\s+[\w.$]+\([\w.]+\.java:\d+\)')                          { $sig = 'Java stack trace' }
+        elseif ($body -match 'Traceback \(most recent call last\)')                        { $sig = 'Python traceback' }
+        elseif ($body -match '(?m)^\s*at\s+[\w.<>`+]+\s*\(' -and $body -match 'Exception') { $sig = '.NET stack trace' }
+        elseif ($body -match 'System\.Web\.HttpException' -or $body -match '(?i)<title>\s*(Server|Runtime) Error' -or $body -match '(?i)ASP\.NET is configured to show verbose') { $sig = 'ASP.NET verbose error page' }
+        elseif ($body -match '(?i)\b(Warning|Fatal error|Notice):\s.+\bon line\b.+(\.php)?')  { $sig = 'PHP verbose error' }
+        if (-not $sig) { continue }
+        $h = if ($r.'http.host') { (("$($r.'http.host')") -split $us)[0] } else { "$($r.'ip.src')" }
+        if (-not $h -or $errSeen.ContainsKey($h)) { continue }
+        $errSeen[$h] = $true
+        $out.Add((New-TcpkFinding -Module 'network' -RuleId 'pcap.response-error-leak' -Severity 'MEDIUM' `
+            -Confidence 'Confirmed (dynamic)' -Cwe @('CWE-209','CWE-200') `
+            -Title "HTTP response leaks a verbose error / stack trace in cleartext from $h" `
+            -Evidence "Cleartext HTTP response body matched: $sig" `
+            -Description 'A cleartext HTTP response body contained a stack trace or verbose error page. These disclose internal file paths, class and method names, framework and version details, and sometimes connection strings, giving an attacker a map of the server internals.' `
+            -Fix 'Return generic error pages in production and log details server-side (ASP.NET: customErrors mode=On / <deployment retail="true">; disable debug). Serve over HTTPS.'))
+    }
+
     return $out.ToArray()
 }
 

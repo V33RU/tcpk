@@ -585,6 +585,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkPyInstallerExtract'  { Test-TcpkPyInstallerExtract  -Path $expanded }
     _RunCheck 'Test-TcpkCertBundle'          { Test-TcpkCertBundle          -Path $expanded }
     _RunCheck 'Test-TcpkDependencyConfusion' { Test-TcpkDependencyConfusion  -Path $expanded }
+    _RunCheck 'Test-TcpkDependencyPinning'   { Test-TcpkDependencyPinning    -Path $expanded }
     _RunCheck 'Test-TcpkGoRustDeps'          { Test-TcpkGoRustDeps          -Path $expanded }
     _RunCheck 'Test-TcpkEmbeddedScripts'     { Test-TcpkEmbeddedScripts     -Path $expanded }
     _RunCheck 'Test-TcpkWebViewNavTargets'   { Test-TcpkWebViewNavTargets   -Path $expanded }

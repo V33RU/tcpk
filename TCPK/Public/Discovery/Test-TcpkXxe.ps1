@@ -10,7 +10,9 @@ function Test-TcpkXxe {
          runtime with DtdProcessing=Parse, it is an XXE primitive.
       2. Any PE that references risky XML reader settings:
          DtdProcessing.Parse, XmlResolver = new XmlUrlResolver,
-         legacy XmlTextReader.ProhibitDtd = false.
+         legacy XmlTextReader.ProhibitDtd = false; and risky XSLT
+         settings: XsltSettings.EnableScript / EnableDocumentFunction /
+         TrustedXslt (script execution and document() file-read/SSRF).
 
 .PARAMETER Path
     Folder (recursive) preferred. Single file also works.
@@ -40,17 +42,42 @@ function Test-TcpkXxe {
         }
     }
 
-    # 2. Code: risky XML reader settings in .NET DLLs
+    # 2. Code: risky XML reader / XSLT settings in .NET DLLs
     $bad = @(
         @{ Rx='DtdProcessing\s*=\s*DtdProcessing\.Parse'
            Sev='HIGH'
-           Title='XmlReaderSettings allows DTD parsing -- XXE primitive' },
+           Title='XmlReaderSettings allows DTD parsing -- XXE primitive'
+           Fix='Set DtdProcessing=Prohibit and XmlResolver=null on every XmlReaderSettings instance.' },
         @{ Rx='XmlResolver\s*=\s*new\s+XmlUrlResolver'
            Sev='HIGH'
-           Title='XmlResolver assigned XmlUrlResolver -- external entity fetch enabled' },
+           Title='XmlResolver assigned XmlUrlResolver -- external entity fetch enabled'
+           Fix='Set DtdProcessing=Prohibit and XmlResolver=null on every XmlReaderSettings instance.' },
         @{ Rx='ProhibitDtd\s*=\s*false'
            Sev='HIGH'
-           Title='Legacy XmlTextReader.ProhibitDtd=false -- XXE primitive' }
+           Title='Legacy XmlTextReader.ProhibitDtd=false -- XXE primitive'
+           Fix='Set DtdProcessing=Prohibit and XmlResolver=null on every XmlReaderSettings instance.' },
+        # --- XSLT processing (XslCompiledTransform). EnableScript permits embedded <msxsl:script>
+        # (arbitrary managed code execution); EnableDocumentFunction permits the XSLT document()
+        # function (local-file read / SSRF). XsltSettings.TrustedXslt turns BOTH on. These are real
+        # XslCompiledTransform settings, distinct from the XmlReader DTD controls above. ---
+        @{ Rx='EnableScript\s*=\s*true'
+           Sev='HIGH'
+           Id='xslt.enable-script'
+           Cwe=@('CWE-94','CWE-611')
+           Title='XsltSettings.EnableScript=true -- embedded script in XSLT allows code execution'
+           Fix='Leave XsltSettings.EnableScript=false (the default). Never enable script for untrusted stylesheets; use XsltSettings.Default and a null XmlResolver on Load/Transform.' },
+        @{ Rx='EnableDocumentFunction\s*=\s*true'
+           Sev='HIGH'
+           Id='xslt.enable-document-function'
+           Cwe=@('CWE-611','CWE-918')
+           Title='XsltSettings.EnableDocumentFunction=true -- XSLT document() enables file read / SSRF'
+           Fix='Leave EnableDocumentFunction=false (the default) and pass a null XmlResolver to Transform so document() cannot resolve external URIs.' },
+        @{ Rx='XsltSettings\.TrustedXslt'
+           Sev='HIGH'
+           Id='xslt.trusted-xslt'
+           Cwe=@('CWE-94','CWE-611','CWE-918')
+           Title='XsltSettings.TrustedXslt -- both XSLT script and document() enabled'
+           Fix='Do not use XsltSettings.TrustedXslt on untrusted stylesheets; use XsltSettings.Default (script and document() both off) with a null XmlResolver.' }
     )
 
     foreach ($pe in Get-TcpkPeFiles -Path $Path) {
@@ -61,13 +88,16 @@ function Test-TcpkXxe {
             $m = [regex]::Match($text, $b.Rx)
             if (-not $m.Success) { continue }
             # Regex over PE text proves the setting STRING is present, not that it is
-            # applied to a reader that parses untrusted input. Inferred until the
+            # applied to a reader/transform that processes untrusted input. Inferred until the
             # data flow is confirmed.
-            New-TcpkFinding -Module 'static' -RuleId ('xxe.' + ($b.Rx -replace '\W','_')) `
+            $rid = if ($b.Id)  { $b.Id }  else { 'xxe.' + ($b.Rx -replace '\W','_') }
+            $cwe = if ($b.Cwe) { $b.Cwe } else { @('CWE-611','CWE-827') }
+            $fix = if ($b.Fix) { $b.Fix } else { 'Set DtdProcessing=Prohibit and XmlResolver=null on every XmlReaderSettings instance.' }
+            New-TcpkFinding -Module 'static' -RuleId $rid `
                 -Severity $b.Sev -Confidence 'Inferred' `
                 -Title $b.Title -File $pe.FullName -Evidence $m.Value `
-                -Cwe @('CWE-611','CWE-827') `
-                -Fix 'Set DtdProcessing=Prohibit and XmlResolver=null on every XmlReaderSettings instance.'
+                -Cwe $cwe `
+                -Fix $fix
         }
 
         # 3. Deterministic IL proof: read the actual constant fed to each XML setter, so

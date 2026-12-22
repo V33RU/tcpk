@@ -1,6 +1,7 @@
 # Pure-PowerShell PE reader.
 # Returns: Path, IsPE32Plus, Machine, Subsystem, DllCharacteristics, DependentLoadFlags,
-# SizeOfCode, Imports[], DelayImports[], SectionNames[], Exports[], SafeSeh, StackCookie, GuardFlags.
+# SizeOfCode, Imports[], DelayImports[], SectionNames[], Exports[], SafeSeh, StackCookie, GuardFlags,
+# CetCompat, ExDllCharacteristics.
 # Returns $null on any parse error (graceful - caller must check).
 # CONTRACT: Imports[] and DelayImports[] are arrays of lower-case DLL NAME STRINGS
 # ('kernel32.dll'). Read the element itself: there is no .DllName or .Module property.
@@ -66,6 +67,7 @@ function Read-TcpkPe {
                 DllCharacteristics=$dllChar; DependentLoadFlags=0; SizeOfCode=$sizeOfCode; Imports=@()
                 DelayImports=@()
                 SectionNames=@(); Exports=@(); SafeSeh='N/A'; StackCookie='N/A'; GuardFlags=0
+                CetCompat='N/A'; ExDllCharacteristics=0
             }
         }
         $fs.Position = $ddRva + 0   # Export Directory (data dir index 0)
@@ -82,6 +84,15 @@ function Read-TcpkPe {
         # parsed separately and reported separately.
         $delayRva = 0
         if (($ddRva + 108) -le $fs.Length) { $fs.Position = $ddRva + 104; $delayRva = $br.ReadUInt32() }
+        # Debug Directory (index 6) -> offset ddRva + 48. Holds the IMAGE_DEBUG_TYPE_EX_
+        # DLLCHARACTERISTICS (type 20) entry whose data WORD carries the Extended DLL
+        # Characteristics, including IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT (0x0001) for
+        # Intel CET shadow-stack compatibility. This flag lives ONLY in the debug directory,
+        # not in DllCharacteristics or the load config, which is where winchecksec reads it.
+        $debugRva = 0; $debugSize = 0
+        if (($ddRva + 56) -le $fs.Length) {
+            $fs.Position = $ddRva + 48; $debugRva = $br.ReadUInt32(); $debugSize = $br.ReadUInt32()
+        }
 
         # ImageBase. Only needed to normalise pre-VS2005 delay descriptors, which store
         # virtual addresses instead of RVAs. PE32: optHdr+28 (4 bytes). PE32+: optHdr+24
@@ -294,6 +305,42 @@ function Read-TcpkPe {
             }
         }
 
+        # --- Intel CET shadow-stack compatibility (IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT) ---
+        # Walk the debug directory for the Extended DLL Characteristics entry (type 20) and
+        # read its data WORD. Bit 0x0001 = CET compatible. Absence of the marker means the
+        # image is not built CET-compatible, so the default is 'No' (not 'N/A'); 'N/A' is
+        # reserved for the case where the debug directory cannot be located at all.
+        $cetCompat = 'No'
+        $exDllChar = 0
+        if ($debugRva -ne 0 -and $debugSize -ge 28) {
+            $dbgOff = _RvaToFile $debugRva $secs
+            if ($dbgOff -ge 0) {
+                $count = [int][math]::Floor($debugSize / 28)
+                for ($di = 0; $di -lt $count; $di++) {
+                    $entOff = $dbgOff + ($di * 28)
+                    if (($entOff + 28) -gt $fs.Length) { break }
+                    $fs.Position = $entOff + 12; $dbgType = $br.ReadUInt32()
+                    if ($dbgType -eq 20) {
+                        $fs.Position = $entOff + 16; $szData = $br.ReadUInt32()
+                        $fs.Position = $entOff + 20; $rawRva = $br.ReadUInt32()
+                        $fs.Position = $entOff + 24; $rawPtr = $br.ReadUInt32()
+                        $valOff = -1
+                        if ($rawPtr -ne 0 -and ($rawPtr + 2) -le $fs.Length) { $valOff = [int]$rawPtr }
+                        elseif ($rawRva -ne 0) {
+                            $fo = _RvaToFile $rawRva $secs
+                            if ($fo -ge 0 -and ($fo + 2) -le $fs.Length) { $valOff = $fo }
+                        }
+                        if ($valOff -ge 0 -and $szData -ge 2) {
+                            $fs.Position = $valOff
+                            $exDllChar = [int]$br.ReadUInt16()
+                            $cetCompat = if ($exDllChar -band 0x0001) { 'Yes' } else { 'No' }
+                        }
+                        break
+                    }
+                }
+            } else { $cetCompat = 'N/A' }
+        }
+
         return [pscustomobject]@{
             Path               = $Path
             IsPE32Plus         = $isPE32Plus
@@ -309,6 +356,8 @@ function Read-TcpkPe {
             SafeSeh            = $safeSeh
             StackCookie        = $stackCookie
             GuardFlags         = $guardFlags
+            CetCompat          = $cetCompat
+            ExDllCharacteristics = $exDllChar
         }
     } catch {
         return $null

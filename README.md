@@ -177,7 +177,7 @@ By default, reports are saved under `work\out\<target>_<timestamp>\`.
 
 **Project resources**
 
-[Release notes](CHANGELOG.md) · [Installation](docs/INSTALL.md) · [Requirements](docs/REQUIREMENTS.md) · [Full manual](README.txt) · [Thick client security resources](https://github.com/V33RU/Awesome-Thick-Client-Pentesting)
+[Release notes](CHANGELOG.md) · [Installation](docs/INSTALL.md) · [Requirements](docs/REQUIREMENTS.md) · [Full manual](README.txt) · [Thick client security resources](https://github.com/V33RU/Awesome-Thick-Client-Pentesting) · [Thick Client Application Security Verification Standard](https://owasp.org/projects/thick-client-application-security-verification-standard)
 
 <p id="arsenal">Arsenal schedules · <a href="https://www.blackhat-india.com/arsenal-schedule">India 2026</a> | <a href="https://blackhat.com/asia/arsenal/schedule/?track%5B%5D=vulnerability-assessment#tcpk-evidence-based-vulnerability-assessment-for-windows-thick-client-applications-57826">Asia 2027</a></p>
 
