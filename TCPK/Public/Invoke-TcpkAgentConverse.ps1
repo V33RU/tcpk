@@ -145,9 +145,22 @@ function Invoke-TcpkAgentConverse {
 
         $act = ConvertFrom-TcpkAgentAction $content
         if (-not $act) {
+            # The model answered but not as parseable JSON. If it looks like a botched tool call,
+            # ask once for clean JSON. Otherwise treat the text as a plain-English reply so a
+            # conversational or long answer is shown, instead of nagging to the step limit.
+            if ("$content" -match '"tool"\s*:') {
+                [void]$messages.Add(@{ role='assistant'; content=$content })
+                [void]$messages.Add(@{ role='user'; content='Reply with ONLY one JSON object: a tool call or {"reply":".."}.' })
+                continue
+            }
+            $reply = "$content".Trim()
+            # Recover the text from a reply JSON that failed to parse (e.g. an unescaped newline
+            # or a mid-string truncation) so the analyst sees the answer, not the raw braces.
+            $mr = [regex]::Match($reply, '(?s)"reply"\s*:\s*"(.*)')
+            if ($mr.Success) { $reply = ($mr.Groups[1].Value -replace '"\s*\}\s*$','') -replace '\\n',"`n" -replace '\\"','"' }
+            if ($emit) { & $emit @{ step=$i; type='final'; text=$reply } }
             [void]$messages.Add(@{ role='assistant'; content=$content })
-            [void]$messages.Add(@{ role='user'; content='Reply with ONLY one JSON object: a tool call or {"reply":".."}.' })
-            continue
+            break
         }
         $thought = "$($act.thought)"
         if ($null -ne $act.reply -and "$($act.reply)" -ne '') {

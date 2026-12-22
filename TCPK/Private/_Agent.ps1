@@ -271,7 +271,9 @@ function Invoke-TcpkAgentChat {
         # Anthropic takes the system prompt as a top-level field; messages are user/assistant only.
         $sys  = (@($Messages | Where-Object { $_.role -eq 'system' } | ForEach-Object { "$($_.content)" }) -join "`n")
         $msgs = @($Messages | Where-Object { $_.role -ne 'system' } | ForEach-Object { @{ role = "$($_.role)"; content = "$($_.content)" } })
-        $body = @{ model = $model; max_tokens = 1024; system = $sys; messages = $msgs } | ConvertTo-Json -Depth 12
+        # 4096, not 1024: an interactive reply that lists findings or explains a method needs
+        # room. A reply truncated mid-JSON fails to parse and the loop burns every step.
+        $body = @{ model = $model; max_tokens = 4096; system = $sys; messages = $msgs } | ConvertTo-Json -Depth 12
         $r = Invoke-RestMethod -Uri "$($b.BaseUrl)/v1/messages" -Method Post -Headers $b.Headers -Body $body -TimeoutSec $timeout -ErrorAction Stop @ra
         # Join every text block: a model may emit a non-text block (thinking) before the text.
         return ((@($r.content) | Where-Object { $_.type -eq 'text' -and $_.text } | ForEach-Object { $_.text }) -join "`n")
