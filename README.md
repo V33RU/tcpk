@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
   <a href="#interfaces">Interfaces</a> ·
   <a href="#coverage">Coverage</a> ·
   <a href="docs/samples/dvta/report.md">Sample report</a> ·
@@ -57,6 +58,36 @@ Invoke-TcpkAudit -Target 'C:\Path\To\App' -Acknowledge
 Add `-Offline` to skip online component lookups or `-EnableLlm` for optional AI review. Local review requires [Ollama](https://ollama.com) and a downloaded model. Cloud review requires explicit opt-in.
 
 </details>
+
+---
+
+<a id="how-it-works"></a>
+
+**How it works**
+
+One target flows from recon through the audit buckets to triage, then out as reports or into the active red-team surface. The same engine backs both GUIs and the PowerShell module.
+
+```mermaid
+flowchart TD
+    subgraph RUN[Run it]
+        CLI[PowerShell<br/>Invoke-TcpkAudit]
+        G1[Classic GUI]
+        G2[Hybrid GUI]
+    end
+    RUN --> TGT[Target<br/>file · folder · installed app · process]
+    TGT --> REC[Recon<br/>Get-TcpkAppIdentity<br/>native · .NET · Electron · WebView2]
+    REC --> AUD[Audit buckets A-J<br/>static binary + IL · MSIX · OS integration · credentials<br/>runtime · network · WebView2 · logging · memory · anti-debug]
+    REC --> SBOM[SBOM + CVE lookup]
+    AUD --> TRI[Triage<br/>Cecil / IL prover confirms · optional LLM skeptic]
+    SBOM --> TRI
+    TRI --> FIND[Confirmed findings vs leads]
+    FIND --> REP[Reports<br/>JSON · HTML · Markdown · Excel · SARIF · Intel]
+    FIND --> ACT[Active / red-team<br/>exploit gate, then probers + PoC generators]
+    ACT <--> AGENT[Agent<br/>interactive + autonomous]
+    REP --> DISC[(Review / disclosure)]
+```
+
+The GUI tabs and features are mapped in [docs/gui-tabs-flow.md](docs/gui-tabs-flow.md); the red-team agent path is in [docs/redteam-agent-flow.md](docs/redteam-agent-flow.md).
 
 ---
 
