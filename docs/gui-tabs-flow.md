@@ -4,8 +4,10 @@ TCPK ships two GUIs over the same engine. The Classic GUI (`Start-TCPKGui.ps1`) 
 workbench with a tab strip. The Hybrid GUI (`GUI-Hybrid`) is a WebView2 front end with a grouped
 side nav. Both drive the same audit, triage, reporting and active cmdlets.
 
-See also the overall pipeline in the [README](../README.md#how-it-works) and the red-team agent
-path in [redteam-agent-flow.md](redteam-agent-flow.md).
+A block diagram for how each individual tab works is in
+[gui-feature-flows.md](gui-feature-flows.md). See also the overall pipeline in the
+[README](../README.md#how-it-works) and the red-team agent path in
+[redteam-agent-flow.md](redteam-agent-flow.md).
 
 ## Classic GUI tabs
 
