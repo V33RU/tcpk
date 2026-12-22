@@ -391,6 +391,13 @@ function Invoke-TcpkLlm {
                 # An empty 200 is an error the operator should see, not a blank window.
                 if ([string]::IsNullOrWhiteSpace("$text")) {
                     $stop = if ($b.Dialect -eq 'anthropic') { "$($resp.stop_reason)" } else { "$($resp.choices[0].finish_reason)" }
+                    # A safety refusal is the model declining THIS content; it is deterministic, so
+                    # do not retry it (the NORETRY marker tells the catch to re-throw at once).
+                    if ("$stop" -match '(?i)refus') {
+                        throw ("TCPK_NORETRY: The $($b.Provider) model declined this request (safety refusal). " +
+                               'Nothing was sent to any target. Try a different model or provider for this action ' +
+                               '(a local ollama model has no cloud refusal filter), or run a less sensitive action.')
+                    }
                     throw "The model returned an empty response$(if ($stop) { " (stop reason: $stop)" } else { '' })."
                 }
                 return $text
@@ -404,6 +411,10 @@ function Invoke-TcpkLlm {
                 return $null
             }
         } catch {
+            # Terminal errors (e.g. a safety refusal) carry the NORETRY marker: surface them at once.
+            if ("$($_.Exception.Message)" -like 'TCPK_NORETRY:*') {
+                throw ("$($_.Exception.Message)" -replace '^TCPK_NORETRY:\s*', '')
+            }
             if ($attempt -gt $MaxRetries) { throw "LLM call failed after $attempt attempts: $($_.Exception.Message)" }
             Start-Sleep -Seconds ([Math]::Min(5, $attempt * 2))
         }
