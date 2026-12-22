@@ -2681,6 +2681,169 @@ function Get-TcpkHandleInheritVerdicts {
     }
 }
 
+# Executable + writable (RWX) virtual-memory allocation from IL. Allocating or re-protecting a
+# region as PAGE_EXECUTE_READWRITE (0x40) or PAGE_EXECUTE_WRITECOPY (0x80) defeats W^X / DEP for
+# that region: a later write primitive lands directly in executable memory. A text scan sees the
+# API name but not the protection constant, so it cannot tell RWX from a safe RW-then-RX split and
+# would fire on every VirtualAlloc. This reads the ACTUAL flProtect argument.
+#   VirtualAlloc(addr,size,allocType,flProtect)        -- flProtect is the LAST arg (slot -1)
+#   VirtualAllocEx(hProc,addr,size,allocType,flProtect) -- flProtect is the LAST arg (slot -1)
+#   VirtualProtect(addr,size,flNewProtect,lpflOld)     -- flNewProtect is slot -2 (lpflOld is last)
+#   VirtualProtectEx(hProc,addr,size,flNewProtect,lpflOld) -- flNewProtect is slot -2
+# Positional reading is only sound when the intervening argument is a single leaf load, so the
+# VirtualProtect path requires the last (lpflOld) load to be a leaf; otherwise it SKIPS (no FP).
+# A computed (non-literal) flProtect yields $null and is skipped as well.
+function Get-TcpkRwxMemoryVerdicts {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$DllPath)
+    if (-not (Initialize-TcpkCecil)) { return @() }
+    if (-not (Test-Path -LiteralPath $DllPath)) { return @() }
+    $asm = $null
+    try { $asm = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($DllPath) } catch { return @() }
+    $fileName = Split-Path -Leaf $DllPath
+    $out = New-Object 'System.Collections.Generic.List[object]'
+    try {
+        foreach ($t in $asm.MainModule.GetTypes()) {
+            foreach ($m in $t.Methods) {
+                if (-not $m.HasBody) { continue }
+                foreach ($ins in $m.Body.Instructions) {
+                    $opn = $ins.OpCode.Name
+                    if ($opn -ne 'call' -and $opn -ne 'callvirt') { continue }
+                    $mref = $ins.Operand -as [Mono.Cecil.MethodReference]
+                    if ($null -eq $mref) { continue }
+                    $api = "$($mref.Name)"
+                    $isAlloc   = $api -match '^VirtualAlloc(Ex)?$'
+                    $isProtect = $api -match '^VirtualProtect(Ex)?$'
+                    if (-not ($isAlloc -or $isProtect)) { continue }
+
+                    # Locate the flProtect / flNewProtect load by position (skipping nop).
+                    $p1 = $ins.Previous
+                    while ($p1 -and $p1.OpCode.Name -eq 'nop') { $p1 = $p1.Previous }
+                    $flagIns = $null
+                    if ($isAlloc) {
+                        $flagIns = $p1                       # flProtect is the last argument
+                    } else {
+                        # VirtualProtect: last arg is lpflOldProtect. Only trust the positional read
+                        # when it is a single leaf load; then flNewProtect is the slot before it.
+                        if ($p1 -and ($p1.OpCode.Name -match $script:TcpkIlLeafLoadRx)) {
+                            $p2 = $p1.Previous
+                            while ($p2 -and $p2.OpCode.Name -eq 'nop') { $p2 = $p2.Previous }
+                            $flagIns = $p2
+                        }
+                    }
+                    $prot = Get-TcpkIlI4Value $flagIns
+                    if ($null -eq $prot) { continue }        # computed / non-literal -> skip, no FP
+                    if (($prot -ne 0x40) -and ($prot -ne 0x80)) { continue }
+
+                    $protName = if ($prot -eq 0x40) { 'PAGE_EXECUTE_READWRITE' } else { 'PAGE_EXECUTE_WRITECOPY' }
+                    $verb = if ($isAlloc) { 'allocates' } else { 're-protects' }
+                    $reason = "$api $verb memory as $protName (0x{0:X2}): the region is writable AND executable, defeating W^X/DEP for it." -f $prot
+
+                    $back = New-Object 'System.Collections.Generic.List[object]'
+                    $p = $ins; $c = 0
+                    while ($p -and $c -lt 5) { $back.Insert(0, $p); $p = $p.Previous; $c++ }
+                    $snip = New-Object 'System.Collections.Generic.List[string]'
+                    foreach ($bi in $back) {
+                        $bo = if ($null -ne $bi.Operand) { " $($bi.Operand)" } else { '' }
+                        $snip.Add(("  {0,-12}{1}" -f $bi.OpCode.Name, $bo))
+                    }
+                    $ns  = if ($t.Namespace) { $t.Namespace } else { '(global namespace)' }
+                    $tok = '0x{0:X8}' -f $m.MetadataToken.ToInt32()
+                    $out.Add([pscustomobject]@{
+                        File = $fileName; Assembly = $asm.MainModule.Name; Namespace = $ns
+                        Type = $t.FullName; Method = $m.Name; Token = $tok
+                        Api = $api; Protection = $protName
+                        Kind = 'rwx-memory'; Confidence = 'Confirmed (IL)'; Reason = $reason; Il = ($snip -join "`n")
+                    })
+                }
+            }
+        }
+        return $out.ToArray()
+    } finally {
+        if ($asm) { $asm.Dispose() }
+    }
+}
+
+# Serializable type carrying a DataSet / DataTable field (the CA2352/2354/2362 gadget). A
+# System.Data.DataSet or DataTable reconstructs arbitrary types from its serialized XML schema,
+# so a serializable object graph that contains one is a deserialization RCE gadget EVEN WITHOUT
+# TypeNameHandling or a custom binder -- the deser detectors that key on the serializer/binder
+# miss it, because the dangerous part is the DATA MODEL, not the serializer call. This reads the
+# type's attributes and field/property signatures from metadata (no dataflow): a type that is
+# serialization-exposed ([Serializable], ISerializable, [DataContract], [XmlRoot]/[XmlType]) and
+# declares a member of exactly System.Data.DataSet or System.Data.DataTable. Exact type match
+# keeps it low-FP; a member whose value comes from trusted code is still a gadget once the type
+# is deserialized from an attacker-controlled stream, which is the condition to confirm.
+function Get-TcpkSerializableDataSetVerdicts {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$DllPath)
+    if (-not (Initialize-TcpkCecil)) { return @() }
+    if (-not (Test-Path -LiteralPath $DllPath)) { return @() }
+    $asm = $null
+    try { $asm = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($DllPath) } catch { return @() }
+    $fileName = Split-Path -Leaf $DllPath
+    $out = New-Object 'System.Collections.Generic.List[object]'
+    $dangerous = @('System.Data.DataSet', 'System.Data.DataTable')
+    $serAttrs  = @(
+        'System.Runtime.Serialization.DataContractAttribute',
+        'System.Runtime.Serialization.CollectionDataContractAttribute',
+        'System.Xml.Serialization.XmlRootAttribute',
+        'System.Xml.Serialization.XmlTypeAttribute',
+        'System.Runtime.Serialization.CollectionDataContractAttribute'
+    )
+    try {
+        foreach ($t in $asm.MainModule.GetTypes()) {
+            # Is the type exposed to a serializer?
+            $exposure = $null
+            if ($t.IsSerializable) { $exposure = '[Serializable]' }
+            if (-not $exposure) {
+                try {
+                    foreach ($i in $t.Interfaces) {
+                        if ("$($i.InterfaceType.FullName)" -eq 'System.Runtime.Serialization.ISerializable') { $exposure = 'ISerializable'; break }
+                    }
+                } catch { }
+            }
+            if (-not $exposure -and $t.HasCustomAttributes) {
+                foreach ($ca in $t.CustomAttributes) {
+                    $an = ''
+                    try { $an = "$($ca.AttributeType.FullName)" } catch { continue }
+                    if ($serAttrs -contains $an) { $exposure = ($an -split '\.')[-1] -replace 'Attribute$',''; $exposure = "[$exposure]"; break }
+                }
+            }
+            if (-not $exposure) { continue }
+
+            # Does it declare a DataSet / DataTable member?
+            $hits = New-Object 'System.Collections.Generic.List[string]'
+            try {
+                foreach ($fld in $t.Fields) {
+                    if ($fld.IsStatic) { continue }
+                    $ft = "$($fld.FieldType.FullName)"
+                    if ($dangerous -contains $ft) { $hits.Add("field $($fld.Name) : $ft") }
+                }
+            } catch { }
+            try {
+                foreach ($prop in $t.Properties) {
+                    $pt = "$($prop.PropertyType.FullName)"
+                    if ($dangerous -contains $pt) { $hits.Add("property $($prop.Name) : $pt") }
+                }
+            } catch { }
+            if ($hits.Count -eq 0) { continue }
+
+            $ns  = if ($t.Namespace) { $t.Namespace } else { '(global namespace)' }
+            $tok = '0x{0:X8}' -f $t.MetadataToken.ToInt32()
+            $out.Add([pscustomobject]@{
+                File = $fileName; Assembly = $asm.MainModule.Name; Namespace = $ns
+                Type = $t.FullName; Token = $tok; Exposure = $exposure
+                Members = ($hits -join '; ')
+                Kind = 'serializable-dataset-gadget'; Confidence = 'Inferred'
+            })
+        }
+        return $out.ToArray()
+    } finally {
+        if ($asm) { $asm.Dispose() }
+    }
+}
+
 # Named-pipe server with no FILE_FLAG_FIRST_PIPE_INSTANCE from IL. A server that creates a
 # fixed-named pipe without that flag (0x00080000 in dwOpenMode) lets a low-privilege process
 # pre-create the pipe first and capture the server's first client (squatting / spoofing).

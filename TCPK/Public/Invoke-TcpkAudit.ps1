@@ -542,6 +542,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkRegistryCredentialStore' { Test-TcpkRegistryCredentialStore -Path $expanded }
     _RunCheck 'Test-TcpkEndpoints'           { Test-TcpkEndpoints           -Path $expanded }
     _RunCheck 'Test-TcpkDeserialization'     { Test-TcpkDeserialization     -Path $expanded }
+    _RunCheck 'Test-TcpkDataSetGadget'       { Test-TcpkDataSetGadget       -Path $expanded }
     _RunCheck 'Test-TcpkDeserBinder'         { Test-TcpkDeserBinder         -Path $expanded }
     _RunCheck 'Test-TcpkComInterop'          { Test-TcpkComInterop          -Path $expanded }
     _RunCheck 'Test-TcpkAssemblyBindingTrust' { Test-TcpkAssemblyBindingTrust -Path $expanded }
@@ -554,6 +555,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkHandleInheritance'   { Test-TcpkHandleInheritance   -Path $expanded }
     _RunCheck 'Test-TcpkNamedPipeHardening'  { Test-TcpkNamedPipeHardening  -Path $expanded }
     _RunCheck 'Test-TcpkWcfConfig'           { Test-TcpkWcfConfig           -Path $expanded }
+    _RunCheck 'Test-TcpkTlsConfigDowngrade'  { Test-TcpkTlsConfigDowngrade  -Path $expanded }
     _RunCheck 'Test-TcpkCodeIntegrity'       { Test-TcpkCodeIntegrity       -Path $Target   }
     # Whole-file embedded-format scan on the ORIGINAL artifact (installer / single exe),
     # where a PE / archive / database / private key is carried at an undeclared offset.
@@ -625,6 +627,7 @@ function Invoke-TcpkAudit {
     _RunCheck 'Test-TcpkRpcSurface'          { Test-TcpkRpcSurface          -Path $expanded }
     _RunCheck 'Test-TcpkEntropySecrets'      { Test-TcpkEntropySecrets      -Path $expanded }
     _RunCheck 'Test-TcpkCryptoMisuse'        { Test-TcpkCryptoMisuse        -Path $expanded }
+    _RunCheck 'Test-TcpkRwxMemory'           { Test-TcpkRwxMemory           -Path $expanded }
     _RunCheck 'Test-TcpkJwt'                 { Test-TcpkJwt                 -Path $expanded }
     _RunCheck 'Test-TcpkSessionHandling'     { Test-TcpkSessionHandling     -Path $expanded }
     _RunCheck 'Test-TcpkZipSlip'             { Test-TcpkZipSlip             -Path $expanded }
@@ -1654,6 +1657,15 @@ function Invoke-TcpkAudit {
     })
     try { Save-TcpkJson -Value $signing -Path (Join-Path $OutDir 'signing.json') -Depth 5 }
     catch { Write-TcpkLog -Level ERROR -Component 'signing.json' -Message $_.Exception.Message | Out-Null }
+
+    # Cryptographic bill-of-materials (which crypto primitives each managed binary references,
+    # read from the metadata TypeRef table) as a JSON sidecar. Enumeration only, not findings.
+    $cryptoInv = @(_RunStage 'crypto-inventory' {
+        try { Get-TcpkCryptoInventory -Path $expanded }
+        catch { Write-TcpkLog -Level ERROR -Component 'crypto-inventory' -Message $_.Exception.Message | Out-Null }
+    })
+    try { Save-TcpkJson -Value $cryptoInv -Path (Join-Path $OutDir 'crypto-inventory.json') -Depth 5 }
+    catch { Write-TcpkLog -Level ERROR -Component 'crypto-inventory.json' -Message $_.Exception.Message | Out-Null }
 
     # CveChecked gates the report's "matched live against OSV" wording. It must reflect whether
     # the lookup SUCCEEDED, not whether it was attempted: $cveOnline only says it was not skipped.
