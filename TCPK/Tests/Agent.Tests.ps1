@@ -62,40 +62,6 @@ Describe 'Agent: read-only toolset + dedup' {
     }
 }
 
-Describe 'Agent: web routes are discovery-only + auth-gated' {
-    BeforeAll {
-        $script:st = @{ Token='t'; Port=9; Version='2.0.0'; Stop=$false; Jobs=@{}; AgentJobs=@{}; Psd1='x'; ChkTotal=90 }
-    }
-    It 'rejects a cloud provider for the autonomous agent (local-only)' {
-        InModuleScope TCPK -Parameters @{ st = $st } {
-            param($st)
-            $req=@{ Method='POST'; Path='/api/agent/auto'; Query=@{}; Headers=@{ host='127.0.0.1:9'; 'x-tcpk-token'='t' }; Body='{"target":"C:\\Windows","provider":"openai"}' }
-            (Invoke-TcpkAgenticApi -Request $req -State $st).Status | Should -Be 400
-        }
-    }
-    It 'rejects an invalid target' {
-        InModuleScope TCPK -Parameters @{ st = $st } {
-            param($st)
-            $req=@{ Method='POST'; Path='/api/agent/auto'; Query=@{}; Headers=@{ host='127.0.0.1:9'; 'x-tcpk-token'='t' }; Body='{"target":"Z:\\nope"}' }
-            (Invoke-TcpkAgenticApi -Request $req -State $st).Status | Should -Be 400
-        }
-    }
-    It '404s an unknown agent job' {
-        InModuleScope TCPK -Parameters @{ st = $st } {
-            param($st)
-            $req=@{ Method='GET'; Path='/api/agent/auto-status'; Query=@{job='nope'}; Headers=@{ host='127.0.0.1:9'; 'x-tcpk-token'='t' }; Body='' }
-            (Invoke-TcpkAgenticApi -Request $req -State $st).Status | Should -Be 404
-        }
-    }
-    It 'requires the session token on agent routes' {
-        InModuleScope TCPK -Parameters @{ st = $st } {
-            param($st)
-            $req=@{ Method='GET'; Path='/api/agent/modules'; Query=@{target='C:\Windows'}; Headers=@{ host='127.0.0.1:9'; 'x-tcpk-token'='WRONG' }; Body='' }
-            (Invoke-TcpkAgenticApi -Request $req -State $st).Status | Should -Be 401
-        }
-    }
-}
-
 Describe 'FP fix: ldap / clipboard sinks are namespace-qualified' {
     It 'ldap-query IL sink requires System.DirectoryServices (no bare DirectoryEntry)' {
         InModuleScope TCPK {

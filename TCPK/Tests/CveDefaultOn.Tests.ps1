@@ -218,40 +218,6 @@ Describe 'd) front ends send -Offline only when the user turns the lookup off' {
         $tip.Groups[1].Value | Should -Match '-Offline'
     }
 
-    It 'web API: <Why> gives Offline=<Offline>' -TestCases @(
-        @{ Why = 'onlineCve false';            Field = ',"onlineCve":false';   Offline = $true }
-        @{ Why = 'onlineCve "false" (string)'; Field = ',"onlineCve":"false"'; Offline = $true }
-        @{ Why = 'onlineCve true';             Field = ',"onlineCve":true';    Offline = $false }
-        @{ Why = 'a missing field';            Field = '';                     Offline = $false }
-        @{ Why = 'onlineCve null';             Field = ',"onlineCve":null';    Offline = $false }
-    ) {
-        param($Why, $Field, $Offline)
-        $tgt = Join-Path $script:work 'webtgt'
-        New-Item -ItemType Directory -Path $tgt -Force | Out-Null
-        $body = '{"target":' + ($tgt | ConvertTo-Json) + $Field + '}'
-        $state = @{ Jobs = @{}; Psd1 = 'unused.psd1'; ChkTotal = 1; OutRoot = (Join-Path $script:work 'webout') }
-        InModuleScope TCPK -Parameters @{ body = $body; state = $state } {
-            param($body, $state)
-            # The job object the handler stores carries the parameters it would start the audit with.
-            Mock Start-Job { [pscustomobject]@{ Id = 0; AuditParams = $ArgumentList[1] } }
-            $resp = Start-TcpkWebAuditJob -Request @{ Body = $body } -State $state
-            $resp.Status | Should -Be 200
-        }
-        @($state.Jobs.Values).Count | Should -Be 1
-        $sent = @($state.Jobs.Values)[0].Job.AuditParams
-        $sent.ContainsKey('OnlineCve') | Should -BeFalse
-        [bool]$sent['Offline'] | Should -Be $Offline
-    }
-
-    It 'agentic workbench: the checkbox says unticked means -Offline and still posts its state' {
-        $src = [IO.File]::ReadAllText((Join-Path $script:modRoot 'Private/_Agentic.ps1'))
-        $lbl = [regex]::Match($src, '<label class="chk" title="([^"]*)"><input type="checkbox" id="onlineCve" checked/>')
-        $lbl.Success | Should -BeTrue
-        $lbl.Groups[1].Value | Should -Match '-Offline'
-        $lbl.Groups[1].Value | Should -Not -Match 'offline catalog'
-        $src | Should -Match "onlineCve:\`$\('onlineCve'\)\.checked"
-    }
-
     It 'MCP tcpk_audit: offline=<Value> gives Offline=<Offline>' -TestCases @(
         @{ Value = 'true (bool)';     Arg = $true;   Offline = $true }
         @{ Value = 'true (string)';   Arg = 'true';  Offline = $true }

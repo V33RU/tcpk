@@ -790,6 +790,8 @@ Describe 'Who asks' {
             '_DirSwap', '_TreeAcl'
             # WebView2 runtime and data folders: Wv2Sideload.Tests.ps1, and 'Every check gives the same answer'
             '_Wv2Runtime', 'Test-TcpkWv2Sideload'
+            # Electron V8 heap-snapshot writable path (CVE-2025-55305): ElectronV8Snapshot.Tests.ps1
+            'Test-TcpkElectronV8Snapshot'
             # OpenSSL configuration and module directories: OpenSslPaths.Tests.ps1, and the same
             'Test-TcpkOpenSslPaths'
             # Python module search path and the PyInstaller unpack directory: PythonLoadPath.Tests.ps1,
